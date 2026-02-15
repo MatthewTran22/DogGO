@@ -1,43 +1,96 @@
-name: Deploy via Public SSH
+name: CI/CD Pipeline
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: ghcr.io
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend_go
+
+    permissions:
+      contents: read
+      packages: write
+
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v4
+      - name: Setup Go
+        uses: actions/setup-go@v5
         with:
-          go-version: '1.21'
+          go-version: '1.23'
 
-      # Build for your AMD x86 (E2.1.Micro)
-      - name: Build Binary
+      - name: Lint
         run: |
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o monitoring-app .
+          go install github.com/mgechev/revive@latest
+          revive -config revive.toml -set_exit_status ./...
 
-      # This step pushes the binary to the VM over the public internet
-      - name: Transfer Binary via SCP
-        uses: appleboy/scp-action@master
+      - name: Test
+        run: go test -v -race -coverprofile=coverage.out ./...
+
+      - name: Build
+        run: go build -o watchemgo .
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
         with:
-          host: ${{ secrets.VM_IP }}        # Use your Public Oracle IP here
-          username: ubuntu
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          source: "monitoring-app"
-          target: "/home/ubuntu/senior-project"
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      # This step tells the VM to swap the old code for the new code
-      - name: Restart Service via SSH
+      - name: Set lowercase repo name
+        run: echo "REPO=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
+
+      - name: Build and push image
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v5
+        with:
+          context: ./backend_go
+          push: true
+          tags: ${{ env.REGISTRY }}/${{ env.REPO }}:latest
+
+  deploy:
+    needs: [build]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - name: Deploy to Oracle VM via SSH
         uses: appleboy/ssh-action@master
         with:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           script: |
-            sudo systemctl restart monitoring.service
-            sudo systemctl status monitoring
+            # Log in to GitHub Container Registry
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+            # Pull latest image
+            docker pull $(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]'):latest
+
+            # Stop and remove existing container
+            docker stop watchemgo || true
+            docker rm watchemgo || true
+
+            # Run new container
+            docker run -d \
+              --name watchemgo \
+              --restart unless-stopped \
+              -p 8080:8080 \
+              $(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]'):latest
+
+            # Check container status
+            docker ps
+
+            # View logs
+            docker logs watchemgo
