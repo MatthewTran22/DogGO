@@ -1,0 +1,43 @@
+name: Deploy via Public SSH
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version: '1.21'
+
+      # Build for your AMD x86 (E2.1.Micro)
+      - name: Build Binary
+        run: |
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o monitoring-app .
+
+      # This step pushes the binary to the VM over the public internet
+      - name: Transfer Binary via SCP
+        uses: appleboy/scp-action@master
+        with:
+          host: ${{ secrets.VM_IP }}        # Use your Public Oracle IP here
+          username: ubuntu
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          source: "monitoring-app"
+          target: "/home/ubuntu/senior-project"
+
+      # This step tells the VM to swap the old code for the new code
+      - name: Restart Service via SSH
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          script: |
+            sudo systemctl restart monitoring.service
+            sudo systemctl status monitoring
