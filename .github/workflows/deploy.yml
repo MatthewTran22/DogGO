@@ -63,14 +63,19 @@ jobs:
     needs: [build]
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    strategy:
+      matrix:
+        include:
+          - ip: "${{ secrets.MATT_VM_IP }}"
+            key: "${{ secrets.MATT_VM_KEY }}"
 
     steps:
-      - name: Deploy to Oracle VM via SSH
+      - name: Deploy to VM via SSH
         uses: appleboy/ssh-action@master
         with:
-          host: ${{ secrets.VM_IP }}
+          host: ${{ matrix.ip }}
           username: ubuntu
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          key: ${{ matrix.key }}
           script: |
             # Log in to GitHub Container Registry
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
