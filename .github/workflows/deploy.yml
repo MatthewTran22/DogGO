@@ -146,6 +146,8 @@ jobs:
               --restart always \
               --network watchemgo-net \
               -p 80:80 \
+              -p 443:443 \
+              -v /etc/letsencrypt:/etc/letsencrypt:ro \
               ${{ env.NGINX_IMAGE }}
 
             # Check status
