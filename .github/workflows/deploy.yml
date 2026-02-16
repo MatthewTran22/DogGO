@@ -67,14 +67,15 @@ jobs:
     strategy:
       matrix:
         include:
-          - ip: "${{ secrets.MATT_VM_IP }}"
-            key: "${{ secrets.MATT_VM_KEY }}"
+          - server_name: "Matt-VM"
+            ip: ${{ secrets.MATT_VM_IP }}
+            key: ${{ secrets.MATT_VM_KEY }}
 
     steps:
       - name: Set lowercase image name
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:latest" >> $GITHUB_ENV
 
-      - name: Deploy to VM via SSH
+      - name: Deploy to ${{ matrix.server_name }}
         uses: appleboy/ssh-action@master
         with:
           host: ${{ matrix.ip }}
