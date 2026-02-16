@@ -99,6 +99,10 @@ jobs:
               --name watchemgo \
               --restart always \
               --network watchemgo-net \
+              -e GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }} \
+              -e GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }} \
+              -e GOOGLE_CALLBACK_URL=${{ secrets.GOOGLE_CALLBACK_URL }} \
+              -e SESSION_SECRET=${{ secrets.SESSION_SECRET }} \
               ${{ env.APP_IMAGE }}
 
             # Run nginx container
@@ -107,6 +111,8 @@ jobs:
               --restart always \
               --network watchemgo-net \
               -p 80:80 \
+              -p 443:443 \
+              -v /etc/letsencrypt:/etc/letsencrypt:ro \
               ${{ env.NGINX_IMAGE }}
 
             # Check status
@@ -146,6 +152,10 @@ jobs:
               --name watchemgo \
               --restart always \
               --network watchemgo-net \
+              -e GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }} \
+              -e GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }} \
+              -e GOOGLE_CALLBACK_URL=${{ secrets.GOOGLE_CALLBACK_URL }} \
+              -e SESSION_SECRET=${{ secrets.SESSION_SECRET }} \
               ${{ env.APP_IMAGE }}
 
             # Run nginx container

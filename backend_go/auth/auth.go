@@ -20,7 +20,7 @@ func InitAuth() {
 	store.MaxAge(86400 * 30)
 	store.Options.Path = "/"
 	store.Options.HttpOnly = true
-	store.Options.Secure = false
+	store.Options.Secure = true
 	store.Options.SameSite = http.SameSiteLaxMode
 
 	gothic.Store = store
