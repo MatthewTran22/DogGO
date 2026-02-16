@@ -191,26 +191,32 @@
 
   <script>
     const params = new URLSearchParams(window.location.search);
-    const userData = params.get('user');
+    const token = params.get('token');
 
-    if (userData) {
-      try {
-        const user = JSON.parse(decodeURIComponent(userData));
-        document.getElementById('login-section').style.display = 'none';
-        const section = document.getElementById('user-section');
-        section.classList.add('show');
+    if (token) {
+      // Clean the token from the URL immediately so it never stays in history
+      window.history.replaceState({}, '', '/');
 
-        document.getElementById('user-avatar').src = user.avatar_url || '';
-        document.getElementById('user-name').textContent = user.name || 'Unknown';
-        document.getElementById('user-email').textContent = user.email || '';
-        document.getElementById('user-provider').textContent = user.provider || '';
-        document.getElementById('logout-btn').href = '/auth/logout/' + (user.provider || 'google');
+      // Send encrypted token to the server for decryption
+      fetch('/auth/verify?token=' + encodeURIComponent(token))
+        .then(res => {
+          if (!res.ok) throw new Error('Token invalid or expired');
+          return res.json();
+        })
+        .then(user => {
+          document.getElementById('login-section').style.display = 'none';
+          const section = document.getElementById('user-section');
+          section.classList.add('show');
 
-        // Clean URL
-        window.history.replaceState({}, '', '/');
-      } catch (e) {
-        document.getElementById('status').textContent = 'Error parsing user data';
-      }
+          document.getElementById('user-avatar').src = user.avatar_url || '';
+          document.getElementById('user-name').textContent = user.name || 'Unknown';
+          document.getElementById('user-email').textContent = user.email || '';
+          document.getElementById('user-provider').textContent = user.provider || '';
+          document.getElementById('logout-btn').href = '/auth/logout/' + (user.provider || 'google');
+        })
+        .catch(() => {
+          document.getElementById('status').textContent = 'Login failed — token invalid or expired';
+        });
     }
   </script>
 </body>
