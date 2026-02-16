@@ -68,7 +68,7 @@ jobs:
           push: true
           tags: ${{ env.REGISTRY }}/${{ env.REPO }}-nginx:latest
 
-  deploy:
+  deploy-matt:
     needs: [build]
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -114,6 +114,17 @@ jobs:
 
             # Check status
             docker ps
+
+  deploy-viet:
+    needs: [build]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - name: Set image names
+        run: |
+          echo "APP_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:latest" >> $GITHUB_ENV
+          echo "NGINX_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-nginx:latest" >> $GITHUB_ENV
 
       - name: Deploy to Viet VM
         uses: appleboy/ssh-action@master
