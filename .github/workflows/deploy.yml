@@ -114,3 +114,39 @@ jobs:
 
             # Check status
             docker ps
+
+      - name: Deploy to Viet VM
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.VIET_VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.VIET_VM_KEY }}
+          script: |
+            # Pull latest images
+            docker pull ${{ env.APP_IMAGE }}
+            docker pull ${{ env.NGINX_IMAGE }}
+
+            # Stop and remove existing containers
+            docker stop nginx watchemgo || true
+            docker rm nginx watchemgo || true
+
+            # Create network if it doesn't exist
+            docker network create watchemgo-net || true
+
+            # Run app container
+            docker run -d \
+              --name watchemgo \
+              --restart always \
+              --network watchemgo-net \
+              ${{ env.APP_IMAGE }}
+
+            # Run nginx container
+            docker run -d \
+              --name nginx \
+              --restart always \
+              --network watchemgo-net \
+              -p 80:80 \
+              ${{ env.NGINX_IMAGE }}
+
+            # Check status
+            docker ps
