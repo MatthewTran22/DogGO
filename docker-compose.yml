@@ -1,0 +1,17 @@
+services:
+  watchemgo:
+    build: ./backend_go
+    networks:
+      - watchemgo-net
+
+  nginx:
+    build: ./nginx
+    ports:
+      - "80:80"
+    depends_on:
+      - watchemgo
+    networks:
+      - watchemgo-net
+
+networks:
+  watchemgo-net:
