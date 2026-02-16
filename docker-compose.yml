@@ -1,11 +1,13 @@
 services:
   watchemgo:
     build: ./backend_go
+    restart: always
     networks:
       - watchemgo-net
 
   nginx:
     build: ./nginx
+    restart: always
     ports:
       - "80:80"
     depends_on:
