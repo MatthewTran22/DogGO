@@ -1,0 +1,6 @@
+# Use revive defaults, but disable comment requirements
+[rule.exported]
+  disabled = true
+
+[rule.package-comments]
+  disabled = true
