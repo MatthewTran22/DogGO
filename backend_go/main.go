@@ -7,15 +7,21 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	_ "github.com/joho/godotenv/autoload"
 	"github.com/markbates/goth/gothic"
 
 	"watchemgo/auth"
+	"watchemgo/encrypt"
 )
 
 func main() {
 	auth.InitAuth()
+
+	if err := encrypt.Init(); err != nil {
+		log.Fatalf("Failed to initialize encryption: %v", err)
+	}
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -65,6 +71,25 @@ func authRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// /auth/verify?token=... — decrypt token and return user JSON
+	if len(parts) == 1 && parts[0] == "verify" {
+		token := r.URL.Query().Get("token")
+		if token == "" {
+			http.Error(w, "missing token", http.StatusBadRequest)
+			return
+		}
+
+		plaintext, err := encrypt.Decrypt(token, 30*time.Second)
+		if err != nil {
+			http.Error(w, "invalid or expired token", http.StatusUnauthorized)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(plaintext)
+		return
+	}
+
 	// /auth/{provider}/callback
 	if len(parts) == 2 && parts[1] == "callback" {
 		provider := parts[0]
@@ -86,7 +111,14 @@ func authRouter(w http.ResponseWriter, r *http.Request) {
 			"provider":   user.Provider,
 		})
 
-		http.Redirect(w, r, "/?user="+url.QueryEscape(string(userData)), http.StatusTemporaryRedirect)
+		// Encrypt user data so it is not visible in the browser URL
+		token, err := encrypt.Encrypt(userData)
+		if err != nil {
+			http.Error(w, "encryption error", http.StatusInternalServerError)
+			return
+		}
+
+		http.Redirect(w, r, "/?token="+url.QueryEscape(token), http.StatusTemporaryRedirect)
 		return
 	}
 
