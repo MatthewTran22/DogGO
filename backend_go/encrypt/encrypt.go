@@ -23,7 +23,7 @@ func Init() error {
 		key = os.Getenv("SESSION_SECRET")
 	}
 	if key == "" {
-		key = "default-encrypt-key-change-me"
+		return errors.New("encrypt: ENCRYPT_KEY or SESSION_SECRET environment variable is required")
 	}
 
 	// SHA-256 hash produces exactly 32 bytes for AES-256

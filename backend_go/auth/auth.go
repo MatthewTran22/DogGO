@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"log"
 	"net/http"
 	"os"
 
@@ -15,7 +16,7 @@ import (
 func InitAuth() {
 	key := os.Getenv("SESSION_SECRET")
 	if key == "" {
-		key = "super-secret-key"
+		log.Fatal("SESSION_SECRET environment variable is required")
 	}
 
 	store := sessions.NewCookieStore([]byte(key))
