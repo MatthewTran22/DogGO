@@ -188,3 +188,67 @@ jobs:
 
             # Check status
             docker ps
+  
+
+
+  deploy-martin:
+    needs: [build]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - name: Set image names
+        run: |
+          echo "APP_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:latest" >> $GITHUB_ENV
+          echo "NGINX_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-nginx:latest" >> $GITHUB_ENV
+
+      - name: Deploy to Martin VM
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.MARTIN_VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.MARTIN_VM_KEY }}
+          script: |
+            # Pull latest images
+            docker pull ${{ env.APP_IMAGE }}
+            docker pull ${{ env.NGINX_IMAGE }}
+
+            # Stop and remove existing containers
+            docker stop nginx watchemgo || true
+            docker rm nginx watchemgo || true
+
+            # Remove old images
+            docker image prune -af
+
+            # Create network if it doesn't exist
+            docker network create watchemgo-net || true
+
+            # Run app container
+            docker run -d \
+              --name watchemgo \
+              --restart always \
+              --network watchemgo-net \
+              -e GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }} \
+              -e GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }} \
+              -e GOOGLE_CALLBACK_URL=${{ secrets.GOOGLE_CALLBACK_URL }} \
+              -e GH_CLIENT_ID=${{ secrets.GH_CLIENT_ID }} \
+              -e GH_CLIENT_SECRET=${{ secrets.GH_CLIENT_SECRET }} \
+              -e GH_CALLBACK_URL=${{ secrets.GH_CALLBACK_URL }} \
+              -e DISCORD_CLIENT_ID=${{ secrets.DISCORD_CLIENT_ID }} \
+              -e DISCORD_CLIENT_SECRET=${{ secrets.DISCORD_CLIENT_SECRET }} \
+              -e DISCORD_CALLBACK_URL=${{ secrets.DISCORD_CALLBACK_URL }} \
+              -e SESSION_SECRET=${{ secrets.SESSION_SECRET }} \
+              ${{ env.APP_IMAGE }}
+
+            # Run nginx container
+            docker run -d \
+              --name nginx \
+              --restart always \
+              --network watchemgo-net \
+              -p 80:80 \
+              -p 443:443 \
+              -v /etc/letsencrypt:/etc/letsencrypt:ro \
+              ${{ env.NGINX_IMAGE }}
+
+            # Check status
+            docker ps
