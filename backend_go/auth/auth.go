@@ -8,6 +8,7 @@ import (
 	"github.com/markbates/goth"
 	"github.com/markbates/goth/gothic"
 	"github.com/markbates/goth/providers/discord"
+	"github.com/markbates/goth/providers/github"
 	"github.com/markbates/goth/providers/google"
 )
 
@@ -32,6 +33,12 @@ func InitAuth() {
 			os.Getenv("GOOGLE_CLIENT_SECRET"),
 			os.Getenv("GOOGLE_CALLBACK_URL"),
 			"email", "profile",
+		),
+		github.New(
+			os.Getenv("GH_CLIENT_ID"),
+			os.Getenv("GH_CLIENT_SECRET"),
+			os.Getenv("GH_CALLBACK_URL"),
+			"user:email",
 		),
 		discord.New(
 			os.Getenv("DISCORD_CLIENT_ID"),
