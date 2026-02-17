@@ -7,6 +7,7 @@ import (
 	"github.com/gorilla/sessions"
 	"github.com/markbates/goth"
 	"github.com/markbates/goth/gothic"
+	"github.com/markbates/goth/providers/discord"
 	"github.com/markbates/goth/providers/google"
 )
 
@@ -31,6 +32,12 @@ func InitAuth() {
 			os.Getenv("GOOGLE_CLIENT_SECRET"),
 			os.Getenv("GOOGLE_CALLBACK_URL"),
 			"email", "profile",
+		),
+		discord.New(
+			os.Getenv("DISCORD_CLIENT_ID"),
+			os.Getenv("DISCORD_CLIENT_SECRET"),
+			os.Getenv("DISCORD_CALLBACK_URL"),
+			discord.ScopeIdentify, discord.ScopeEmail,
 		),
 	)
 }
