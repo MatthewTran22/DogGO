@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	_ "github.com/joho/godotenv/autoload"
@@ -28,23 +27,31 @@ func main() {
 		port = "8080"
 	}
 
+	mux := http.NewServeMux()
+
 	// Static files
-	http.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
-	http.HandleFunc("/", indexHandler)
-	http.HandleFunc("/health", healthHandler)
+	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
+	mux.HandleFunc("GET /{$}", indexHandler)
+	mux.HandleFunc("GET /health", healthHandler)
 
 	// Auth routes
-	http.HandleFunc("/auth/", authRouter)
+	mux.HandleFunc("GET /auth/verify", verifyHandler)
+	mux.HandleFunc("/auth/{provider}/callback", callbackHandler)
+	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
+	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
 
 	log.Printf("Server starting on port %s", port)
-	log.Fatal(http.ListenAndServe(":"+port, nil))
+	srv := &http.Server{
+		Addr:         ":" + port,
+		Handler:      mux,
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 15 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
+	log.Fatal(srv.ListenAndServe())
 }
 
 func indexHandler(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
 	http.ServeFile(w, r, "static/index.html")
 }
 
@@ -55,83 +62,70 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func authRouter(w http.ResponseWriter, r *http.Request) {
-	path := strings.TrimPrefix(r.URL.Path, "/auth/")
-	parts := strings.Split(path, "/")
+// withProvider returns a shallow clone of the request with the provider query
+// param set. Gothic reads the provider name from r.URL.Query().Get("provider").
+func withProvider(r *http.Request, provider string) *http.Request {
+	r2 := r.Clone(r.Context())
+	q := r2.URL.Query()
+	q.Set("provider", provider)
+	r2.URL.RawQuery = q.Encode()
+	return r2
+}
 
-	// /auth/logout/{provider}
-	if len(parts) == 2 && parts[0] == "logout" {
-		provider := parts[1]
-		q := r.URL.Query()
-		q.Set("provider", provider)
-		r.URL.RawQuery = q.Encode()
+func logoutHandler(w http.ResponseWriter, r *http.Request) {
+	provider := r.PathValue("provider")
+	gothic.Logout(w, withProvider(r, provider))
+	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+}
 
-		gothic.Logout(w, r)
-		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+func verifyHandler(w http.ResponseWriter, r *http.Request) {
+	token := r.URL.Query().Get("token")
+	if token == "" {
+		http.Error(w, "missing token", http.StatusBadRequest)
 		return
 	}
 
-	// /auth/verify?token=... — decrypt token and return user JSON
-	if len(parts) == 1 && parts[0] == "verify" {
-		token := r.URL.Query().Get("token")
-		if token == "" {
-			http.Error(w, "missing token", http.StatusBadRequest)
-			return
-		}
-
-		plaintext, err := encrypt.Decrypt(token, 30*time.Second)
-		if err != nil {
-			http.Error(w, "invalid or expired token", http.StatusUnauthorized)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(plaintext)
+	plaintext, err := encrypt.Decrypt(token, 30*time.Second)
+	if err != nil {
+		http.Error(w, "invalid or expired token", http.StatusUnauthorized)
 		return
 	}
 
-	// /auth/{provider}/callback
-	if len(parts) == 2 && parts[1] == "callback" {
-		provider := parts[0]
-		q := r.URL.Query()
-		q.Set("provider", provider)
-		r.URL.RawQuery = q.Encode()
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(plaintext)
+}
 
-		user, err := gothic.CompleteUserAuth(w, r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
+func callbackHandler(w http.ResponseWriter, r *http.Request) {
+	provider := r.PathValue("provider")
 
-		userData, _ := json.Marshal(map[string]string{
-			"user_id":    user.UserID,
-			"email":      user.Email,
-			"name":       user.Name,
-			"avatar_url": user.AvatarURL,
-			"provider":   user.Provider,
-		})
-
-		// Encrypt user data so it is not visible in the browser URL
-		token, err := encrypt.Encrypt(userData)
-		if err != nil {
-			http.Error(w, "encryption error", http.StatusInternalServerError)
-			return
-		}
-
-		http.Redirect(w, r, "/?token="+url.QueryEscape(token), http.StatusTemporaryRedirect)
+	user, err := gothic.CompleteUserAuth(w, withProvider(r, provider))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	// /auth/{provider} — begin OAuth flow
-	if len(parts) == 1 {
-		provider := parts[0]
-		q := r.URL.Query()
-		q.Set("provider", provider)
-		r.URL.RawQuery = q.Encode()
-
-		gothic.BeginAuthHandler(w, r)
+	userData, err := json.Marshal(map[string]string{
+		"user_id":    user.UserID,
+		"email":      user.Email,
+		"name":       user.Name,
+		"avatar_url": user.AvatarURL,
+		"provider":   user.Provider,
+	})
+	if err != nil {
+		http.Error(w, "failed to encode user data", http.StatusInternalServerError)
 		return
 	}
 
-	http.NotFound(w, r)
+	token, err := encrypt.Encrypt(userData)
+	if err != nil {
+		http.Error(w, "encryption error", http.StatusInternalServerError)
+		return
+	}
+
+	http.Redirect(w, r, "/?token="+url.QueryEscape(token), http.StatusTemporaryRedirect)
+}
+
+func beginAuthHandler(w http.ResponseWriter, r *http.Request) {
+	provider := r.PathValue("provider")
+	gothic.BeginAuthHandler(w, withProvider(r, provider))
 }
