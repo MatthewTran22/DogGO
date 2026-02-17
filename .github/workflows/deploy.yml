@@ -201,6 +201,13 @@ jobs:
         run: |
           echo "APP_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:latest" >> $GITHUB_ENV
           echo "NGINX_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-nginx:latest" >> $GITHUB_ENV
+        
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v2
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Deploy to Martin VM
         uses: appleboy/ssh-action@master
