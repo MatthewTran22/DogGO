@@ -17,18 +17,30 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 ## Database Schema
 
-Two tables, defined in `db/init.sql`:
+Three tables, defined in `db/init.sql`:
 
 ### `users` — created on first OAuth login
 
 | Column | Type | Purpose |
 |---|---|---|
-| `id` | `TEXT` (PK) | Composite OAuth identity (`"github\|12345"`) |
-| `email` | `TEXT NOT NULL` | Used for alert notifications |
+| `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
+| `email` | `TEXT NOT NULL` | Used for alert notifications (not unique — see security note) |
 | `name` | `TEXT` | Display name from OAuth provider |
 | `avatar_url` | `TEXT` | Profile image from OAuth provider |
-| `provider` | `TEXT NOT NULL` | `"github"`, `"google"`, or `"discord"` |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
+
+### `user_providers` — links OAuth identities to users
+
+| Column | Type | Purpose |
+|---|---|---|
+| `user_id` | `UUID` (FK → `users.id`, CASCADE) | The user this provider belongs to |
+| `provider` | `TEXT NOT NULL` | `"github"`, `"google"`, or `"discord"` |
+| `provider_id` | `TEXT NOT NULL` | The OAuth user ID from that provider |
+
+- **Primary key:** `(user_id, provider)` — one entry per provider per user
+- **Unique constraint:** `(provider, provider_id)` — each OAuth identity maps to exactly one user
+
+Account linking is an explicit user action (while logged in). Email is NOT used for auto-linking — an attacker who creates an OAuth account with a stolen email must not gain access to another user's monitors.
 
 ### `monitors` — one per monitored server
 
@@ -36,7 +48,7 @@ Two tables, defined in `db/init.sql`:
 |---|---|---|
 | `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
 | `api_key` | `UUID` (UNIQUE, auto-generated) | Bearer token for heartbeat auth (rotatable) |
-| `user_id` | `TEXT` (FK → `users.id`, CASCADE) | Owner |
+| `user_id` | `UUID` (FK → `users.id`, CASCADE) | Owner |
 | `name` | `TEXT NOT NULL` | Human label (e.g. "prod-api", "db-replica-2") |
 | `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds |
 | `grace_period` | `INTEGER` (default 3) | Missed intervals before alerting |
@@ -47,8 +59,6 @@ Two tables, defined in `db/init.sql`:
 Indexes: `idx_monitors_user_id` on `monitors(user_id)` for per-user lookups, `idx_monitors_api_key` on `monitors(api_key)` for heartbeat lookups.
 
 Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rotate` just regenerates the API key without changing the monitor's identity.
-
-**Note:** Same person logging in via different OAuth providers = separate users. Account linking is not supported in MVP.
 
 ### Multi-Server Per User
 
