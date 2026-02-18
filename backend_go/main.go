@@ -34,6 +34,9 @@ func main() {
 	mux.HandleFunc("GET /{$}", indexHandler)
 	mux.HandleFunc("GET /health", healthHandler)
 
+	// API routes
+	mux.HandleFunc("GET /api/me", meHandler)
+
 	// Auth routes
 	mux.HandleFunc("GET /auth/verify", verifyHandler)
 	mux.HandleFunc("/auth/{provider}/callback", callbackHandler)
@@ -75,6 +78,13 @@ func withProvider(r *http.Request, provider string) *http.Request {
 func logoutHandler(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
 	gothic.Logout(w, withProvider(r, provider))
+
+	// Clear app session
+	if session, err := gothic.Store.Get(r, "watchemgo_user"); err == nil {
+		session.Options.MaxAge = -1
+		session.Save(r, w)
+	}
+
 	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 }
 
@@ -116,6 +126,18 @@ func callbackHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Store user data in a separate session so /api/me can retrieve it.
+	// We use a different session name ("watchemgo_user") to avoid conflicts
+	// with gothic's internal _gothic_session — gothic uses Store.New() which
+	// creates fresh session objects, so multiple Save() calls on the same
+	// session name clobber each other.
+	appSession, _ := gothic.Store.New(r, "watchemgo_user")
+	appSession.Values["user_data"] = string(userData)
+	if err := appSession.Save(r, w); err != nil {
+		http.Error(w, "failed to store session", http.StatusInternalServerError)
+		return
+	}
+
 	token, err := encrypt.Encrypt(userData)
 	if err != nil {
 		http.Error(w, "encryption error", http.StatusInternalServerError)
@@ -128,4 +150,21 @@ func callbackHandler(w http.ResponseWriter, r *http.Request) {
 func beginAuthHandler(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
 	gothic.BeginAuthHandler(w, withProvider(r, provider))
+}
+
+func meHandler(w http.ResponseWriter, r *http.Request) {
+	session, err := gothic.Store.Get(r, "watchemgo_user")
+	if err != nil || session.IsNew {
+		http.Error(w, "not authenticated", http.StatusUnauthorized)
+		return
+	}
+
+	userData, ok := session.Values["user_data"].(string)
+	if !ok || userData == "" {
+		http.Error(w, "not authenticated", http.StatusUnauthorized)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(userData))
 }

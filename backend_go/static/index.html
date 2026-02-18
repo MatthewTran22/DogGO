@@ -3,23 +3,49 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>DogGO - Login</title>
+  <title>DogGO - Server Monitor</title>
   <style>
+    :root {
+      --bg: #0f0f0f;
+      --card: #1a1a1a;
+      --card-border: #2a2a2a;
+      --surface: #1e1e1e;
+      --text: #e0e0e0;
+      --text-muted: #888;
+      --text-dim: #666;
+      --white: #fff;
+      --accent-green: #4ade80;
+      --accent-red: #f44;
+      --accent-yellow: #facc15;
+      --accent-gray: #888;
+      --accent-blue: #4285f4;
+      --accent-discord: #5865F2;
+    }
+
     * { margin: 0; padding: 0; box-sizing: border-box; }
 
     body {
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      background: #0f0f0f;
-      color: #e0e0e0;
+      background: var(--bg);
+      color: var(--text);
       min-height: 100vh;
+    }
+
+    /* ── Login View ── */
+    #login-view {
       display: flex;
       align-items: center;
       justify-content: center;
+      min-height: 100vh;
     }
 
-    .card {
-      background: #1a1a1a;
-      border: 1px solid #2a2a2a;
+    #login-view.hidden, #dashboard-view.hidden {
+      display: none;
+    }
+
+    .login-card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
       border-radius: 16px;
       padding: 48px 40px;
       width: 400px;
@@ -30,14 +56,13 @@
     .logo {
       font-size: 32px;
       font-weight: 700;
-      margin-bottom: 8px;
-      color: #fff;
+      color: var(--white);
     }
 
     .subtitle {
-      color: #888;
+      color: var(--text-muted);
       font-size: 14px;
-      margin-bottom: 36px;
+      margin: 8px 0 36px;
     }
 
     .btn-oauth {
@@ -49,8 +74,8 @@
       padding: 14px 24px;
       border: 1px solid #333;
       border-radius: 10px;
-      background: #1e1e1e;
-      color: #e0e0e0;
+      background: var(--surface);
+      color: var(--text);
       font-size: 15px;
       font-weight: 500;
       cursor: pointer;
@@ -58,131 +83,427 @@
       text-decoration: none;
     }
 
-    .btn-oauth + .btn-oauth {
-      margin-top: 12px;
+    .btn-oauth + .btn-oauth { margin-top: 12px; }
+    .btn-oauth:hover { background: #252525; }
+    .btn-oauth svg { width: 20px; height: 20px; }
+    .btn-google:hover { border-color: var(--accent-blue); box-shadow: 0 0 0 1px var(--accent-blue); }
+    .btn-github:hover { border-color: var(--white); box-shadow: 0 0 0 1px var(--white); }
+    .btn-discord:hover { border-color: var(--accent-discord); box-shadow: 0 0 0 1px var(--accent-discord); }
+
+    .login-status {
+      margin-top: 20px;
+      font-size: 13px;
+      color: var(--text-dim);
     }
 
-    .btn-oauth:hover {
-      background: #252525;
+    /* ── Dashboard View ── */
+    #dashboard-view {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 24px 20px;
     }
 
-    .btn-oauth svg {
-      width: 20px;
-      height: 20px;
-    }
-
-    .btn-google:hover {
-      border-color: #4285f4;
-      box-shadow: 0 0 0 1px #4285f4;
-    }
-
-    .btn-github:hover {
-      border-color: #fff;
-      box-shadow: 0 0 0 1px #fff;
-    }
-
-    .btn-discord:hover {
-      border-color: #5865F2;
-      box-shadow: 0 0 0 1px #5865F2;
-    }
-
-    .divider {
+    /* Header */
+    .dash-header {
       display: flex;
       align-items: center;
-      margin: 28px 0;
-      color: #555;
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 1px;
+      justify-content: space-between;
+      margin-bottom: 32px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--card-border);
     }
 
-    .divider::before,
-    .divider::after {
-      content: '';
-      flex: 1;
-      height: 1px;
-      background: #2a2a2a;
+    .dash-header .logo { font-size: 24px; }
+
+    .user-pill {
+      display: flex;
+      align-items: center;
+      gap: 12px;
     }
 
-    .divider::before { margin-right: 12px; }
-    .divider::after { margin-left: 12px; }
-
-    .user-info {
-      display: none;
-      text-align: left;
-      padding: 20px;
-      background: #141414;
-      border: 1px solid #2a2a2a;
-      border-radius: 10px;
-    }
-
-    .user-info.show {
-      display: block;
-    }
-
-    .user-info .avatar {
-      width: 56px;
-      height: 56px;
+    .user-pill img {
+      width: 36px;
+      height: 36px;
       border-radius: 50%;
-      margin-bottom: 12px;
+      border: 2px solid var(--card-border);
     }
 
-    .user-info .name {
-      font-size: 18px;
+    .user-pill-info {
+      text-align: right;
+    }
+
+    .user-pill-name {
+      font-size: 14px;
       font-weight: 600;
-      color: #fff;
+      color: var(--white);
     }
 
-    .user-info .email {
+    .user-pill-logout {
+      font-size: 12px;
+      color: var(--text-muted);
+      cursor: pointer;
+      text-decoration: none;
+      transition: color 0.2s;
+    }
+
+    .user-pill-logout:hover { color: var(--accent-red); }
+
+    /* Section header */
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+
+    .section-title {
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--white);
+    }
+
+    .btn-add {
+      padding: 10px 20px;
+      border: 1px solid #333;
+      border-radius: 10px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+
+    .btn-add:hover {
+      background: #252525;
+      border-color: var(--accent-green);
+      color: var(--accent-green);
+    }
+
+    /* Server list */
+    .server-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .server-card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 16px 20px;
+    }
+
+    .server-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .status-dot.active { background: var(--accent-green); box-shadow: 0 0 6px var(--accent-green); }
+    .status-dot.down { background: var(--accent-red); box-shadow: 0 0 6px var(--accent-red); }
+    .status-dot.pending { background: var(--accent-yellow); }
+    .status-dot.paused { background: var(--accent-gray); }
+
+    .server-name {
+      font-weight: 600;
+      color: var(--white);
+      font-size: 15px;
+    }
+
+    .status-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .status-badge.active { background: rgba(74, 222, 128, 0.15); color: var(--accent-green); }
+    .status-badge.down { background: rgba(255, 68, 68, 0.15); color: var(--accent-red); }
+    .status-badge.pending { background: rgba(250, 204, 21, 0.15); color: var(--accent-yellow); }
+    .status-badge.paused { background: rgba(136, 136, 136, 0.15); color: var(--accent-gray); }
+
+    .server-meta {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 16px;
       font-size: 13px;
-      color: #888;
+      color: var(--text-muted);
+    }
+
+    .server-url-row {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-left: 22px;
+    }
+
+    .server-url {
+      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+      font-size: 12px;
+      color: var(--text-dim);
+      background: var(--bg);
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--card-border);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 500px;
+    }
+
+    .btn-copy {
+      padding: 4px 10px;
+      border: 1px solid #333;
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--text-muted);
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.2s;
+      white-space: nowrap;
+    }
+
+    .btn-copy:hover {
+      border-color: var(--accent-blue);
+      color: var(--accent-blue);
+    }
+
+    /* Empty / error states */
+    .empty-state {
+      text-align: center;
+      padding: 48px 20px;
+      color: var(--text-muted);
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+    }
+
+    .empty-state p { margin-bottom: 8px; }
+
+    .error-banner {
+      text-align: center;
+      padding: 16px 20px;
+      color: var(--accent-yellow);
+      background: rgba(250, 204, 21, 0.08);
+      border: 1px solid rgba(250, 204, 21, 0.2);
+      border-radius: 10px;
+      font-size: 14px;
+      margin-bottom: 16px;
+    }
+
+    .error-banner button {
+      margin-left: 12px;
+      padding: 4px 12px;
+      border: 1px solid rgba(250, 204, 21, 0.3);
+      border-radius: 6px;
+      background: transparent;
+      color: var(--accent-yellow);
+      font-size: 13px;
+      cursor: pointer;
+    }
+
+    .error-banner button:hover { background: rgba(250, 204, 21, 0.1); }
+
+    /* ── Modal ── */
+    .modal-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.7);
+      z-index: 100;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .modal-overlay.show { display: flex; }
+
+    .modal {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 32px;
+      width: 460px;
+      max-width: 95vw;
+      max-height: 90vh;
+      overflow-y: auto;
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.5);
+    }
+
+    .modal-title {
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--white);
+      margin-bottom: 24px;
+    }
+
+    .form-group {
+      margin-bottom: 16px;
+    }
+
+    .form-group label {
+      display: block;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .form-group input {
+      width: 100%;
+      padding: 10px 14px;
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    .form-group input:focus { border-color: var(--accent-blue); }
+    .form-group input::placeholder { color: var(--text-dim); }
+
+    .form-group .hint {
+      font-size: 11px;
+      color: var(--text-dim);
       margin-top: 4px;
     }
 
-    .user-info .provider {
-      display: inline-block;
-      margin-top: 12px;
-      padding: 4px 10px;
-      background: #1a3a1a;
-      color: #4ade80;
-      border-radius: 6px;
-      font-size: 12px;
-      font-weight: 500;
+    .form-error {
+      font-size: 13px;
+      color: var(--accent-red);
+      margin-bottom: 12px;
+      display: none;
     }
 
-    .btn-logout {
-      display: inline-block;
-      margin-top: 16px;
+    .form-error.show { display: block; }
+
+    .modal-actions {
+      display: flex;
+      gap: 10px;
+      justify-content: flex-end;
+      margin-top: 24px;
+    }
+
+    .btn-cancel {
       padding: 10px 20px;
       border: 1px solid #333;
       border-radius: 8px;
-      background: #1e1e1e;
-      color: #e0e0e0;
-      font-size: 13px;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 14px;
       cursor: pointer;
-      transition: all 0.2s ease;
-      text-decoration: none;
+      transition: all 0.2s;
     }
 
-    .btn-logout:hover {
-      background: #2a1a1a;
-      border-color: #f44;
-      color: #f44;
+    .btn-cancel:hover { background: var(--surface); color: var(--text); }
+
+    .btn-submit {
+      padding: 10px 24px;
+      border: none;
+      border-radius: 8px;
+      background: var(--accent-green);
+      color: #000;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.2s;
     }
 
-    .status {
-      margin-top: 20px;
-      font-size: 13px;
-      color: #666;
+    .btn-submit:hover { opacity: 0.9; }
+    .btn-submit:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* Token result (inside modal) */
+    .token-result h3 {
+      font-size: 16px;
+      color: var(--white);
+      margin-bottom: 16px;
+    }
+
+    .token-result .result-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+      margin-top: 14px;
+    }
+
+    .token-result .result-label:first-of-type { margin-top: 0; }
+
+    .code-block {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg);
+      border: 1px solid var(--card-border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+
+    .code-block code {
+      flex: 1;
+      font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+      font-size: 12px;
+      color: var(--text);
+      word-break: break-all;
+    }
+
+    .token-result .note {
+      font-size: 12px;
+      color: var(--text-dim);
+      margin-top: 16px;
+    }
+
+    /* Loading spinner */
+    .spinner {
+      display: inline-block;
+      width: 16px;
+      height: 16px;
+      border: 2px solid var(--card-border);
+      border-top-color: var(--text);
+      border-radius: 50%;
+      animation: spin 0.6s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Responsive */
+    @media (max-width: 640px) {
+      #dashboard-view { padding: 16px 12px; }
+
+      .login-card { width: 95vw; padding: 32px 24px; }
+
+      .server-row { flex-direction: column; align-items: flex-start; gap: 6px; }
+      .server-meta { margin-left: 0; }
+      .server-url-row { padding-left: 0; }
+      .server-url { max-width: 100%; font-size: 11px; }
+
+      .dash-header { flex-direction: column; gap: 12px; align-items: flex-start; }
+      .user-pill { align-self: flex-end; }
+      .user-pill-info { text-align: left; }
     }
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="logo">DogGO</div>
-    <p class="subtitle">Sign in to continue</p>
 
-    <div id="login-section">
+  <!-- ── Login View ── -->
+  <div id="login-view">
+    <div class="login-card">
+      <div class="logo">DogGO</div>
+      <p class="subtitle">Sign in to continue</p>
+
       <a href="/auth/google" class="btn-oauth btn-google">
         <svg viewBox="0 0 24 24">
           <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/>
@@ -206,49 +527,363 @@
         </svg>
         Sign in with Discord
       </a>
+
+      <div id="login-status" class="login-status"></div>
+    </div>
+  </div>
+
+  <!-- ── Dashboard View ── -->
+  <div id="dashboard-view" class="hidden">
+    <header class="dash-header">
+      <div class="logo">DogGO</div>
+      <div class="user-pill">
+        <div class="user-pill-info">
+          <div id="dash-user-name" class="user-pill-name"></div>
+          <a id="dash-logout" href="#" class="user-pill-logout">Sign out</a>
+        </div>
+        <img id="dash-avatar" src="" alt="avatar">
+      </div>
+    </header>
+
+    <div class="section-header">
+      <h2 class="section-title">Your Servers</h2>
+      <button class="btn-add" onclick="openAddModal()">+ Add Server</button>
     </div>
 
-    <div id="user-section" class="user-info">
-      <img id="user-avatar" class="avatar" src="" alt="avatar">
-      <div id="user-name" class="name"></div>
-      <div id="user-email" class="email"></div>
-      <span id="user-provider" class="provider"></span>
-      <br>
-      <a id="logout-btn" href="#" class="btn-logout">Sign out</a>
-    </div>
+    <div id="server-error"></div>
+    <div id="server-list"></div>
+  </div>
 
-    <div id="status" class="status"></div>
+  <!-- ── Add Server Modal ── -->
+  <div id="modal-overlay" class="modal-overlay" onclick="onOverlayClick(event)">
+    <div class="modal">
+      <!-- Form state -->
+      <div id="modal-form">
+        <div class="modal-title">Add Server</div>
+
+        <div class="form-group">
+          <label for="srv-name">Server Name</label>
+          <input type="text" id="srv-name" placeholder="e.g. prod-api" required>
+        </div>
+
+        <div class="form-group">
+          <label for="srv-interval">Heartbeat Interval (seconds)</label>
+          <input type="number" id="srv-interval" value="60" min="10" required>
+          <div class="hint">How often your server will send a heartbeat</div>
+        </div>
+
+        <div class="form-group">
+          <label for="srv-grace">Grace Period (missed intervals)</label>
+          <input type="number" id="srv-grace" value="3" min="1" required>
+          <div class="hint">Number of missed heartbeats before alerting</div>
+        </div>
+
+        <div class="form-group">
+          <label for="srv-email">Notification Email</label>
+          <input type="email" id="srv-email" placeholder="alerts@example.com" required>
+        </div>
+
+        <div id="form-error" class="form-error"></div>
+
+        <div class="modal-actions">
+          <button class="btn-cancel" onclick="closeModal()">Cancel</button>
+          <button id="btn-create" class="btn-submit" onclick="submitAddServer()">Create</button>
+        </div>
+      </div>
+
+      <!-- Token result state (shown after creation) -->
+      <div id="modal-result" style="display:none">
+        <div class="token-result">
+          <h3 id="result-title"></h3>
+
+          <div class="result-label">Heartbeat URL</div>
+          <div class="code-block">
+            <code id="result-url"></code>
+            <button class="btn-copy" onclick="copyText('result-url')">Copy</button>
+          </div>
+
+          <div class="result-label">Crontab Command</div>
+          <div class="code-block">
+            <code id="result-cron"></code>
+            <button class="btn-copy" onclick="copyText('result-cron')">Copy</button>
+          </div>
+
+          <p class="note">You can always find this URL in your server list.</p>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn-submit" onclick="closeModal(); fetchServers();">Done</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script>
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get('token');
+    let currentUser = null;
 
-    if (token) {
-      // Clean the token from the URL immediately so it never stays in history
-      window.history.replaceState({}, '', '/');
+    // ── Initialization ──
 
-      // Send encrypted token to the server for decryption
-      fetch('/auth/verify?token=' + encodeURIComponent(token))
-        .then(res => {
+    async function init() {
+      const params = new URLSearchParams(window.location.search);
+      const token = params.get('token');
+
+      if (token) {
+        window.history.replaceState({}, '', '/');
+        document.getElementById('login-status').textContent = 'Verifying...';
+
+        try {
+          const res = await fetch('/auth/verify?token=' + encodeURIComponent(token));
           if (!res.ok) throw new Error('Token invalid or expired');
-          return res.json();
-        })
-        .then(user => {
-          document.getElementById('login-section').style.display = 'none';
-          const section = document.getElementById('user-section');
-          section.classList.add('show');
+        } catch {
+          document.getElementById('login-status').textContent = 'Login failed — token invalid or expired';
+          return;
+        }
+      }
 
-          document.getElementById('user-avatar').src = user.avatar_url || '';
-          document.getElementById('user-name').textContent = user.name || 'Unknown';
-          document.getElementById('user-email').textContent = user.email || '';
-          document.getElementById('user-provider').textContent = user.provider || '';
-          document.getElementById('logout-btn').href = '/auth/' + (user.provider || 'google') + '/logout';
-        })
-        .catch(() => {
-          document.getElementById('status').textContent = 'Login failed — token invalid or expired';
-        });
+      try {
+        const res = await fetch('/api/me');
+        if (res.ok) {
+          currentUser = await res.json();
+          showDashboard();
+        } else {
+          showLogin();
+        }
+      } catch {
+        showLogin();
+      }
     }
+
+    // ── View Switching ──
+
+    function showLogin() {
+      document.getElementById('login-status').textContent = '';
+      document.getElementById('login-view').classList.remove('hidden');
+      document.getElementById('dashboard-view').classList.add('hidden');
+    }
+
+    function showDashboard() {
+      document.getElementById('login-view').classList.add('hidden');
+      document.getElementById('dashboard-view').classList.remove('hidden');
+
+      document.getElementById('dash-user-name').textContent = currentUser.name || 'User';
+      const avatar = document.getElementById('dash-avatar');
+      if (currentUser.avatar_url) {
+        avatar.src = currentUser.avatar_url;
+        avatar.style.display = '';
+      } else {
+        avatar.style.display = 'none';
+      }
+
+      const provider = currentUser.provider || 'google';
+      document.getElementById('dash-logout').href = '/auth/' + provider + '/logout';
+
+      fetchServers();
+    }
+
+    // ── Server List ──
+
+    async function fetchServers() {
+      const listEl = document.getElementById('server-list');
+      const errorEl = document.getElementById('server-error');
+      errorEl.innerHTML = '';
+      listEl.innerHTML = '<div class="empty-state"><span class="spinner"></span></div>';
+
+      try {
+        const res = await fetch('/api/servers');
+
+        if (res.status === 401) {
+          showLogin();
+          return;
+        }
+
+        if (!res.ok) {
+          throw new Error('Server returned ' + res.status);
+        }
+
+        const servers = await res.json();
+
+        if (!servers || servers.length === 0) {
+          listEl.innerHTML = '<div class="empty-state"><p>No servers yet.</p><p>Add one to get started monitoring.</p></div>';
+          return;
+        }
+
+        listEl.innerHTML = '';
+        servers.forEach(function(s) { listEl.appendChild(renderServerCard(s)); });
+      } catch {
+        listEl.innerHTML = '';
+        errorEl.innerHTML =
+          '<div class="error-banner">Could not load servers. The API may still be under development.' +
+          '<button onclick="fetchServers()">Retry</button></div>';
+      }
+    }
+
+    function renderServerCard(server) {
+      const card = document.createElement('div');
+      card.className = 'server-card';
+
+      const status = server.status || 'pending';
+      const interval = formatInterval(server.interval_sec || 60);
+      const lastPing = server.last_ping_at ? timeAgo(server.last_ping_at) : 'never';
+      const heartbeatURL = buildHeartbeatURL(server.token);
+      const urlID = 'url-' + server.id;
+
+      card.innerHTML =
+        '<div class="server-row">' +
+          '<span class="status-dot ' + status + '"></span>' +
+          '<span class="server-name">' + escapeHTML(server.name) + '</span>' +
+          '<span class="status-badge ' + status + '">' + status + '</span>' +
+          '<div class="server-meta">' +
+            '<span>' + interval + '</span>' +
+            '<span>' + lastPing + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="server-url-row">' +
+          '<span class="server-url" id="' + urlID + '">' + escapeHTML(heartbeatURL) + '</span>' +
+          '<button class="btn-copy" onclick="copyText(\'' + urlID + '\')">Copy</button>' +
+        '</div>';
+
+      return card;
+    }
+
+    // ── Add Server Modal ──
+
+    function openAddModal() {
+      document.getElementById('modal-form').style.display = '';
+      document.getElementById('modal-result').style.display = 'none';
+      document.getElementById('form-error').classList.remove('show');
+      document.getElementById('srv-name').value = '';
+      document.getElementById('srv-interval').value = '60';
+      document.getElementById('srv-grace').value = '3';
+      document.getElementById('srv-email').value = '';
+      document.getElementById('btn-create').disabled = false;
+      document.getElementById('modal-overlay').classList.add('show');
+    }
+
+    function closeModal() {
+      document.getElementById('modal-overlay').classList.remove('show');
+    }
+
+    function onOverlayClick(e) {
+      if (e.target === document.getElementById('modal-overlay')) closeModal();
+    }
+
+    async function submitAddServer() {
+      const name = document.getElementById('srv-name').value.trim();
+      const interval = parseInt(document.getElementById('srv-interval').value, 10);
+      const grace = parseInt(document.getElementById('srv-grace').value, 10);
+      const email = document.getElementById('srv-email').value.trim();
+      const errorEl = document.getElementById('form-error');
+
+      // Client-side validation
+      if (!name) return showFormError('Server name is required.');
+      if (!interval || interval < 10) return showFormError('Interval must be at least 10 seconds.');
+      if (!grace || grace < 1) return showFormError('Grace period must be at least 1.');
+      if (!email || !email.includes('@')) return showFormError('A valid email address is required.');
+
+      errorEl.classList.remove('show');
+      document.getElementById('btn-create').disabled = true;
+
+      try {
+        const res = await fetch('/api/servers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: name,
+            interval_sec: interval,
+            grace_period: grace,
+            notify_email: email
+          })
+        });
+
+        if (res.status === 401) {
+          closeModal();
+          showLogin();
+          return;
+        }
+
+        if (!res.ok) {
+          const text = await res.text();
+          throw new Error(text || 'Failed to create server');
+        }
+
+        const server = await res.json();
+        showTokenResult(server);
+      } catch (err) {
+        showFormError(err.message || 'Could not create server. The API may still be under development.');
+        document.getElementById('btn-create').disabled = false;
+      }
+    }
+
+    function showFormError(msg) {
+      const el = document.getElementById('form-error');
+      el.textContent = msg;
+      el.classList.add('show');
+    }
+
+    function showTokenResult(server) {
+      document.getElementById('modal-form').style.display = 'none';
+      document.getElementById('modal-result').style.display = '';
+
+      const heartbeatURL = buildHeartbeatURL(server.token);
+      const cronInterval = buildCronSchedule(server.interval_sec || 60);
+
+      document.getElementById('result-title').textContent = 'Server "' + escapeHTML(server.name) + '" created';
+      document.getElementById('result-url').textContent = heartbeatURL;
+      document.getElementById('result-cron').textContent = cronInterval + ' curl -s ' + heartbeatURL;
+    }
+
+    // ── Utilities ──
+
+    function buildHeartbeatURL(token) {
+      return window.location.origin + '/api/heartbeat/' + token;
+    }
+
+    function buildCronSchedule(intervalSec) {
+      if (intervalSec <= 60) return '* * * * *';
+      var minutes = Math.round(intervalSec / 60);
+      if (minutes <= 1) return '* * * * *';
+      if (minutes < 60) return '*/' + minutes + ' * * * *';
+      return '0 * * * *';
+    }
+
+    function formatInterval(sec) {
+      if (sec < 60) return sec + 's';
+      if (sec < 3600) return Math.round(sec / 60) + 'm';
+      return Math.round(sec / 3600) + 'h';
+    }
+
+    function timeAgo(timestamp) {
+      var now = Date.now();
+      var then = new Date(timestamp).getTime();
+      var diff = Math.floor((now - then) / 1000);
+      if (diff < 0) return 'just now';
+      if (diff < 60) return diff + 's ago';
+      if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+      if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+      return Math.floor(diff / 86400) + 'd ago';
+    }
+
+    function copyText(elementId) {
+      var el = document.getElementById(elementId);
+      var text = el.textContent || el.innerText;
+      navigator.clipboard.writeText(text).then(function() {
+        var btn = el.parentElement.querySelector('.btn-copy');
+        if (btn) {
+          var original = btn.textContent;
+          btn.textContent = 'Copied!';
+          setTimeout(function() { btn.textContent = original; }, 1500);
+        }
+      });
+    }
+
+    function escapeHTML(str) {
+      var div = document.createElement('div');
+      div.appendChild(document.createTextNode(str));
+      return div.innerHTML;
+    }
+
+    // ── Start ──
+    init();
   </script>
 </body>
 </html>
