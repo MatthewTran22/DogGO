@@ -135,8 +135,11 @@ jobs:
                 -e POSTGRES_DB=watchemgo \
                 postgres:17-alpine
 
-              # Wait for postgres to be ready
-              sleep 5
+              # Wait for postgres to be ready (max 15s)
+              for i in $(seq 1 15); do
+                docker exec postgres pg_isready -U watchemgo && break
+                sleep 1
+              done
             fi
 
             # Run init SQL (idempotent — uses IF NOT EXISTS)
