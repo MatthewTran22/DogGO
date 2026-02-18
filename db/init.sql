@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS users (
 );
 
 CREATE TABLE IF NOT EXISTS monitors (
-    api_key      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    api_key      UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name         TEXT NOT NULL,
     interval_sec INTEGER NOT NULL DEFAULT 60,
@@ -19,3 +20,4 @@ CREATE TABLE IF NOT EXISTS monitors (
 );
 
 CREATE INDEX IF NOT EXISTS idx_monitors_user_id ON monitors(user_id);
+CREATE INDEX IF NOT EXISTS idx_monitors_api_key ON monitors(api_key);
