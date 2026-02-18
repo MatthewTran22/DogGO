@@ -1,16 +1,23 @@
 CREATE TABLE IF NOT EXISTS users (
-    id         TEXT PRIMARY KEY,
+    id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     email      TEXT NOT NULL,
     name       TEXT,
     avatar_url TEXT,
-    provider   TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS user_providers (
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider    TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    PRIMARY KEY (user_id, provider),
+    UNIQUE (provider, provider_id)
 );
 
 CREATE TABLE IF NOT EXISTS monitors (
     id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     api_key      UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
-    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    user_id      UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name         TEXT NOT NULL,
     interval_sec INTEGER NOT NULL DEFAULT 60,
     grace_period INTEGER NOT NULL DEFAULT 3,
