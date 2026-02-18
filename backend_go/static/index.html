@@ -3,186 +3,17 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>DogGO - Login</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      background: #0f0f0f;
-      color: #e0e0e0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }
-
-    .card {
-      background: #1a1a1a;
-      border: 1px solid #2a2a2a;
-      border-radius: 16px;
-      padding: 48px 40px;
-      width: 400px;
-      text-align: center;
-      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
-    }
-
-    .logo {
-      font-size: 32px;
-      font-weight: 700;
-      margin-bottom: 8px;
-      color: #fff;
-    }
-
-    .subtitle {
-      color: #888;
-      font-size: 14px;
-      margin-bottom: 36px;
-    }
-
-    .btn-oauth {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 12px;
-      width: 100%;
-      padding: 14px 24px;
-      border: 1px solid #333;
-      border-radius: 10px;
-      background: #1e1e1e;
-      color: #e0e0e0;
-      font-size: 15px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: all 0.2s ease;
-      text-decoration: none;
-    }
-
-    .btn-oauth + .btn-oauth {
-      margin-top: 12px;
-    }
-
-    .btn-oauth:hover {
-      background: #252525;
-    }
-
-    .btn-oauth svg {
-      width: 20px;
-      height: 20px;
-    }
-
-    .btn-google:hover {
-      border-color: #4285f4;
-      box-shadow: 0 0 0 1px #4285f4;
-    }
-
-    .btn-github:hover {
-      border-color: #fff;
-      box-shadow: 0 0 0 1px #fff;
-    }
-
-    .btn-discord:hover {
-      border-color: #5865F2;
-      box-shadow: 0 0 0 1px #5865F2;
-    }
-
-    .divider {
-      display: flex;
-      align-items: center;
-      margin: 28px 0;
-      color: #555;
-      font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 1px;
-    }
-
-    .divider::before,
-    .divider::after {
-      content: '';
-      flex: 1;
-      height: 1px;
-      background: #2a2a2a;
-    }
-
-    .divider::before { margin-right: 12px; }
-    .divider::after { margin-left: 12px; }
-
-    .user-info {
-      display: none;
-      text-align: left;
-      padding: 20px;
-      background: #141414;
-      border: 1px solid #2a2a2a;
-      border-radius: 10px;
-    }
-
-    .user-info.show {
-      display: block;
-    }
-
-    .user-info .avatar {
-      width: 56px;
-      height: 56px;
-      border-radius: 50%;
-      margin-bottom: 12px;
-    }
-
-    .user-info .name {
-      font-size: 18px;
-      font-weight: 600;
-      color: #fff;
-    }
-
-    .user-info .email {
-      font-size: 13px;
-      color: #888;
-      margin-top: 4px;
-    }
-
-    .user-info .provider {
-      display: inline-block;
-      margin-top: 12px;
-      padding: 4px 10px;
-      background: #1a3a1a;
-      color: #4ade80;
-      border-radius: 6px;
-      font-size: 12px;
-      font-weight: 500;
-    }
-
-    .btn-logout {
-      display: inline-block;
-      margin-top: 16px;
-      padding: 10px 20px;
-      border: 1px solid #333;
-      border-radius: 8px;
-      background: #1e1e1e;
-      color: #e0e0e0;
-      font-size: 13px;
-      cursor: pointer;
-      transition: all 0.2s ease;
-      text-decoration: none;
-    }
-
-    .btn-logout:hover {
-      background: #2a1a1a;
-      border-color: #f44;
-      color: #f44;
-    }
-
-    .status {
-      margin-top: 20px;
-      font-size: 13px;
-      color: #666;
-    }
-  </style>
+  <title>DogGO - Server Monitor</title>
+  <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <div class="card">
-    <div class="logo">DogGO</div>
-    <p class="subtitle">Sign in to continue</p>
 
-    <div id="login-section">
+  <!-- ── Login View ── -->
+  <div id="login-view">
+    <div class="login-card">
+      <div class="logo">DogGO</div>
+      <p class="subtitle">Sign in to continue</p>
+
       <a href="/auth/google" class="btn-oauth btn-google">
         <svg viewBox="0 0 24 24">
           <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/>
@@ -206,49 +37,97 @@
         </svg>
         Sign in with Discord
       </a>
-    </div>
 
-    <div id="user-section" class="user-info">
-      <img id="user-avatar" class="avatar" src="" alt="avatar">
-      <div id="user-name" class="name"></div>
-      <div id="user-email" class="email"></div>
-      <span id="user-provider" class="provider"></span>
-      <br>
-      <a id="logout-btn" href="#" class="btn-logout">Sign out</a>
+      <div id="login-status" class="login-status"></div>
     </div>
-
-    <div id="status" class="status"></div>
   </div>
 
-  <script>
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get('token');
+  <!-- ── Dashboard View ── -->
+  <div id="dashboard-view" class="hidden">
+    <header class="dash-header">
+      <div class="logo">DogGO</div>
+      <div class="user-pill">
+        <div class="user-pill-info">
+          <div id="dash-user-name" class="user-pill-name"></div>
+          <a id="dash-logout" href="#" class="user-pill-logout">Sign out</a>
+        </div>
+        <img id="dash-avatar" src="" alt="avatar">
+      </div>
+    </header>
 
-    if (token) {
-      // Clean the token from the URL immediately so it never stays in history
-      window.history.replaceState({}, '', '/');
+    <div class="section-header">
+      <h2 class="section-title">Your Servers</h2>
+      <button class="btn-add" onclick="openAddModal()">+ Add Server</button>
+    </div>
 
-      // Send encrypted token to the server for decryption
-      fetch('/auth/verify?token=' + encodeURIComponent(token))
-        .then(res => {
-          if (!res.ok) throw new Error('Token invalid or expired');
-          return res.json();
-        })
-        .then(user => {
-          document.getElementById('login-section').style.display = 'none';
-          const section = document.getElementById('user-section');
-          section.classList.add('show');
+    <div id="server-error"></div>
+    <div id="server-list"></div>
+  </div>
 
-          document.getElementById('user-avatar').src = user.avatar_url || '';
-          document.getElementById('user-name').textContent = user.name || 'Unknown';
-          document.getElementById('user-email').textContent = user.email || '';
-          document.getElementById('user-provider').textContent = user.provider || '';
-          document.getElementById('logout-btn').href = '/auth/' + (user.provider || 'google') + '/logout';
-        })
-        .catch(() => {
-          document.getElementById('status').textContent = 'Login failed — token invalid or expired';
-        });
-    }
-  </script>
+  <!-- ── Add Server Modal ── -->
+  <div id="modal-overlay" class="modal-overlay" onclick="onOverlayClick(event)">
+    <div class="modal">
+      <!-- Form state -->
+      <div id="modal-form">
+        <div class="modal-title">Add Server</div>
+
+        <div class="form-group">
+          <label for="srv-name">Server Name</label>
+          <input type="text" id="srv-name" placeholder="e.g. prod-api" required>
+        </div>
+
+        <div class="form-group">
+          <label for="srv-interval">Heartbeat Interval (seconds)</label>
+          <input type="number" id="srv-interval" value="60" min="10" required>
+          <div class="hint">How often your server will send a heartbeat</div>
+        </div>
+
+        <div class="form-group">
+          <label for="srv-grace">Grace Period (missed intervals)</label>
+          <input type="number" id="srv-grace" value="3" min="1" required>
+          <div class="hint">Number of missed heartbeats before alerting</div>
+        </div>
+
+        <div class="form-group">
+          <label for="srv-email">Notification Email</label>
+          <input type="email" id="srv-email" placeholder="alerts@example.com" required>
+        </div>
+
+        <div id="form-error" class="form-error"></div>
+
+        <div class="modal-actions">
+          <button class="btn-cancel" onclick="closeModal()">Cancel</button>
+          <button id="btn-create" class="btn-submit" onclick="submitAddServer()">Create</button>
+        </div>
+      </div>
+
+      <!-- Token result state (shown after creation) -->
+      <div id="modal-result" style="display:none">
+        <div class="token-result">
+          <h3 id="result-title"></h3>
+
+          <div class="result-label">Heartbeat URL</div>
+          <div class="code-block">
+            <code id="result-url"></code>
+            <button class="btn-copy" onclick="copyText('result-url')">Copy</button>
+          </div>
+
+          <div class="result-label">Crontab Command</div>
+          <div class="code-block">
+            <code id="result-cron"></code>
+            <button class="btn-copy" onclick="copyText('result-cron')">Copy</button>
+          </div>
+
+          <p class="note">You can always find this URL in your server list.</p>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn-submit" onclick="closeModal(); fetchServers();">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
 </body>
 </html>
