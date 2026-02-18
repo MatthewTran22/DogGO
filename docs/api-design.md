@@ -9,57 +9,83 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.23). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
 - **Notifications:** Email only for MVP. Discord webhooks and SMS (Twilio) are future additions. Provider TBD (SMTP, SendGrid, SES).
-- **Database:** TBD. All handler stubs are DB-agnostic with TODO placeholders.
-- **Heartbeat endpoint:** UUID v4 tokens, supports both GET and POST, path is `/api/heartbeat/{token}`.
+- **Database:** PostgreSQL 17 (Alpine) in Docker. Schema in `db/init.sql`. Connection via `DATABASE_URL` env var. No replicas for now — single instance per VM.
+- **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, supports both GET and POST, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
 
 ---
 
-## Server Registration Model
+## Database Schema
 
-No IP or hostname required. A registered server is:
+Three tables, defined in `db/init.sql`:
 
-| Field | Type | Purpose |
+### `users` — created on first OAuth login
+
+| Column | Type | Purpose |
 |---|---|---|
-| `ID` | `string` (UUID) | Internal identifier |
-| `UserID` | `string` | Owner (from OAuth session) |
-| `Name` | `string` | Human label (e.g. "prod-api", "db-replica-2") |
-| `Token` | `string` (UUID) | Secret URL token the server pings |
-| `IntervalSec` | `int` | Expected heartbeat interval in seconds |
-| `GracePeriod` | `int` | Number of missed intervals before alerting |
-| `Status` | `string` | `pending` / `active` / `down` / `paused` |
-| `LastPingAt` | `time.Time` | Timestamp of most recent heartbeat |
-| `LastPingIP` | `string` | Source IP of most recent heartbeat (metadata only) |
-| `PinnedIP` | `string` | Optional — if set, reject heartbeats from other IPs |
-| `NotifyEmail` | `string` | Email address for alerts |
-| `CreatedAt` | `time.Time` | Registration timestamp |
+| `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
+| `email` | `TEXT NOT NULL` | Used for alert notifications (not unique — see security note) |
+| `name` | `TEXT` | Display name from OAuth provider |
+| `avatar_url` | `TEXT` | Profile image from OAuth provider |
+| `created_at` | `TIMESTAMPTZ` | Registration timestamp |
+
+### `user_providers` — links OAuth identities to users
+
+| Column | Type | Purpose |
+|---|---|---|
+| `user_id` | `UUID` (FK → `users.id`, CASCADE) | The user this provider belongs to |
+| `provider` | `TEXT NOT NULL` | `"github"`, `"google"`, or `"discord"` |
+| `provider_id` | `TEXT NOT NULL` | The OAuth user ID from that provider |
+
+- **Primary key:** `(user_id, provider)` — one entry per provider per user
+- **Unique constraint:** `(provider, provider_id)` — each OAuth identity maps to exactly one user
+
+Account linking is an explicit user action (while logged in). Email is NOT used for auto-linking — an attacker who creates an OAuth account with a stolen email must not gain access to another user's monitors.
+
+### `monitors` — one per monitored server
+
+| Column | Type | Purpose |
+|---|---|---|
+| `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
+| `api_key` | `UUID` (UNIQUE, auto-generated) | Bearer token for heartbeat auth (rotatable) |
+| `user_id` | `UUID` (FK → `users.id`, CASCADE) | Owner |
+| `name` | `TEXT NOT NULL` | Human label (e.g. "prod-api", "db-replica-2") |
+| `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds |
+| `grace_period` | `INTEGER` (default 3) | Missed intervals before alerting |
+| `status` | `TEXT` (default `'pending'`) | `pending` / `active` / `down` / `paused` |
+| `last_ping_at` | `TIMESTAMPTZ` | Timestamp of most recent heartbeat |
+| `created_at` | `TIMESTAMPTZ` | Registration timestamp |
+
+Indexes: `idx_monitors_user_id` on `monitors(user_id)` for per-user lookups, `idx_monitors_api_key` on `monitors(api_key)` for heartbeat lookups.
+
+Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rotate` just regenerates the API key without changing the monitor's identity.
 
 ### Multi-Server Per User
 
-Tokens live on the **monitor**, not the user. A single user registers multiple monitors via `POST /api/servers`, and each gets its own independent UUID token. There is no shared "account-level" key.
+API keys live on the **monitor**, not the user. A single user registers multiple monitors via `POST /api/servers`, and each gets its own independent UUID API key.
 
-| Monitor | Name | Token | Interval |
-|---------|------|-------|----------|
+| Monitor | Name | API Key | Interval |
+|---------|------|---------|----------|
 | 1 | `prod-api` | `a3f8b2c1-...` | 60s |
 | 2 | `db-replica-2` | `7e1d4f92-...` | 120s |
 | 3 | `staging-web` | `c9a2b3e8-...` | 300s |
 
-Each server's crontab curls its own unique URL:
+Each server's crontab sends a heartbeat with its API key as a Bearer token:
 
 ```
 # on prod-api
-* * * * * curl -s https://watchemgo.com/api/heartbeat/a3f8b2c1-...
+* * * * * curl -s -H "Authorization: Bearer a3f8b2c1-..." https://doggo.ink/api/heartbeat
 
 # on db-replica-2
-*/2 * * * * curl -s https://watchemgo.com/api/heartbeat/7e1d4f92-...
+*/2 * * * * curl -s -H "Authorization: Bearer 7e1d4f92-..." https://doggo.ink/api/heartbeat
 ```
 
-Why per-monitor tokens (not per-user):
+Why per-monitor API keys (not per-user):
 
-- Each server can have different intervals, grace periods, and alert emails
-- Rotating one token doesn't affect the others
-- If one token leaks, only that monitor is compromised
-- IP pinning can be set per-server
+- Each server can have different intervals and grace periods
+- Rotating one key doesn't affect the others
+- If one key leaks, only that monitor is compromised
+- Alerts go to the owning user's email (from `users.email`)
 - The user relationship is handled entirely through the OAuth session on the management endpoints (`/api/servers/*`)
 
 ---
@@ -70,19 +96,18 @@ Why per-monitor tokens (not per-user):
 
 | Attack Vector | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| Brute force token guess | Near zero | High | UUID v4 = 122 bits of entropy |
+| Brute force API key guess | Near zero | High | UUID v4 = 122 bits of entropy |
 | MITM / network sniffing | Low | High | HTTPS via nginx + Let's Encrypt |
-| Token leaked in logs/git/config | **Most likely** | High | Token rotation + IP pinning |
+| API key leaked in logs/git/config | **Most likely** | High | Key rotation via API |
 | Compromised server | Medium | High | Out of scope |
 
 ### Security Stack (Layered)
 
 ```
-Layer 1: UUID v4 tokens              → unguessable
+Layer 1: UUID v4 API keys            → unguessable
 Layer 2: HTTPS                       → can't sniff (already done)
-Layer 3: Token rotation via API      → limit exposure window
-Layer 4: Source IP logging            → detect anomalies
-Layer 5: Optional IP pinning          → opt-in lockdown (reject heartbeats from non-pinned IPs, 403)
+Layer 3: Bearer token auth            → standard HTTP auth header
+Layer 4: Key rotation via API         → limit exposure window
 ```
 
 **Rejected approaches:** HMAC-signed heartbeats and agent-based challenge-response were both rejected because they kill the core simplicity (`curl` one-liner). Documented as future options if the threat model changes.
@@ -91,16 +116,15 @@ Layer 5: Optional IP pinning          → opt-in lockdown (reject heartbeats fro
 
 ## API Routes
 
-### Heartbeat (Unauthenticated — external servers call this)
+### Heartbeat (Bearer token auth — external servers call this)
 
 ```
-GET/POST  /api/heartbeat/{token}    Record a heartbeat
+GET/POST  /api/heartbeat    Record a heartbeat (Authorization: Bearer <api_key>)
 ```
 
-- No authentication — the token itself is the credential
-- Logs source IP as metadata
-- If IP pinning is enabled and IP doesn't match, returns 403
-- First heartbeat transitions server status from `pending` → `active`
+- Authenticated via `Authorization: Bearer <api_key>` header
+- API key identifies the specific monitor
+- First heartbeat transitions monitor status from `pending` → `active`
 
 ### Server Management (Authenticated — requires OAuth session)
 
@@ -108,7 +132,7 @@ GET/POST  /api/heartbeat/{token}    Record a heartbeat
 POST      /api/servers               Register a new server to monitor
 GET       /api/servers               List the authenticated user's servers
 GET       /api/servers/{id}          Get server details + current status
-PUT       /api/servers/{id}          Update server config (name, interval, notifications)
+PUT       /api/servers/{id}          Update server config (name, interval)
 DELETE    /api/servers/{id}          Unregister a server
 POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ```
@@ -133,12 +157,15 @@ backend_go/
 ├── encrypt/encrypt.go       # Existing encryption (untouched)
 ├── handlers/
 │   ├── heartbeat.go         # Heartbeat endpoint handler
-│   └── servers.go           # Server CRUD + token rotation handlers
+│   └── servers.go           # Server CRUD + key rotation handlers
 ├── middleware/
 │   └── auth.go              # Session-based auth middleware for /api/servers
 ├── models/
-│   └── server.go            # Server struct, status constants
+│   └── server.go            # Monitor struct, status constants
 └── static/index.html        # Frontend
+
+db/
+└── init.sql                 # PostgreSQL schema (users + monitors tables)
 ```
 
 ---
@@ -146,11 +173,12 @@ backend_go/
 ## Auth Middleware Split
 
 ```
-/api/heartbeat/{token}   → NO auth (external servers call this)
-/api/servers/*            → Auth required (check OAuth session cookie)
+/api/heartbeat           → Bearer token auth (API key identifies the monitor)
+/api/servers/*           → Session auth (OAuth session cookie)
 ```
 
-The middleware reads the session cookie set during OAuth login, extracts the user identity, and injects it into the request context. Unauthenticated requests to `/api/servers/*` get a 401.
+- **Heartbeat:** The `Authorization: Bearer <api_key>` header authenticates and identifies the monitor in one step.
+- **Server management:** The middleware reads the session cookie set during OAuth login, extracts the user identity, and injects it into the request context. Unauthenticated requests to `/api/servers/*` get a 401.
 
 ---
 
@@ -188,6 +216,7 @@ Triggered by the monitor loop:
 
 - **Down alert:** "Your server {name} has not sent a heartbeat in {duration}. Last seen: {timestamp}"
 - **Recovery alert:** "Your server {name} is back online. Downtime: {duration}"
+- Alerts are sent to the owning user's email (`users.email`), not a per-monitor address.
 
 ---
 
@@ -196,11 +225,10 @@ Triggered by the monitor loop:
 ```
 1. User logs in via Google OAuth
 2. User navigates to dashboard, clicks "Add Server"
-3. User enters: name="prod-api", interval=60s, grace=3, email="me@example.com"
-4. System generates token, shows URL:
-   https://watchemgo.com/api/heartbeat/a3f8b2c1-7d4e-4f89-b2a1-...
-5. User adds to their server's crontab:
-   * * * * * curl -s https://watchemgo.com/api/heartbeat/a3f8b2c1-7d4e-4f89-b2a1-...
+3. User enters: name="prod-api", interval=60s, grace=3
+4. System generates API key, shows crontab snippet:
+   * * * * * curl -s -H "Authorization: Bearer a3f8b2c1-7d4e-4f89-b2a1-..." https://doggo.ink/api/heartbeat
+5. User adds to their server's crontab
 6. First heartbeat arrives → status becomes "active"
 7. Server goes down → no heartbeat for 3 minutes → email alert sent
 8. Server comes back → heartbeat resumes → recovery email sent
