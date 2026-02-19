@@ -9,7 +9,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.23). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
 - **Notifications:** Email only for MVP. Discord webhooks and SMS (Twilio) are future additions. Provider TBD (SMTP, SendGrid, SES).
-- **Database:** PostgreSQL 17 (Alpine) in Docker. Schema in `db/init.sql`. Connection via `DATABASE_URL` env var. No replicas for now — single instance per VM.
+- **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. `DATABASE_URL` is constructed by Docker Compose from `POSTGRES_PASSWORD`. No replicas for now — single instance per VM.
 - **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, supports both GET and POST, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
 
@@ -17,7 +17,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 ## Database Schema
 
-Three tables, defined in `db/init.sql`:
+Three tables, defined in `backend_go/db/migrations/`:
 
 ### `users` — created on first OAuth login
 
@@ -153,19 +153,19 @@ GET       /api/servers/{id}/events   Get alert history for a server
 ```
 backend_go/
 ├── main.go                  # Route registration (Go 1.22+ ServeMux), server startup
-├── auth/auth.go             # Existing OAuth setup (untouched)
-├── encrypt/encrypt.go       # Existing encryption (untouched)
+├── auth/auth.go             # OAuth setup (Google, GitHub, Discord)
+├── encrypt/encrypt.go       # AES-256-GCM encrypt/decrypt with TTL
+├── db/
+│   ├── pool.go              # pgxpool.Pool connection helper
+│   ├── migrate.go           # Embedded migrations via golang-migrate
+│   ├── migrations/          # SQL migration files
+│   └── sqlc/                # Generated query code (models, queries)
 ├── handlers/
-│   ├── heartbeat.go         # Heartbeat endpoint handler
-│   └── servers.go           # Server CRUD + key rotation handlers
+│   ├── heartbeat.go         # Heartbeat endpoint handler (planned)
+│   └── servers.go           # Server CRUD + key rotation handlers (planned)
 ├── middleware/
-│   └── auth.go              # Session-based auth middleware for /api/servers
-├── models/
-│   └── server.go            # Monitor struct, status constants
+│   └── auth.go              # Session-based auth middleware for /api/servers (planned)
 └── static/index.html        # Frontend
-
-db/
-└── init.sql                 # PostgreSQL schema (users + monitors tables)
 ```
 
 ---
