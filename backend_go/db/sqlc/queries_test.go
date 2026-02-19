@@ -1,0 +1,405 @@
+package sqlc_test
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchemgo/db"
+	"watchemgo/db/sqlc"
+)
+
+const defaultDatabaseURL = "postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable"
+
+func databaseURL() string {
+	if u := os.Getenv("DATABASE_URL"); u != "" {
+		return u
+	}
+	return defaultDatabaseURL
+}
+
+// testSetup connects to Postgres, runs migrations, and returns *Queries plus
+// the underlying pool (for raw SQL in edge-case tests). It registers a cleanup
+// that truncates all tables after the test.
+func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
+	t.Helper()
+
+	ctx := context.Background()
+	dbURL := databaseURL()
+
+	pool, err := db.Connect(ctx, dbURL)
+	if err != nil {
+		t.Skipf("skipping: cannot connect to Postgres: %v", err)
+	}
+
+	require.NoError(t, db.RunMigrations(dbURL))
+
+	t.Cleanup(func() {
+		_, err := pool.Exec(ctx, "TRUNCATE monitors, user_providers, users CASCADE")
+		if err != nil {
+			t.Logf("cleanup truncate failed: %v", err)
+		}
+		pool.Close()
+	})
+
+	return sqlc.New(pool), pool
+}
+
+// createTestUser inserts a user and fails the test on error.
+func createTestUser(t *testing.T, q *sqlc.Queries, email string) sqlc.User {
+	t.Helper()
+	user, err := q.CreateUser(context.Background(), sqlc.CreateUserParams{
+		Email:     email,
+		Name:      pgtype.Text{String: "Test User", Valid: true},
+		AvatarUrl: pgtype.Text{String: "https://example.com/avatar.png", Valid: true},
+	})
+	require.NoError(t, err)
+	return user
+}
+
+// createTestMonitor inserts a monitor and fails the test on error.
+func createTestMonitor(t *testing.T, q *sqlc.Queries, userID uuid.UUID, name string) sqlc.Monitor {
+	t.Helper()
+	m, err := q.CreateMonitor(context.Background(), sqlc.CreateMonitorParams{
+		UserID:      userID,
+		Name:        name,
+		IntervalSec: 60,
+		GracePeriod: 3,
+	})
+	require.NoError(t, err)
+	return m
+}
+
+// ---------------------------------------------------------------------------
+// Users
+// ---------------------------------------------------------------------------
+
+func TestCreateUser(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user, err := q.CreateUser(ctx, sqlc.CreateUserParams{
+		Email:     "alice@example.com",
+		Name:      pgtype.Text{String: "Alice", Valid: true},
+		AvatarUrl: pgtype.Text{String: "https://example.com/alice.png", Valid: true},
+	})
+	require.NoError(t, err)
+
+	assert.NotEqual(t, uuid.Nil, user.ID)
+	assert.Equal(t, "alice@example.com", user.Email)
+	assert.Equal(t, "Alice", user.Name.String)
+	assert.True(t, user.Name.Valid)
+	assert.Equal(t, "https://example.com/alice.png", user.AvatarUrl.String)
+	assert.True(t, user.AvatarUrl.Valid)
+	assert.WithinDuration(t, time.Now(), user.CreatedAt, 5*time.Second)
+}
+
+func TestGetUserByID(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	created := createTestUser(t, q, "bob@example.com")
+
+	fetched, err := q.GetUserByID(ctx, created.ID)
+	require.NoError(t, err)
+
+	assert.Equal(t, created.ID, fetched.ID)
+	assert.Equal(t, created.Email, fetched.Email)
+	assert.Equal(t, created.Name, fetched.Name)
+	assert.Equal(t, created.AvatarUrl, fetched.AvatarUrl)
+}
+
+func TestGetUserByID_NotFound(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	_, err := q.GetUserByID(ctx, uuid.New())
+	assert.Error(t, err)
+}
+
+// ---------------------------------------------------------------------------
+// User Providers
+// ---------------------------------------------------------------------------
+
+func TestLinkProvider(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "provider@example.com")
+
+	err := q.LinkProvider(ctx, sqlc.LinkProviderParams{
+		UserID:     user.ID,
+		Provider:   "github",
+		ProviderID: "gh-12345",
+	})
+	require.NoError(t, err)
+}
+
+func TestLinkProviderDuplicate(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "dup@example.com")
+	params := sqlc.LinkProviderParams{
+		UserID:     user.ID,
+		Provider:   "github",
+		ProviderID: "gh-99999",
+	}
+
+	require.NoError(t, q.LinkProvider(ctx, params))
+	// Second insert with same (user_id, provider) should silently do nothing.
+	require.NoError(t, q.LinkProvider(ctx, params))
+}
+
+func TestFindUserByProvider(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "find@example.com")
+	require.NoError(t, q.LinkProvider(ctx, sqlc.LinkProviderParams{
+		UserID:     user.ID,
+		Provider:   "google",
+		ProviderID: "goog-111",
+	}))
+
+	found, err := q.FindUserByProvider(ctx, sqlc.FindUserByProviderParams{
+		Provider:   "google",
+		ProviderID: "goog-111",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, user.ID, found.ID)
+	assert.Equal(t, user.Email, found.Email)
+}
+
+func TestGetProvidersByUserID(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "multi@example.com")
+	require.NoError(t, q.LinkProvider(ctx, sqlc.LinkProviderParams{
+		UserID:     user.ID,
+		Provider:   "github",
+		ProviderID: "gh-aaa",
+	}))
+	require.NoError(t, q.LinkProvider(ctx, sqlc.LinkProviderParams{
+		UserID:     user.ID,
+		Provider:   "discord",
+		ProviderID: "dc-bbb",
+	}))
+
+	providers, err := q.GetProvidersByUserID(ctx, user.ID)
+	require.NoError(t, err)
+	assert.Len(t, providers, 2)
+
+	names := map[string]bool{}
+	for _, p := range providers {
+		names[p.Provider] = true
+	}
+	assert.True(t, names["github"])
+	assert.True(t, names["discord"])
+}
+
+// ---------------------------------------------------------------------------
+// Monitors
+// ---------------------------------------------------------------------------
+
+func TestCreateMonitor(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-create@example.com")
+	m, err := q.CreateMonitor(ctx, sqlc.CreateMonitorParams{
+		UserID:      user.ID,
+		Name:        "web-server",
+		IntervalSec: 30,
+		GracePeriod: 2,
+	})
+	require.NoError(t, err)
+
+	assert.NotEqual(t, uuid.Nil, m.ID)
+	assert.NotEqual(t, uuid.Nil, m.ApiKey)
+	assert.Equal(t, user.ID, m.UserID)
+	assert.Equal(t, "web-server", m.Name)
+	assert.Equal(t, int32(30), m.IntervalSec)
+	assert.Equal(t, int32(2), m.GracePeriod)
+	assert.Equal(t, "pending", m.Status)
+	assert.False(t, m.LastPingAt.Valid)
+	assert.WithinDuration(t, time.Now(), m.CreatedAt, 5*time.Second)
+}
+
+func TestGetMonitorByID(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-getid@example.com")
+	created := createTestMonitor(t, q, user.ID, "my-service")
+
+	fetched, err := q.GetMonitorByID(ctx, created.ID)
+	require.NoError(t, err)
+
+	assert.Equal(t, created.ID, fetched.ID)
+	assert.Equal(t, created.ApiKey, fetched.ApiKey)
+	assert.Equal(t, created.Name, fetched.Name)
+}
+
+func TestGetMonitorByAPIKey(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-getkey@example.com")
+	created := createTestMonitor(t, q, user.ID, "api-key-svc")
+
+	fetched, err := q.GetMonitorByAPIKey(ctx, created.ApiKey)
+	require.NoError(t, err)
+
+	assert.Equal(t, created.ID, fetched.ID)
+	assert.Equal(t, created.Name, fetched.Name)
+}
+
+func TestListMonitorsByUserID(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-list@example.com")
+	first := createTestMonitor(t, q, user.ID, "svc-1")
+	// Small sleep to ensure created_at ordering is deterministic.
+	time.Sleep(10 * time.Millisecond)
+	second := createTestMonitor(t, q, user.ID, "svc-2")
+
+	monitors, err := q.ListMonitorsByUserID(ctx, user.ID)
+	require.NoError(t, err)
+	require.Len(t, monitors, 2)
+
+	// ORDER BY created_at DESC — second should come first.
+	assert.Equal(t, second.ID, monitors[0].ID)
+	assert.Equal(t, first.ID, monitors[1].ID)
+}
+
+func TestUpdateMonitor(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-update@example.com")
+	created := createTestMonitor(t, q, user.ID, "old-name")
+
+	updated, err := q.UpdateMonitor(ctx, sqlc.UpdateMonitorParams{
+		ID:          created.ID,
+		Name:        "new-name",
+		IntervalSec: 120,
+		GracePeriod: 5,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, created.ID, updated.ID)
+	assert.Equal(t, "new-name", updated.Name)
+	assert.Equal(t, int32(120), updated.IntervalSec)
+	assert.Equal(t, int32(5), updated.GracePeriod)
+	// api_key should not change on update.
+	assert.Equal(t, created.ApiKey, updated.ApiKey)
+}
+
+func TestDeleteMonitor(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-delete@example.com")
+	created := createTestMonitor(t, q, user.ID, "to-delete")
+
+	require.NoError(t, q.DeleteMonitor(ctx, created.ID))
+
+	_, err := q.GetMonitorByID(ctx, created.ID)
+	assert.Error(t, err)
+}
+
+func TestRotateAPIKey(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-rotate@example.com")
+	created := createTestMonitor(t, q, user.ID, "rotate-svc")
+
+	newKey, err := q.RotateAPIKey(ctx, created.ID)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, uuid.Nil, newKey)
+	assert.NotEqual(t, created.ApiKey, newKey)
+
+	// Verify the new key is queryable.
+	fetched, err := q.GetMonitorByAPIKey(ctx, newKey)
+	require.NoError(t, err)
+	assert.Equal(t, created.ID, fetched.ID)
+}
+
+func TestRecordHeartbeat(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-heartbeat@example.com")
+	created := createTestMonitor(t, q, user.ID, "heartbeat-svc")
+
+	// Initially pending with no last_ping_at.
+	assert.Equal(t, "pending", created.Status)
+	assert.False(t, created.LastPingAt.Valid)
+
+	updated, err := q.RecordHeartbeat(ctx, created.ApiKey)
+	require.NoError(t, err)
+
+	assert.Equal(t, "active", updated.Status)
+	assert.True(t, updated.LastPingAt.Valid)
+	assert.WithinDuration(t, time.Now(), updated.LastPingAt.Time, 5*time.Second)
+}
+
+func TestGetStaleActiveMonitors(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-stale@example.com")
+	created := createTestMonitor(t, q, user.ID, "stale-svc")
+
+	// Activate the monitor via heartbeat.
+	_, err := q.RecordHeartbeat(ctx, created.ApiKey)
+	require.NoError(t, err)
+
+	// Backdate last_ping_at far enough to exceed interval_sec * grace_period (60*3 = 180s).
+	_, err = pool.Exec(ctx,
+		"UPDATE monitors SET last_ping_at = now() - INTERVAL '1 hour' WHERE id = $1",
+		created.ID,
+	)
+	require.NoError(t, err)
+
+	stale, err := q.GetStaleActiveMonitors(ctx)
+	require.NoError(t, err)
+
+	found := false
+	for _, m := range stale {
+		if m.ID == created.ID {
+			found = true
+			break
+		}
+	}
+	assert.True(t, found, "expected stale monitor %s in results", created.ID)
+}
+
+func TestUpdateMonitorStatus(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-status@example.com")
+	created := createTestMonitor(t, q, user.ID, "status-svc")
+
+	require.NoError(t, q.UpdateMonitorStatus(ctx, sqlc.UpdateMonitorStatusParams{
+		ID:     created.ID,
+		Status: "down",
+	}))
+
+	fetched, err := q.GetMonitorByID(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "down", fetched.Status)
+}

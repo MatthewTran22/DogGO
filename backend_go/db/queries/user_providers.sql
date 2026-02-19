@@ -1,0 +1,14 @@
+-- name: LinkProvider :exec
+INSERT INTO user_providers (user_id, provider, provider_id)
+VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING;
+
+-- name: FindUserByProvider :one
+SELECT users.* FROM users
+JOIN user_providers ON users.id = user_providers.user_id
+WHERE user_providers.provider = $1
+  AND user_providers.provider_id = $2;
+
+-- name: GetProvidersByUserID :many
+SELECT provider, provider_id FROM user_providers
+WHERE user_id = $1;

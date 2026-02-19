@@ -2,6 +2,8 @@ services:
   watchemgo:
     build: ./backend_go
     restart: always
+    env_file:
+      - backend_go/.env
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
     depends_on:
@@ -22,6 +24,8 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: always
+    ports:
+      - "5432:5432"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-watchemgo}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
