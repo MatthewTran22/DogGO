@@ -19,6 +19,19 @@ backend_go/
 ├── auth/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord). Requires SESSION_SECRET env var.
 │   └── auth_test.go         # Provider registration + session option tests
+├── db/
+│   ├── pool.go              # pgxpool.Pool connection helper
+│   ├── migrate.go           # Embedded migrations via golang-migrate (runs on app startup)
+│   ├── migrations/
+│   │   └── 000001_init_schema.{up,down}.sql
+│   ├── sqlc/
+│   │   ├── db.go            # Generated DBTX interface + Queries struct
+│   │   ├── models.go        # Generated model types (User, Monitor, UserProvider)
+│   │   ├── users.sql.go     # Generated user queries
+│   │   ├── user_providers.sql.go  # Generated provider queries
+│   │   ├── monitors.sql.go  # Generated monitor queries
+│   │   └── queries_test.go  # Integration tests (requires running Postgres)
+│   └── sqlc.yaml            # sqlc codegen config
 ├── encrypt/
 │   └── encrypt.go           # AES-256-GCM encrypt/decrypt with TTL. Requires ENCRYPT_KEY or SESSION_SECRET.
 ├── static/
@@ -45,8 +58,13 @@ docs/
 # Run locally (from backend_go/)
 go run .
 
-# Run tests
+# Run tests (auth + encrypt — no Postgres needed)
 SESSION_SECRET=test go test -v -race ./...
+
+# Run sqlc integration tests (requires Postgres on localhost:5432)
+docker compose up -d postgres
+DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" \
+  SESSION_SECRET=test go test -v -race ./db/sqlc/
 
 # Lint
 go install github.com/mgechev/revive@latest
@@ -62,12 +80,14 @@ docker compose up --build
 - **Request immutability:** `withProvider()` in main.go clones the request before injecting the `provider` query param for gothic. Never mutate `r.URL` directly.
 - **Route pattern:** Auth routes are `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`. All provider-specific routes nest under `/auth/{provider}/`.
 - **CI/CD:** Single deploy job with `strategy.matrix` over team members. Adding a new VM = one matrix entry. Secrets accessed dynamically via `secrets[format('{0}_VM_IP', matrix.env)]`.
+- **Migrations:** Schema is managed by embedded SQL migrations (`golang-migrate`), applied automatically on app startup via `db.RunMigrations()`. No manual `init.sql` needed on deploy.
 - **Path filters:** CI only runs when `backend_go/**`, `nginx/**`, or the workflow file itself changes.
 
 ## Environment Variables
 
 Required:
 - `SESSION_SECRET` — used for session cookies and as fallback encryption key
+- `POSTGRES_PASSWORD` — used by Docker Compose to configure Postgres and build `DATABASE_URL` automatically
 
 Optional:
 - `PORT` — defaults to 8080
