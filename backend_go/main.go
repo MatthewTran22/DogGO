@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"github.com/markbates/goth/gothic"
 
 	"watchemgo/auth"
+	"watchemgo/db"
+	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
 )
 
@@ -21,6 +24,25 @@ func main() {
 	if err := encrypt.Init(); err != nil {
 		log.Fatalf("Failed to initialize encryption: %v", err)
 	}
+
+	// Run DB migrations
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		log.Fatal("DATABASE_URL is required")
+	}
+	if err := db.RunMigrations(databaseURL); err != nil {
+		log.Fatalf("Failed to run migrations: %v", err)
+	}
+
+	// Connect to DB
+	pool, err := db.Connect(context.Background(), databaseURL)
+	if err != nil {
+		log.Fatalf("Failed to connect to database: %v", err)
+	}
+	defer pool.Close()
+
+	queries := sqlc.New(pool)
+	_ = queries // will be passed to handlers when wired up
 
 	port := os.Getenv("PORT")
 	if port == "" {
