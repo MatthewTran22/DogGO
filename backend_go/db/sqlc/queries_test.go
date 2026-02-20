@@ -2,6 +2,7 @@ package sqlc_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/joho/godotenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -16,13 +18,16 @@ import (
 	"watchemgo/db/sqlc"
 )
 
-const defaultDatabaseURL = "postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable"
+func init() {
+	// go test sets cwd to the package dir (db/sqlc/), so .env is two levels up.
+	godotenv.Load("../../.env")
+}
 
 func databaseURL() string {
 	if u := os.Getenv("DATABASE_URL"); u != "" {
 		return u
 	}
-	return defaultDatabaseURL
+	return fmt.Sprintf("postgres://watchemgo:%s@localhost:5432/watchemgo?sslmode=disable", os.Getenv("POSTGRES_PASSWORD"))
 }
 
 // testSetup connects to Postgres, runs migrations, and returns *Queries plus
