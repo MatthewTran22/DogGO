@@ -78,7 +78,7 @@ jobs:
   deploy-canary:
     needs: [build]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    uses: ./.github/workflows/deploy-vm.yml
+    uses: ./.github/workflows/utilities.yml
     with:
       run_health_check: true
     secrets:
@@ -106,7 +106,7 @@ jobs:
             env: MATT
           - name: Viet
             env: VIET
-    uses: ./.github/workflows/deploy-vm.yml
+    uses: ./.github/workflows/utilities.yml
     secrets:
       VM_IP: ${{ secrets[format('{0}_VM_IP', matrix.env)] }}
       VM_KEY: ${{ secrets[format('{0}_VM_KEY', matrix.env)] }}
