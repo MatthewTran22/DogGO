@@ -27,3 +27,4 @@ CREATE TABLE IF NOT EXISTS monitors (
 );
 
 CREATE INDEX IF NOT EXISTS idx_monitors_user_id ON monitors(user_id);
+CREATE INDEX IF NOT EXISTS idx_monitors_api_key ON monitors(api_key);
