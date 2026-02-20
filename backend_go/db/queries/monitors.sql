@@ -19,17 +19,17 @@ ORDER BY created_at DESC;
 -- name: UpdateMonitor :one
 UPDATE monitors
 SET name = $2, interval_sec = $3, grace_period = $4
-WHERE id = $1
+WHERE id = $1 AND user_id = $5
 RETURNING *;
 
--- name: DeleteMonitor :exec
+-- name: DeleteMonitor :execresult
 DELETE FROM monitors
-WHERE id = $1;
+WHERE id = $1 AND user_id = $2;
 
 -- name: RotateAPIKey :one
 UPDATE monitors
 SET api_key = gen_random_uuid()
-WHERE id = $1
+WHERE id = $1 AND user_id = $2
 RETURNING api_key;
 
 -- name: RecordHeartbeat :one
@@ -47,4 +47,4 @@ WHERE status = 'active'
 -- name: UpdateMonitorStatus :exec
 UPDATE monitors
 SET status = $2
-WHERE id = $1;
+WHERE id = $1 AND user_id = $3;

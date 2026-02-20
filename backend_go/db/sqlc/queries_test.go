@@ -294,6 +294,7 @@ func TestUpdateMonitor(t *testing.T) {
 		Name:        "new-name",
 		IntervalSec: 120,
 		GracePeriod: 5,
+		UserID:      user.ID,
 	})
 	require.NoError(t, err)
 
@@ -312,9 +313,14 @@ func TestDeleteMonitor(t *testing.T) {
 	user := createTestUser(t, q, "mon-delete@example.com")
 	created := createTestMonitor(t, q, user.ID, "to-delete")
 
-	require.NoError(t, q.DeleteMonitor(ctx, created.ID))
+	result, err := q.DeleteMonitor(ctx, sqlc.DeleteMonitorParams{
+		ID:     created.ID,
+		UserID: user.ID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), result.RowsAffected())
 
-	_, err := q.GetMonitorByID(ctx, created.ID)
+	_, err = q.GetMonitorByID(ctx, created.ID)
 	assert.Error(t, err)
 }
 
@@ -325,7 +331,10 @@ func TestRotateAPIKey(t *testing.T) {
 	user := createTestUser(t, q, "mon-rotate@example.com")
 	created := createTestMonitor(t, q, user.ID, "rotate-svc")
 
-	newKey, err := q.RotateAPIKey(ctx, created.ID)
+	newKey, err := q.RotateAPIKey(ctx, sqlc.RotateAPIKeyParams{
+		ID:     created.ID,
+		UserID: user.ID,
+	})
 	require.NoError(t, err)
 
 	assert.NotEqual(t, uuid.Nil, newKey)
@@ -397,6 +406,7 @@ func TestUpdateMonitorStatus(t *testing.T) {
 	require.NoError(t, q.UpdateMonitorStatus(ctx, sqlc.UpdateMonitorStatusParams{
 		ID:     created.ID,
 		Status: "down",
+		UserID: user.ID,
 	}))
 
 	fetched, err := q.GetMonitorByID(ctx, created.ID)

@@ -52,7 +52,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `name` | `TEXT NOT NULL` | Human label (e.g. "prod-api", "db-replica-2") |
 | `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds |
 | `grace_period` | `INTEGER` (default 3) | Missed intervals before alerting |
-| `status` | `TEXT` (default `'pending'`) | `pending` / `active` / `down` / `paused` |
+| `status` | `TEXT` (default `'pending'`, CHECK constraint) | `pending` / `active` / `down` / `paused` |
 | `last_ping_at` | `TIMESTAMPTZ` | Timestamp of most recent heartbeat |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
 
@@ -139,6 +139,7 @@ POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 
 - All routes require a valid session cookie (from existing OAuth flow)
 - Users can only access their own servers (filter by UserID from session)
+- **Ownership enforced at query level:** All mutating queries (`UPDATE`, `DELETE`, `RotateAPIKey`) include `AND user_id = ?` in the WHERE clause, so the database itself prevents cross-user access even if a handler has a bug. `DeleteMonitor` returns rows affected so the handler can return 404 when nothing matched (wrong ID or wrong owner).
 
 ### Status & History (Authenticated)
 

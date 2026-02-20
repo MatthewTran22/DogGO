@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const createMonitor = `-- name: CreateMonitor :one
@@ -46,14 +47,18 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 	return i, err
 }
 
-const deleteMonitor = `-- name: DeleteMonitor :exec
+const deleteMonitor = `-- name: DeleteMonitor :execresult
 DELETE FROM monitors
-WHERE id = $1
+WHERE id = $1 AND user_id = $2
 `
 
-func (q *Queries) DeleteMonitor(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, deleteMonitor, id)
-	return err
+type DeleteMonitorParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) DeleteMonitor(ctx context.Context, arg DeleteMonitorParams) (pgconn.CommandTag, error) {
+	return q.db.Exec(ctx, deleteMonitor, arg.ID, arg.UserID)
 }
 
 const getMonitorByAPIKey = `-- name: GetMonitorByAPIKey :one
@@ -200,12 +205,17 @@ func (q *Queries) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (Monito
 const rotateAPIKey = `-- name: RotateAPIKey :one
 UPDATE monitors
 SET api_key = gen_random_uuid()
-WHERE id = $1
+WHERE id = $1 AND user_id = $2
 RETURNING api_key
 `
 
-func (q *Queries) RotateAPIKey(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, rotateAPIKey, id)
+type RotateAPIKeyParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) RotateAPIKey(ctx context.Context, arg RotateAPIKeyParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, rotateAPIKey, arg.ID, arg.UserID)
 	var api_key uuid.UUID
 	err := row.Scan(&api_key)
 	return api_key, err
@@ -214,7 +224,7 @@ func (q *Queries) RotateAPIKey(ctx context.Context, id uuid.UUID) (uuid.UUID, er
 const updateMonitor = `-- name: UpdateMonitor :one
 UPDATE monitors
 SET name = $2, interval_sec = $3, grace_period = $4
-WHERE id = $1
+WHERE id = $1 AND user_id = $5
 RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at
 `
 
@@ -223,6 +233,7 @@ type UpdateMonitorParams struct {
 	Name        string    `json:"name"`
 	IntervalSec int32     `json:"interval_sec"`
 	GracePeriod int32     `json:"grace_period"`
+	UserID      uuid.UUID `json:"user_id"`
 }
 
 func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (Monitor, error) {
@@ -231,6 +242,7 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 		arg.Name,
 		arg.IntervalSec,
 		arg.GracePeriod,
+		arg.UserID,
 	)
 	var i Monitor
 	err := row.Scan(
@@ -250,15 +262,16 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 const updateMonitorStatus = `-- name: UpdateMonitorStatus :exec
 UPDATE monitors
 SET status = $2
-WHERE id = $1
+WHERE id = $1 AND user_id = $3
 `
 
 type UpdateMonitorStatusParams struct {
 	ID     uuid.UUID `json:"id"`
 	Status string    `json:"status"`
+	UserID uuid.UUID `json:"user_id"`
 }
 
 func (q *Queries) UpdateMonitorStatus(ctx context.Context, arg UpdateMonitorStatusParams) error {
-	_, err := q.db.Exec(ctx, updateMonitorStatus, arg.ID, arg.Status)
+	_, err := q.db.Exec(ctx, updateMonitorStatus, arg.ID, arg.Status, arg.UserID)
 	return err
 }

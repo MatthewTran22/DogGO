@@ -23,7 +23,8 @@ backend_go/
 │   ├── pool.go              # pgxpool.Pool connection helper
 │   ├── migrate.go           # Embedded migrations via golang-migrate (runs on app startup)
 │   ├── migrations/
-│   │   └── 000001_init_schema.{up,down}.sql
+│   │   ├── 000001_init_schema.{up,down}.sql
+│   │   └── 000002_add_monitor_status_check.{up,down}.sql
 │   ├── sqlc/
 │   │   ├── db.go            # Generated DBTX interface + Queries struct
 │   │   ├── models.go        # Generated model types (User, Monitor, UserProvider)
@@ -80,7 +81,8 @@ docker compose up --build
 - **Request immutability:** `withProvider()` in main.go clones the request before injecting the `provider` query param for gothic. Never mutate `r.URL` directly.
 - **Route pattern:** Auth routes are `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`. All provider-specific routes nest under `/auth/{provider}/`.
 - **CI/CD:** Single deploy job with `strategy.matrix` over team members. Adding a new VM = one matrix entry. Secrets accessed dynamically via `secrets[format('{0}_VM_IP', matrix.env)]`.
-- **Migrations:** Schema is managed by embedded SQL migrations (`golang-migrate`), applied automatically on app startup via `db.RunMigrations()`. No manual `init.sql` needed on deploy.
+- **Migrations:** Schema is managed by embedded SQL migrations (`golang-migrate`), applied automatically on app startup via `db.RunMigrations()`. No manual `init.sql` needed on deploy. Note: prod originally used a manual `init.sql`, so 000001 is idempotent (`IF NOT EXISTS`) and 000002+ carry incremental changes.
+- **Query-level ownership:** All mutating monitor queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`, `UpdateMonitorStatus`) include `AND user_id = $N` in the WHERE clause. This enforces ownership at the data layer as defense in depth — even a handler bug can't allow cross-user mutation. `DeleteMonitor` uses `:execresult` so handlers can check `RowsAffected()` to distinguish "not found" from "deleted."
 - **Path filters:** CI only runs when `backend_go/**`, `nginx/**`, or the workflow file itself changes.
 
 ## Environment Variables
