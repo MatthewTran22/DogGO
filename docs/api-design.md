@@ -9,7 +9,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.23). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
 - **Notifications:** Email only for MVP. Discord webhooks and SMS (Twilio) are future additions. Provider TBD (SMTP, SendGrid, SES).
-- **Database:** PostgreSQL 17 (Alpine) in Docker. Schema in `db/init.sql`. Connection via `DATABASE_URL` env var. No replicas for now — single instance per VM.
+- **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. `DATABASE_URL` is constructed by Docker Compose from `POSTGRES_PASSWORD`. No replicas for now — single instance per VM.
 - **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, supports both GET and POST, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
 
@@ -17,7 +17,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 ## Database Schema
 
-Three tables, defined in `db/init.sql`:
+Three tables, defined in `backend_go/db/migrations/`:
 
 ### `users` — created on first OAuth login
 
@@ -52,7 +52,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `name` | `TEXT NOT NULL` | Human label (e.g. "prod-api", "db-replica-2") |
 | `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds |
 | `grace_period` | `INTEGER` (default 3) | Missed intervals before alerting |
-| `status` | `TEXT` (default `'pending'`) | `pending` / `active` / `down` / `paused` |
+| `status` | `TEXT` (default `'pending'`, CHECK constraint) | `pending` / `active` / `down` / `paused` |
 | `last_ping_at` | `TIMESTAMPTZ` | Timestamp of most recent heartbeat |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
 
@@ -139,6 +139,7 @@ POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 
 - All routes require a valid session cookie (from existing OAuth flow)
 - Users can only access their own servers (filter by UserID from session)
+- **Ownership enforced at query level:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = ?` in the WHERE clause, so the database itself prevents cross-user access even if a handler has a bug. `DeleteMonitor` returns rows affected so the handler can return 404 when nothing matched (wrong ID or wrong owner). `UpdateMonitorStatus` is intentionally unscoped — it's used by the background monitor loop as a system action, not a user request.
 
 ### Status & History (Authenticated)
 
@@ -153,19 +154,19 @@ GET       /api/servers/{id}/events   Get alert history for a server
 ```
 backend_go/
 ├── main.go                  # Route registration (Go 1.22+ ServeMux), server startup
-├── auth/auth.go             # Existing OAuth setup (untouched)
-├── encrypt/encrypt.go       # Existing encryption (untouched)
+├── auth/auth.go             # OAuth setup (Google, GitHub, Discord)
+├── encrypt/encrypt.go       # AES-256-GCM encrypt/decrypt with TTL
+├── db/
+│   ├── pool.go              # pgxpool.Pool connection helper
+│   ├── migrate.go           # Embedded migrations via golang-migrate
+│   ├── migrations/          # SQL migration files
+│   └── sqlc/                # Generated query code (models, queries)
 ├── handlers/
-│   ├── heartbeat.go         # Heartbeat endpoint handler
-│   └── servers.go           # Server CRUD + key rotation handlers
+│   ├── heartbeat.go         # Heartbeat endpoint handler (planned)
+│   └── servers.go           # Server CRUD + key rotation handlers (planned)
 ├── middleware/
-│   └── auth.go              # Session-based auth middleware for /api/servers
-├── models/
-│   └── server.go            # Monitor struct, status constants
+│   └── auth.go              # Session-based auth middleware for /api/servers (planned)
 └── static/index.html        # Frontend
-
-db/
-└── init.sql                 # PostgreSQL schema (users + monitors tables)
 ```
 
 ---

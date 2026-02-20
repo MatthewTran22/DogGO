@@ -1,0 +1,3 @@
+DROP TABLE IF EXISTS monitors;
+DROP TABLE IF EXISTS user_providers;
+DROP TABLE IF EXISTS users;
