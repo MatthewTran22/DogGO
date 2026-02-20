@@ -262,16 +262,15 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 const updateMonitorStatus = `-- name: UpdateMonitorStatus :exec
 UPDATE monitors
 SET status = $2
-WHERE id = $1 AND user_id = $3
+WHERE id = $1
 `
 
 type UpdateMonitorStatusParams struct {
 	ID     uuid.UUID `json:"id"`
 	Status string    `json:"status"`
-	UserID uuid.UUID `json:"user_id"`
 }
 
 func (q *Queries) UpdateMonitorStatus(ctx context.Context, arg UpdateMonitorStatusParams) error {
-	_, err := q.db.Exec(ctx, updateMonitorStatus, arg.ID, arg.Status, arg.UserID)
+	_, err := q.db.Exec(ctx, updateMonitorStatus, arg.ID, arg.Status)
 	return err
 }

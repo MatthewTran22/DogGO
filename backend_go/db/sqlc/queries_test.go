@@ -401,6 +401,73 @@ func TestGetStaleActiveMonitors(t *testing.T) {
 	assert.True(t, found, "expected stale monitor %s in results", created.ID)
 }
 
+// ---------------------------------------------------------------------------
+// Ownership Scoping (negative tests)
+// ---------------------------------------------------------------------------
+
+func TestDeleteMonitor_WrongUser(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "owner-del@example.com")
+	other := createTestUser(t, q, "other-del@example.com")
+	monitor := createTestMonitor(t, q, owner.ID, "owned-svc")
+
+	result, err := q.DeleteMonitor(ctx, sqlc.DeleteMonitorParams{
+		ID:     monitor.ID,
+		UserID: other.ID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), result.RowsAffected())
+
+	// Monitor should still exist.
+	_, err = q.GetMonitorByID(ctx, monitor.ID)
+	require.NoError(t, err)
+}
+
+func TestUpdateMonitor_WrongUser(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "owner-upd@example.com")
+	other := createTestUser(t, q, "other-upd@example.com")
+	monitor := createTestMonitor(t, q, owner.ID, "owned-svc")
+
+	_, err := q.UpdateMonitor(ctx, sqlc.UpdateMonitorParams{
+		ID:          monitor.ID,
+		Name:        "hijacked",
+		IntervalSec: 999,
+		GracePeriod: 999,
+		UserID:      other.ID,
+	})
+	assert.Error(t, err) // no rows returned
+
+	// Monitor should be unchanged.
+	fetched, err := q.GetMonitorByID(ctx, monitor.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "owned-svc", fetched.Name)
+}
+
+func TestRotateAPIKey_WrongUser(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "owner-rot@example.com")
+	other := createTestUser(t, q, "other-rot@example.com")
+	monitor := createTestMonitor(t, q, owner.ID, "owned-svc")
+
+	_, err := q.RotateAPIKey(ctx, sqlc.RotateAPIKeyParams{
+		ID:     monitor.ID,
+		UserID: other.ID,
+	})
+	assert.Error(t, err) // no rows returned
+
+	// API key should be unchanged.
+	fetched, err := q.GetMonitorByAPIKey(ctx, monitor.ApiKey)
+	require.NoError(t, err)
+	assert.Equal(t, monitor.ID, fetched.ID)
+}
+
 func TestUpdateMonitorStatus(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
@@ -411,7 +478,6 @@ func TestUpdateMonitorStatus(t *testing.T) {
 	require.NoError(t, q.UpdateMonitorStatus(ctx, sqlc.UpdateMonitorStatusParams{
 		ID:     created.ID,
 		Status: "down",
-		UserID: user.ID,
 	}))
 
 	fetched, err := q.GetMonitorByID(ctx, created.ID)

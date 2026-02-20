@@ -47,4 +47,4 @@ WHERE status = 'active'
 -- name: UpdateMonitorStatus :exec
 UPDATE monitors
 SET status = $2
-WHERE id = $1 AND user_id = $3;
+WHERE id = $1;
