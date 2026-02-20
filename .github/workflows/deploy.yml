@@ -180,9 +180,9 @@ jobs:
           username: ubuntu
           key: ${{ secrets.MARTIN_VM_KEY }}
           script: |
-            # Wait for the app to be ready, then hit the health endpoint via nginx
+            # Hit the Go app directly via Docker network (bypasses nginx SSL/redirect)
             for i in $(seq 1 30); do
-              STATUS=$(curl -s -o /dev/null -w '%{http_code}' http://localhost/health || true)
+              STATUS=$(docker run --rm --network watchemgo-net curlimages/curl -s -o /dev/null -w '%{http_code}' http://watchemgo:8080/health || true)
               if [ "$STATUS" = "200" ]; then
                 echo "Health check passed"
                 exit 0
