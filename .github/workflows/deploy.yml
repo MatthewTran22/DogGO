@@ -75,8 +75,126 @@ jobs:
           push: true
           tags: ${{ env.REGISTRY }}/${{ env.REPO }}-nginx:latest
 
-  deploy:
+  deploy-canary:
     needs: [build]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set image names
+        run: |
+          echo "APP_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:latest" >> $GITHUB_ENV
+          echo "NGINX_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-nginx:latest" >> $GITHUB_ENV
+
+      - name: Copy DB init script to Martin VM
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.MARTIN_VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.MARTIN_VM_KEY }}
+          source: "db/init.sql"
+          target: "/home/ubuntu/watchemgo"
+
+      - name: Deploy to Martin VM (canary)
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.MARTIN_VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.MARTIN_VM_KEY }}
+          script: |
+            # Pull latest images
+            docker pull ${{ env.APP_IMAGE }}
+            docker pull ${{ env.NGINX_IMAGE }}
+
+            # Create network and volume if they don't exist
+            docker network create watchemgo-net || true
+            docker volume create pgdata || true
+
+            # Start postgres ONLY if not already running (preserves data)
+            if ! docker ps -q -f name=postgres | grep -q .; then
+              docker run -d \
+                --name postgres \
+                --restart always \
+                --network watchemgo-net \
+                -v pgdata:/var/lib/postgresql/data \
+                -e POSTGRES_USER=watchemgo \
+                -e POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }} \
+                -e POSTGRES_DB=watchemgo \
+                postgres:17-alpine
+
+              # Wait for postgres to be ready (max 15s)
+              for i in $(seq 1 15); do
+                docker exec postgres pg_isready -U watchemgo && break
+                sleep 1
+              done
+            fi
+
+            # Run init SQL (idempotent — uses IF NOT EXISTS)
+            docker exec -i postgres psql -U watchemgo -d watchemgo < /home/ubuntu/watchemgo/db/init.sql
+
+            # Stop and remove app + nginx only (NOT postgres)
+            docker stop nginx watchemgo || true
+            docker rm nginx watchemgo || true
+
+            # Remove old images
+            docker image prune -af
+
+            # Run app container
+            docker run -d \
+              --name watchemgo \
+              --restart always \
+              --network watchemgo-net \
+              -e DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable \
+              -e GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }} \
+              -e GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }} \
+              -e GOOGLE_CALLBACK_URL=${{ secrets.GOOGLE_CALLBACK_URL }} \
+              -e GH_CLIENT_ID=${{ secrets.GH_CLIENT_ID }} \
+              -e GH_CLIENT_SECRET=${{ secrets.GH_CLIENT_SECRET }} \
+              -e GH_CALLBACK_URL=${{ secrets.GH_CALLBACK_URL }} \
+              -e DISCORD_CLIENT_ID=${{ secrets.DISCORD_CLIENT_ID }} \
+              -e DISCORD_CLIENT_SECRET=${{ secrets.DISCORD_CLIENT_SECRET }} \
+              -e DISCORD_CALLBACK_URL=${{ secrets.DISCORD_CALLBACK_URL }} \
+              -e SESSION_SECRET=${{ secrets.SESSION_SECRET }} \
+              ${{ env.APP_IMAGE }}
+
+            # Run nginx container
+            docker run -d \
+              --name nginx \
+              --restart always \
+              --network watchemgo-net \
+              -p 80:80 \
+              -p 443:443 \
+              -v /etc/letsencrypt:/etc/letsencrypt:ro \
+              ${{ env.NGINX_IMAGE }}
+
+            # Check status
+            docker ps
+
+      - name: Health check canary
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.MARTIN_VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.MARTIN_VM_KEY }}
+          script: |
+            # Wait for the app to be ready, then hit the health endpoint via nginx
+            for i in $(seq 1 30); do
+              STATUS=$(curl -s -o /dev/null -w '%{http_code}' http://localhost/health || true)
+              if [ "$STATUS" = "200" ]; then
+                echo "Health check passed"
+                exit 0
+              fi
+              echo "Attempt $i: status=$STATUS, retrying..."
+              sleep 2
+            done
+            echo "Health check failed after 30 attempts"
+            exit 1
+
+  deploy-remaining:
+    needs: [deploy-canary]
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
 
@@ -87,8 +205,6 @@ jobs:
             env: MATT
           - name: Viet
             env: VIET
-          - name: Martin
-            env: MARTIN
 
     steps:
       - name: Checkout Code
