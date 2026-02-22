@@ -3,12 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/joho/godotenv/autoload"
 	"github.com/markbates/goth/gothic"
 
@@ -16,6 +21,7 @@ import (
 	"watchemgo/db"
 	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
+	"watchemgo/handlers"
 )
 
 func main() {
@@ -42,7 +48,7 @@ func main() {
 	defer pool.Close()
 
 	queries := sqlc.New(pool)
-	_ = queries // will be passed to handlers when wired up
+	servers := &handlers.ServerHandler{Queries: queries}
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -57,15 +63,20 @@ func main() {
 	mux.HandleFunc("GET /health", healthHandler)
 
 	// API routes
-	mux.HandleFunc("GET /api/me", meHandler)
+	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
+	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
+	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
+	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
+	mux.HandleFunc("PUT /api/servers/{id}", auth.RequireUser(servers.Update))
+	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
+	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
 
 	// Auth routes
 	mux.HandleFunc("GET /auth/verify", verifyHandler)
-	mux.HandleFunc("/auth/{provider}/callback", callbackHandler)
+	mux.HandleFunc("/auth/{provider}/callback", callbackHandler(pool))
 	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
 	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
 
-	log.Printf("Server starting on port %s", port)
 	srv := &http.Server{
 		Addr:         ":" + port,
 		Handler:      mux,
@@ -73,7 +84,27 @@ func main() {
 		WriteTimeout: 15 * time.Second,
 		IdleTimeout:  60 * time.Second,
 	}
-	log.Fatal(srv.ListenAndServe())
+
+	// Start server in a goroutine so we can listen for shutdown signals.
+	go func() {
+		log.Printf("Server starting on port %s", port)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Server error: %v", err)
+		}
+	}()
+
+	// Wait for interrupt signal, then drain in-flight requests.
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	<-sigChan
+
+	log.Println("Shutting down gracefully...")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Fatalf("Shutdown error: %v", err)
+	}
+	log.Println("Server stopped")
 }
 
 func indexHandler(w http.ResponseWriter, r *http.Request) {
@@ -99,12 +130,18 @@ func withProvider(r *http.Request, provider string) *http.Request {
 
 func logoutHandler(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
-	gothic.Logout(w, withProvider(r, provider))
+	if err := gothic.Logout(w, withProvider(r, provider)); err != nil {
+		http.Error(w, "logout failed", http.StatusInternalServerError)
+		return
+	}
 
 	// Clear app session
 	if session, err := gothic.Store.Get(r, "watchemgo_user"); err == nil {
 		session.Options.MaxAge = -1
-		session.Save(r, w)
+		if err := session.Save(r, w); err != nil {
+			http.Error(w, "failed to clear session", http.StatusInternalServerError)
+			return
+		}
 	}
 
 	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
@@ -127,46 +164,95 @@ func verifyHandler(w http.ResponseWriter, r *http.Request) {
 	w.Write(plaintext)
 }
 
-func callbackHandler(w http.ResponseWriter, r *http.Request) {
-	provider := r.PathValue("provider")
+// pgUserStore implements auth.UserStore by wrapping a *pgxpool.Pool.
+type pgUserStore struct {
+	pool *pgxpool.Pool
+}
 
-	user, err := gothic.CompleteUserAuth(w, withProvider(r, provider))
+func (s *pgUserStore) FindUserByProvider(ctx context.Context, arg sqlc.FindUserByProviderParams) (sqlc.User, error) {
+	return sqlc.New(s.pool).FindUserByProvider(ctx, arg)
+}
+
+func (s *pgUserStore) CreateUserTx(ctx context.Context, params sqlc.CreateUserParams, provider, providerID string) (sqlc.User, error) {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return sqlc.User{}, err
 	}
+	defer tx.Rollback(ctx)
 
-	userData, err := json.Marshal(map[string]string{
-		"user_id":    user.UserID,
-		"email":      user.Email,
-		"name":       user.Name,
-		"avatar_url": user.AvatarURL,
-		"provider":   user.Provider,
-	})
+	q := sqlc.New(tx)
+	user, err := q.CreateUser(ctx, params)
 	if err != nil {
-		http.Error(w, "failed to encode user data", http.StatusInternalServerError)
-		return
+		return sqlc.User{}, err
 	}
 
-	// Store user data in a separate session so /api/me can retrieve it.
-	// We use a different session name ("watchemgo_user") to avoid conflicts
-	// with gothic's internal _gothic_session — gothic uses Store.New() which
-	// creates fresh session objects, so multiple Save() calls on the same
-	// session name clobber each other.
-	appSession, _ := gothic.Store.New(r, "watchemgo_user")
-	appSession.Values["user_data"] = string(userData)
-	if err := appSession.Save(r, w); err != nil {
-		http.Error(w, "failed to store session", http.StatusInternalServerError)
-		return
+	if err := q.LinkProvider(ctx, sqlc.LinkProviderParams{
+		UserID:     user.ID,
+		Provider:   provider,
+		ProviderID: providerID,
+	}); err != nil {
+		return sqlc.User{}, err
 	}
 
-	token, err := encrypt.Encrypt(userData)
-	if err != nil {
-		http.Error(w, "encryption error", http.StatusInternalServerError)
-		return
+	if err := tx.Commit(ctx); err != nil {
+		return sqlc.User{}, err
 	}
 
-	http.Redirect(w, r, "/?token="+url.QueryEscape(token), http.StatusTemporaryRedirect)
+	return user, nil
+}
+
+func (s *pgUserStore) CleanupOrphan(ctx context.Context, id uuid.UUID) {
+	if err := sqlc.New(s.pool).DeleteUser(ctx, id); err != nil {
+		log.Printf("failed to clean up orphaned user %s: %v", id, err)
+	}
+}
+
+func callbackHandler(pool *pgxpool.Pool) http.HandlerFunc {
+	store := &pgUserStore{pool: pool}
+	return func(w http.ResponseWriter, r *http.Request) {
+		provider := r.PathValue("provider")
+
+		gothUser, err := gothic.CompleteUserAuth(w, withProvider(r, provider))
+		if err != nil {
+			log.Printf("oauth callback error: %v", err)
+			http.Error(w, "authentication failed", http.StatusInternalServerError)
+			return
+		}
+
+		dbUser, err := auth.UpsertUser(r.Context(), store, auth.OAuthIdentity{
+			Provider:   gothUser.Provider,
+			ProviderID: gothUser.UserID,
+			Email:      gothUser.Email,
+			Name:       gothUser.Name,
+			AvatarURL:  gothUser.AvatarURL,
+		})
+		if err != nil {
+			log.Printf("upsert user: %v", err)
+			http.Error(w, "database error", http.StatusInternalServerError)
+			return
+		}
+
+		userData, err := auth.SaveSession(r, w, auth.SessionUser{
+			UserID:    dbUser.ID.String(),
+			Email:     gothUser.Email,
+			Name:      gothUser.Name,
+			AvatarURL: gothUser.AvatarURL,
+			Provider:  gothUser.Provider,
+		})
+		if err != nil {
+			log.Printf("save session: %v", err)
+			http.Error(w, "failed to store session", http.StatusInternalServerError)
+			return
+		}
+
+		token, err := encrypt.Encrypt(userData)
+		if err != nil {
+			http.Error(w, "encryption error", http.StatusInternalServerError)
+			return
+		}
+
+		http.Redirect(w, r, "/?token="+url.QueryEscape(token), http.StatusTemporaryRedirect)
+	}
 }
 
 func beginAuthHandler(w http.ResponseWriter, r *http.Request) {
@@ -175,18 +261,12 @@ func beginAuthHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func meHandler(w http.ResponseWriter, r *http.Request) {
-	session, err := gothic.Store.Get(r, "watchemgo_user")
-	if err != nil || session.IsNew {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userData, ok := session.Values["user_data"].(string)
-	if !ok || userData == "" {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
 		http.Error(w, "not authenticated", http.StatusUnauthorized)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(userData))
+	json.NewEncoder(w).Encode(user)
 }

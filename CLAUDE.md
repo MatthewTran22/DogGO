@@ -15,10 +15,16 @@
 
 ```
 backend_go/
-├── main.go                  # Route registration (Go 1.22+ ServeMux), http.Server with timeouts
+├── main.go                  # Route registration (Go 1.22+ ServeMux), http.Server with timeouts,
+│                            #   OAuth callback with user upsert, auth handlers
 ├── auth/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord). Requires SESSION_SECRET env var.
-│   └── auth_test.go         # Provider registration + session option tests
+│   ├── auth_test.go         # Provider registration + session option tests
+│   ├── middleware.go         # RequireUser middleware, SessionUser type, UserFromContext/ContextWithUser
+│   └── middleware_test.go    # Middleware unit tests (6 tests)
+├── handlers/
+│   ├── servers.go           # Server CRUD + key rotation handlers (ServerHandler struct, Querier interface)
+│   └── servers_test.go      # Handler unit tests (39 tests, mock Querier)
 ├── db/
 │   ├── pool.go              # pgxpool.Pool connection helper
 │   ├── migrate.go           # Embedded migrations via golang-migrate (runs on app startup)
@@ -36,7 +42,9 @@ backend_go/
 ├── encrypt/
 │   └── encrypt.go           # AES-256-GCM encrypt/decrypt with TTL. Requires ENCRYPT_KEY or SESSION_SECRET.
 ├── static/
-│   └── index.html           # Frontend login UI (vanilla JS, dark theme)
+│   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification channel checkboxes)
+│   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector)
+│   └── style.css            # Dark theme styles (includes .channel-group/.channel-option for notification checkboxes)
 ├── Dockerfile               # Multi-stage Go build → Alpine runtime
 ├── go.mod / go.sum
 ├── revive.toml              # Linter config
@@ -50,7 +58,7 @@ nginx/
 └── deploy.yml               # CI/CD: lint, test, build Docker images, deploy via matrix strategy
 
 docs/
-└── api-design.md            # API specification for planned heartbeat monitoring service
+└── api-design.md            # API specification for heartbeat monitoring service
 ```
 
 ## Build & Test Commands
@@ -59,7 +67,7 @@ docs/
 # Run locally (from backend_go/)
 go run .
 
-# Run tests (auth + encrypt — no Postgres needed)
+# Run tests (auth + encrypt + handlers — no Postgres needed)
 SESSION_SECRET=test go test -v -race ./...
 
 # Run sqlc integration tests (requires Postgres on localhost:5432)
@@ -80,9 +88,14 @@ docker compose up --build
 - **Secrets are required:** `SESSION_SECRET` must be set or the app crashes on startup. No hardcoded fallbacks.
 - **Request immutability:** `withProvider()` in main.go clones the request before injecting the `provider` query param for gothic. Never mutate `r.URL` directly.
 - **Route pattern:** Auth routes are `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`. All provider-specific routes nest under `/auth/{provider}/`.
+- **Auth middleware:** `auth.RequireUser` wraps all `/api/` handlers. It reads the `watchemgo_user` session cookie, parses `SessionUser` from the stored JSON, and injects it into the request context via `context.WithValue`. Downstream handlers retrieve it with `auth.UserFromContext(ctx)`. `auth.ContextWithUser` is exported for testing only.
+- **User upsert on OAuth callback:** `callbackHandler` is a factory function taking `*pgxpool.Pool`. On callback, it calls `FindUserByProvider` — if no rows, it creates the user and links the provider in a single transaction (`CreateUser` + `LinkProvider`). The session stores the **DB UUID** as `user_id`, not the OAuth provider's ID.
+- **Handler struct pattern:** `handlers.ServerHandler` holds a `Querier` interface (subset of `*sqlc.Queries`). This enables unit testing with a mock — no database or third-party mock library needed. Tests inject `auth.SessionUser` via `auth.ContextWithUser` and set path params via `r.SetPathValue()`.
+- **API key one-time view:** `api_key` is only returned on Create (full `sqlc.Monitor`) and Rotate (explicit `api_key` field). List, Get, and Update return `monitorResponse` which deliberately omits `api_key`. Defense in depth — even if the frontend is compromised, the API won't leak keys on read operations.
 - **CI/CD:** Single deploy job with `strategy.matrix` over team members. Adding a new VM = one matrix entry. Secrets accessed dynamically via `secrets[format('{0}_VM_IP', matrix.env)]`.
 - **Migrations:** Schema is managed by embedded SQL migrations (`golang-migrate`), applied automatically on app startup via `db.RunMigrations()`. No manual `init.sql` needed on deploy. Note: prod originally used a manual `init.sql`, so 000001 is idempotent (`IF NOT EXISTS`) and 000002+ carry incremental changes.
-- **Query-level ownership:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = $N` in the WHERE clause. This enforces ownership at the data layer as defense in depth — even a handler bug can't allow cross-user mutation. `DeleteMonitor` uses `:execresult` so handlers can check `RowsAffected()` to distinguish "not found" from "deleted." `UpdateMonitorStatus` is intentionally unscoped — it's called by the background monitor loop (a system action, not a user action).
+- **Query-level ownership:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = $N` in the WHERE clause. This enforces ownership at the data layer as defense in depth — even a handler bug can't allow cross-user mutation. `DeleteMonitor` uses `:execresult` so handlers can check `RowsAffected()` to distinguish "not found" from "deleted." `UpdateMonitorStatus` is intentionally unscoped — it's called by the background monitor loop (a system action, not a user action). It includes a TOCTOU race guard (`AND (last_ping_at IS NULL OR last_ping_at <= $3)`) to prevent a stale check from overwriting a heartbeat that arrived between the staleness query and the status update.
+- **Notification channel selector (UI-only placeholder):** The Add/Edit Server modals include checkboxes for Email, Discord, and Slack notification channels. The frontend sends a `notify_channels` array in the JSON payload, but the backend's `serverRequest` struct ignores it. Selected channels are stored in `card.dataset.channels` for same-session edit round-trip only — no persistence yet. A future migration will add a `notify_channels` column to the `monitors` table and wire up the full stack.
 - **Path filters:** CI only runs when `backend_go/**`, `nginx/**`, or the workflow file itself changes.
 
 ## Environment Variables

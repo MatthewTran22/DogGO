@@ -278,13 +278,21 @@ func TestListMonitorsByUserID(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	second := createTestMonitor(t, q, user.ID, "svc-2")
 
-	monitors, err := q.ListMonitorsByUserID(ctx, user.ID)
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID: user.ID,
+		Limit:  10,
+		Offset: 0,
+	})
 	require.NoError(t, err)
-	require.Len(t, monitors, 2)
+	require.Len(t, rows, 2)
 
 	// ORDER BY created_at DESC — second should come first.
-	assert.Equal(t, second.ID, monitors[0].ID)
-	assert.Equal(t, first.ID, monitors[1].ID)
+	assert.Equal(t, second.ID, rows[0].ID)
+	assert.Equal(t, first.ID, rows[1].ID)
+
+	// Window function should report the total count on every row.
+	assert.Equal(t, int64(2), rows[0].TotalCount)
+	assert.Equal(t, int64(2), rows[1].TotalCount)
 }
 
 func TestUpdateMonitor(t *testing.T) {
@@ -468,6 +476,8 @@ func TestRotateAPIKey_WrongUser(t *testing.T) {
 	assert.Equal(t, monitor.ID, fetched.ID)
 }
 
+// TestUpdateMonitorStatus tests the IS NULL branch of the TOCTOU guard —
+// a newly created monitor has last_ping_at = NULL, so the update should succeed.
 func TestUpdateMonitorStatus(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
@@ -483,4 +493,64 @@ func TestUpdateMonitorStatus(t *testing.T) {
 	fetched, err := q.GetMonitorByID(ctx, created.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "down", fetched.Status)
+}
+
+// TestUpdateMonitorStatus_TOCTOUGuard exercises the last_ping_at <= $3 branch.
+// It verifies that a stale staleness check cannot overwrite a heartbeat that
+// arrived between the query and the status update.
+func TestUpdateMonitorStatus_TOCTOUGuard(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-toctou@example.com")
+
+	t.Run("stale update blocked", func(t *testing.T) {
+		m := createTestMonitor(t, q, user.ID, "toctou-stale")
+
+		// Record a heartbeat — this sets last_ping_at = now() and status = active.
+		updated, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		require.NoError(t, err)
+		assert.Equal(t, "active", updated.Status)
+
+		// Simulate a stale staleness check: pass a LastPingAt older than the
+		// actual heartbeat. The guard (last_ping_at <= $3) should block this.
+		staleTime := updated.LastPingAt.Time.Add(-1 * time.Second)
+		require.NoError(t, q.UpdateMonitorStatus(ctx, sqlc.UpdateMonitorStatusParams{
+			ID:     m.ID,
+			Status: "down",
+			LastPingAt: pgtype.Timestamptz{
+				Time:  staleTime,
+				Valid: true,
+			},
+		}))
+
+		// Status should still be "active" — the stale update was silently ignored.
+		fetched, err := q.GetMonitorByID(ctx, m.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "active", fetched.Status, "stale update should not overwrite a newer heartbeat")
+	})
+
+	t.Run("current update succeeds", func(t *testing.T) {
+		m := createTestMonitor(t, q, user.ID, "toctou-current")
+
+		// Record a heartbeat.
+		updated, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		require.NoError(t, err)
+		assert.Equal(t, "active", updated.Status)
+
+		// Pass the exact last_ping_at from the heartbeat — the guard should allow this.
+		require.NoError(t, q.UpdateMonitorStatus(ctx, sqlc.UpdateMonitorStatusParams{
+			ID:     m.ID,
+			Status: "down",
+			LastPingAt: pgtype.Timestamptz{
+				Time:  updated.LastPingAt.Time,
+				Valid: true,
+			},
+		}))
+
+		// Status should now be "down".
+		fetched, err := q.GetMonitorByID(ctx, m.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "down", fetched.Status, "current update should succeed")
+	})
 }

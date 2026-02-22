@@ -7,14 +7,19 @@ RETURNING *;
 SELECT * FROM monitors
 WHERE id = $1;
 
+-- name: GetMonitor :one
+SELECT * FROM monitors
+WHERE id = $1 AND user_id = $2;
+
 -- name: GetMonitorByAPIKey :one
 SELECT * FROM monitors
 WHERE api_key = $1;
 
 -- name: ListMonitorsByUserID :many
-SELECT * FROM monitors
+SELECT *, count(*) OVER() AS total_count FROM monitors
 WHERE user_id = $1
-ORDER BY created_at DESC;
+ORDER BY created_at DESC
+LIMIT $2 OFFSET $3;
 
 -- name: UpdateMonitor :one
 UPDATE monitors
@@ -47,4 +52,5 @@ WHERE status = 'active'
 -- name: UpdateMonitorStatus :exec
 UPDATE monitors
 SET status = $2
-WHERE id = $1;
+WHERE id = $1
+  AND (last_ping_at IS NULL OR last_ping_at <= $3);

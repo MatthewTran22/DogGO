@@ -8,7 +8,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.23). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
-- **Notifications:** Email only for MVP. Discord webhooks and SMS (Twilio) are future additions. Provider TBD (SMTP, SendGrid, SES).
+- **Notifications:** Email only for MVP. Discord webhooks and Slack are future additions. Provider TBD (SMTP, SendGrid, SES). The UI already includes a notification channel selector (Email, Discord, Slack checkboxes) in the Add/Edit Server modals — it sends `notify_channels` in the payload but the backend ignores it until a future migration adds the column to `monitors`.
 - **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. `DATABASE_URL` is constructed by Docker Compose from `POSTGRES_PASSWORD`. No replicas for now — single instance per VM.
 - **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, supports both GET and POST, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
@@ -130,7 +130,7 @@ GET/POST  /api/heartbeat    Record a heartbeat (Authorization: Bearer <api_key>)
 
 ```
 POST      /api/servers               Register a new server to monitor
-GET       /api/servers               List the authenticated user's servers
+GET       /api/servers?page=N        List the authenticated user's servers (paginated, 5 per page)
 GET       /api/servers/{id}          Get server details + current status
 PUT       /api/servers/{id}          Update server config (name, interval)
 DELETE    /api/servers/{id}          Unregister a server
@@ -139,6 +139,7 @@ POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 
 - All routes require a valid session cookie (from existing OAuth flow)
 - Users can only access their own servers (filter by UserID from session)
+- `GET /api/servers` returns a paginated envelope: `{ servers: [...], total: N, page: N, per_page: 5 }`. Defaults to page 1 if `?page` is omitted.
 - **Ownership enforced at query level:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = ?` in the WHERE clause, so the database itself prevents cross-user access even if a handler has a bug. `DeleteMonitor` returns rows affected so the handler can return 404 when nothing matched (wrong ID or wrong owner). `UpdateMonitorStatus` is intentionally unscoped — it's used by the background monitor loop as a system action, not a user request.
 
 ### Status & History (Authenticated)
@@ -153,8 +154,11 @@ GET       /api/servers/{id}/events   Get alert history for a server
 
 ```
 backend_go/
-├── main.go                  # Route registration (Go 1.22+ ServeMux), server startup
-├── auth/auth.go             # OAuth setup (Google, GitHub, Discord)
+├── main.go                  # Route registration (Go 1.22+ ServeMux), OAuth callback with user upsert
+├── auth/
+│   ├── auth.go              # OAuth setup (Google, GitHub, Discord)
+│   ├── middleware.go         # RequireUser middleware, SessionUser type, UserFromContext
+│   └── middleware_test.go    # Middleware unit tests
 ├── encrypt/encrypt.go       # AES-256-GCM encrypt/decrypt with TTL
 ├── db/
 │   ├── pool.go              # pgxpool.Pool connection helper
@@ -162,11 +166,13 @@ backend_go/
 │   ├── migrations/          # SQL migration files
 │   └── sqlc/                # Generated query code (models, queries)
 ├── handlers/
-│   ├── heartbeat.go         # Heartbeat endpoint handler (planned)
-│   └── servers.go           # Server CRUD + key rotation handlers (planned)
-├── middleware/
-│   └── auth.go              # Session-based auth middleware for /api/servers (planned)
-└── static/index.html        # Frontend
+│   ├── servers.go           # Server CRUD + key rotation (ServerHandler struct, Querier interface)
+│   ├── servers_test.go      # Handler unit tests (39 tests, mock Querier)
+│   └── heartbeat.go         # Heartbeat endpoint handler (planned)
+├── static/
+│   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification channel checkboxes)
+│   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector)
+│   └── style.css            # Dark theme styles (includes .channel-group/.channel-option for notification checkboxes)
 ```
 
 ---
@@ -175,11 +181,11 @@ backend_go/
 
 ```
 /api/heartbeat           → Bearer token auth (API key identifies the monitor)
-/api/servers/*           → Session auth (OAuth session cookie)
+/api/me, /api/servers/*  → Session auth via auth.RequireUser middleware
 ```
 
 - **Heartbeat:** The `Authorization: Bearer <api_key>` header authenticates and identifies the monitor in one step.
-- **Server management:** The middleware reads the session cookie set during OAuth login, extracts the user identity, and injects it into the request context. Unauthenticated requests to `/api/servers/*` get a 401.
+- **Server management:** `auth.RequireUser` wraps each handler individually (not a path-prefix middleware). It reads the `watchemgo_user` session cookie, parses `SessionUser` from stored JSON, and injects it into the request context via `context.WithValue`. Handlers retrieve it with `auth.UserFromContext(ctx)`. Unauthenticated requests get a 401.
 
 ---
 
@@ -224,13 +230,26 @@ Triggered by the monitor loop:
 ## Example User Flow
 
 ```
-1. User logs in via Google OAuth
+1. User logs in via Google/GitHub/Discord OAuth
 2. User navigates to dashboard, clicks "Add Server"
-3. User enters: name="prod-api", interval=60s, grace=3
-4. System generates API key, shows crontab snippet:
-   * * * * * curl -s -H "Authorization: Bearer a3f8b2c1-7d4e-4f89-b2a1-..." https://doggo.ink/api/heartbeat
-5. User adds to their server's crontab
+3. User enters: name="prod-api", interval=60s, grace=3, notification channels (Email checked by default)
+4. System creates monitor, shows API key once in modal (one-time view)
+5. User copies the API key and configures their server's crontab:
+   * * * * * curl -s -H "Authorization: Bearer <api_key>" https://doggo.ink/api/heartbeat
 6. First heartbeat arrives → status becomes "active"
 7. Server goes down → no heartbeat for 3 minutes → email alert sent
 8. Server comes back → heartbeat resumes → recovery email sent
 ```
+
+Notes:
+- The API key is only shown at creation and on rotate — it's stripped from List/Get/Update responses
+- If the key is lost, the user must rotate it via `POST /api/servers/{id}/rotate`
+- Server list updates in real-time behind the modal after creation
+
+### Server Management Actions
+
+Each server card has a kebab menu (three-dot icon) with three actions:
+
+- **Edit:** Opens a modal to update the server name, interval, grace period, and notification channels. Calls `PUT /api/servers/{id}` and refreshes the server list on success. Notification channel selections round-trip within the same session via `card.dataset.channels` (not yet persisted server-side).
+- **Rotate Key:** Opens a confirmation modal warning that the current key will be invalidated. On confirm, calls `POST /api/servers/{id}/rotate` and shows the new API key in a one-time-view modal with a copy button.
+- **Delete:** Opens a GitHub-style confirmation modal — the user must type the exact server name to enable the Delete button. Calls `DELETE /api/servers/{id}` and refreshes the server list on success.

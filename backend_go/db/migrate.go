@@ -4,7 +4,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"strings"
+	"net/url"
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5"
@@ -22,9 +22,15 @@ func RunMigrations(databaseURL string) error {
 		return fmt.Errorf("create migration source: %w", err)
 	}
 
-	// golang-migrate's pgx/v5 driver registers as "pgx5", not "postgres"
-	migrateURL := strings.Replace(databaseURL, "postgres://", "pgx5://", 1)
-	m, err := migrate.NewWithSourceInstance("iofs", source, migrateURL)
+	// golang-migrate's pgx/v5 driver registers as "pgx5", not "postgres".
+	// Parse properly to handle both postgres:// and postgresql:// schemes.
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		return fmt.Errorf("parse database URL: %w", err)
+	}
+	parsed.Scheme = "pgx5"
+
+	m, err := migrate.NewWithSourceInstance("iofs", source, parsed.String())
 	if err != nil {
 		return fmt.Errorf("create migrate instance: %w", err)
 	}

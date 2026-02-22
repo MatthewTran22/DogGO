@@ -1,0 +1,365 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"watchemgo/auth"
+	"watchemgo/db/sqlc"
+)
+
+// Querier defines the database methods used by ServerHandler.
+// *sqlc.Queries satisfies this interface.
+type Querier interface {
+	CreateMonitor(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
+	ListMonitorsByUserID(ctx context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error)
+	GetMonitor(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error)
+	UpdateMonitor(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
+	DeleteMonitor(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
+	RotateAPIKey(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
+}
+
+// ServerHandler holds dependencies for server management endpoints.
+type ServerHandler struct {
+	Queries Querier
+}
+
+// monitorResponse is the public representation of a monitor.
+// api_key is deliberately omitted — it's only returned on Create and Rotate.
+type monitorResponse struct {
+	ID          uuid.UUID  `json:"id"`
+	UserID      uuid.UUID  `json:"user_id"`
+	Name        string     `json:"name"`
+	IntervalSec int32      `json:"interval_sec"`
+	GracePeriod int32      `json:"grace_period"`
+	Status      string     `json:"status"`
+	LastPingAt  *time.Time `json:"last_ping_at"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+func toMonitorResponse(m sqlc.Monitor) monitorResponse {
+	var lastPing *time.Time
+	if m.LastPingAt.Valid {
+		lastPing = &m.LastPingAt.Time
+	}
+	return monitorResponse{
+		ID:          m.ID,
+		UserID:      m.UserID,
+		Name:        m.Name,
+		IntervalSec: m.IntervalSec,
+		GracePeriod: m.GracePeriod,
+		Status:      m.Status,
+		LastPingAt:  lastPing,
+		CreatedAt:   m.CreatedAt,
+	}
+}
+
+func rowToMonitorResponse(r sqlc.ListMonitorsByUserIDRow) monitorResponse {
+	var lastPing *time.Time
+	if r.LastPingAt.Valid {
+		lastPing = &r.LastPingAt.Time
+	}
+	return monitorResponse{
+		ID:          r.ID,
+		UserID:      r.UserID,
+		Name:        r.Name,
+		IntervalSec: r.IntervalSec,
+		GracePeriod: r.GracePeriod,
+		Status:      r.Status,
+		LastPingAt:  lastPing,
+		CreatedAt:   r.CreatedAt,
+	}
+}
+
+func rowsToMonitorResponses(rows []sqlc.ListMonitorsByUserIDRow) []monitorResponse {
+	out := make([]monitorResponse, len(rows))
+	for i, r := range rows {
+		out[i] = rowToMonitorResponse(r)
+	}
+	return out
+}
+
+type serverRequest struct {
+	Name        string `json:"name"`
+	IntervalSec int32  `json:"interval_sec"`
+	GracePeriod int32  `json:"grace_period"`
+}
+
+// validate returns an error message if the request is invalid, or "" if valid.
+// maxNameLen is the maximum allowed length for a server name.
+const maxNameLen = 255
+
+func (req *serverRequest) validate() string {
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" {
+		return "name is required"
+	}
+	if len(req.Name) > maxNameLen {
+		return "name must be 255 characters or fewer"
+	}
+	if req.IntervalSec <= 0 {
+		return "interval_sec must be positive"
+	}
+	if req.GracePeriod <= 0 {
+		return "grace_period must be positive"
+	}
+	return ""
+}
+
+// userID extracts and parses the DB UUID from the session user in context.
+// Returns 401 "not authenticated" if middleware didn't inject a user, or
+// "invalid session" if the user_id can't be parsed as a UUID.
+func userID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		http.Error(w, "not authenticated", http.StatusUnauthorized)
+		return uuid.Nil, false
+	}
+	id, err := uuid.Parse(user.UserID)
+	if err != nil {
+		http.Error(w, "invalid session", http.StatusUnauthorized)
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+// monitorID extracts and parses the {id} path parameter.
+// Writes a 400 response and returns false if the ID is not a valid UUID.
+func monitorID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, "invalid monitor ID", http.StatusBadRequest)
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+// maxBodySize is the maximum allowed request body size (1 MB).
+const maxBodySize = 1 << 20
+
+// decodeAndValidate reads a JSON request body (with size limit) into a
+// serverRequest and validates it. Returns false if it wrote an error response.
+func decodeAndValidate(w http.ResponseWriter, r *http.Request) (serverRequest, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodySize)
+	var req serverRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return req, false
+	}
+	if msg := req.validate(); msg != "" {
+		http.Error(w, msg, http.StatusBadRequest)
+		return req, false
+	}
+	return req, true
+}
+
+// perPage is the number of monitors returned per page.
+const perPage = 5
+
+// writeJSON encodes v as JSON and writes it with the given status code.
+// Logs an error if encoding fails (status code can't be changed at that point).
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("failed to encode response: %v", err)
+	}
+}
+
+func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
+	uid, ok := userID(w, r)
+	if !ok {
+		return
+	}
+
+	req, ok := decodeAndValidate(w, r)
+	if !ok {
+		return
+	}
+
+	monitor, err := h.Queries.CreateMonitor(r.Context(), sqlc.CreateMonitorParams{
+		UserID:      uid,
+		Name:        req.Name,
+		IntervalSec: req.IntervalSec,
+		GracePeriod: req.GracePeriod,
+	})
+	if err != nil {
+		http.Error(w, "failed to create monitor", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, monitor)
+}
+
+// listResponse wraps the monitor list with pagination metadata.
+type listResponse struct {
+	Servers []monitorResponse `json:"servers"`
+	Total   int64             `json:"total"`
+	Page    int               `json:"page"`
+	PerPage int               `json:"per_page"`
+}
+
+func (h *ServerHandler) List(w http.ResponseWriter, r *http.Request) {
+	uid, ok := userID(w, r)
+	if !ok {
+		return
+	}
+
+	page := 1
+	if p := r.URL.Query().Get("page"); p != "" {
+		if parsed, err := strconv.Atoi(p); err == nil && parsed > 0 {
+			page = parsed
+		}
+	}
+	offset := int32((page - 1) * perPage)
+
+	rows, err := h.Queries.ListMonitorsByUserID(r.Context(), sqlc.ListMonitorsByUserIDParams{
+		UserID: uid,
+		Limit:  perPage,
+		Offset: offset,
+	})
+	if err != nil {
+		http.Error(w, "failed to list monitors", http.StatusInternalServerError)
+		return
+	}
+
+	var total int64
+	if len(rows) > 0 {
+		total = rows[0].TotalCount
+	}
+
+	writeJSON(w, http.StatusOK, listResponse{
+		Servers: rowsToMonitorResponses(rows),
+		Total:   total,
+		Page:    page,
+		PerPage: perPage,
+	})
+}
+
+func (h *ServerHandler) Get(w http.ResponseWriter, r *http.Request) {
+	uid, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	mid, ok := monitorID(w, r)
+	if !ok {
+		return
+	}
+
+	// GetMonitor has AND user_id = $2 — ownership enforced at query level.
+	monitor, err := h.Queries.GetMonitor(r.Context(), sqlc.GetMonitorParams{
+		ID:     mid,
+		UserID: uid,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, "monitor not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to get monitor", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toMonitorResponse(monitor))
+}
+
+func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
+	uid, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	mid, ok := monitorID(w, r)
+	if !ok {
+		return
+	}
+
+	req, ok := decodeAndValidate(w, r)
+	if !ok {
+		return
+	}
+
+	// UpdateMonitor has AND user_id = $5 — ownership enforced at query level.
+	monitor, err := h.Queries.UpdateMonitor(r.Context(), sqlc.UpdateMonitorParams{
+		ID:          mid,
+		Name:        req.Name,
+		IntervalSec: req.IntervalSec,
+		GracePeriod: req.GracePeriod,
+		UserID:      uid,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, "monitor not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to update monitor", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toMonitorResponse(monitor))
+}
+
+func (h *ServerHandler) Delete(w http.ResponseWriter, r *http.Request) {
+	uid, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	mid, ok := monitorID(w, r)
+	if !ok {
+		return
+	}
+
+	// DeleteMonitor has AND user_id = $2 — ownership enforced at query level.
+	result, err := h.Queries.DeleteMonitor(r.Context(), sqlc.DeleteMonitorParams{
+		ID:     mid,
+		UserID: uid,
+	})
+	if err != nil {
+		http.Error(w, "failed to delete monitor", http.StatusInternalServerError)
+		return
+	}
+	if result.RowsAffected() == 0 {
+		http.Error(w, "monitor not found", http.StatusNotFound)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *ServerHandler) RotateKey(w http.ResponseWriter, r *http.Request) {
+	uid, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	mid, ok := monitorID(w, r)
+	if !ok {
+		return
+	}
+
+	// RotateAPIKey has AND user_id = $2 — ownership enforced at query level.
+	apiKey, err := h.Queries.RotateAPIKey(r.Context(), sqlc.RotateAPIKeyParams{
+		ID:     mid,
+		UserID: uid,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, "monitor not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to rotate API key", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{
+		"api_key": apiKey.String(),
+	})
+}

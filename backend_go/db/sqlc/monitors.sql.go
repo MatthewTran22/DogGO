@@ -7,9 +7,11 @@ package sqlc
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createMonitor = `-- name: CreateMonitor :one
@@ -59,6 +61,33 @@ type DeleteMonitorParams struct {
 
 func (q *Queries) DeleteMonitor(ctx context.Context, arg DeleteMonitorParams) (pgconn.CommandTag, error) {
 	return q.db.Exec(ctx, deleteMonitor, arg.ID, arg.UserID)
+}
+
+const getMonitor = `-- name: GetMonitor :one
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at FROM monitors
+WHERE id = $1 AND user_id = $2
+`
+
+type GetMonitorParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) GetMonitor(ctx context.Context, arg GetMonitorParams) (Monitor, error) {
+	row := q.db.QueryRow(ctx, getMonitor, arg.ID, arg.UserID)
+	var i Monitor
+	err := row.Scan(
+		&i.ID,
+		&i.ApiKey,
+		&i.UserID,
+		&i.Name,
+		&i.IntervalSec,
+		&i.GracePeriod,
+		&i.Status,
+		&i.LastPingAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const getMonitorByAPIKey = `-- name: GetMonitorByAPIKey :one
@@ -142,20 +171,40 @@ func (q *Queries) GetStaleActiveMonitors(ctx context.Context) ([]Monitor, error)
 }
 
 const listMonitorsByUserID = `-- name: ListMonitorsByUserID :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, count(*) OVER() AS total_count FROM monitors
 WHERE user_id = $1
 ORDER BY created_at DESC
+LIMIT $2 OFFSET $3
 `
 
-func (q *Queries) ListMonitorsByUserID(ctx context.Context, userID uuid.UUID) ([]Monitor, error) {
-	rows, err := q.db.Query(ctx, listMonitorsByUserID, userID)
+type ListMonitorsByUserIDParams struct {
+	UserID uuid.UUID `json:"user_id"`
+	Limit  int32     `json:"limit"`
+	Offset int32     `json:"offset"`
+}
+
+type ListMonitorsByUserIDRow struct {
+	ID          uuid.UUID          `json:"id"`
+	ApiKey      uuid.UUID          `json:"api_key"`
+	UserID      uuid.UUID          `json:"user_id"`
+	Name        string             `json:"name"`
+	IntervalSec int32              `json:"interval_sec"`
+	GracePeriod int32              `json:"grace_period"`
+	Status      string             `json:"status"`
+	LastPingAt  pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt   time.Time          `json:"created_at"`
+	TotalCount  int64              `json:"total_count"`
+}
+
+func (q *Queries) ListMonitorsByUserID(ctx context.Context, arg ListMonitorsByUserIDParams) ([]ListMonitorsByUserIDRow, error) {
+	rows, err := q.db.Query(ctx, listMonitorsByUserID, arg.UserID, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Monitor{}
+	items := []ListMonitorsByUserIDRow{}
 	for rows.Next() {
-		var i Monitor
+		var i ListMonitorsByUserIDRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ApiKey,
@@ -166,6 +215,7 @@ func (q *Queries) ListMonitorsByUserID(ctx context.Context, userID uuid.UUID) ([
 			&i.Status,
 			&i.LastPingAt,
 			&i.CreatedAt,
+			&i.TotalCount,
 		); err != nil {
 			return nil, err
 		}
@@ -263,14 +313,16 @@ const updateMonitorStatus = `-- name: UpdateMonitorStatus :exec
 UPDATE monitors
 SET status = $2
 WHERE id = $1
+  AND (last_ping_at IS NULL OR last_ping_at <= $3)
 `
 
 type UpdateMonitorStatusParams struct {
-	ID     uuid.UUID `json:"id"`
-	Status string    `json:"status"`
+	ID         uuid.UUID          `json:"id"`
+	Status     string             `json:"status"`
+	LastPingAt pgtype.Timestamptz `json:"last_ping_at"`
 }
 
 func (q *Queries) UpdateMonitorStatus(ctx context.Context, arg UpdateMonitorStatusParams) error {
-	_, err := q.db.Exec(ctx, updateMonitorStatus, arg.ID, arg.Status)
+	_, err := q.db.Exec(ctx, updateMonitorStatus, arg.ID, arg.Status, arg.LastPingAt)
 	return err
 }

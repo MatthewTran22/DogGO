@@ -1,0 +1,892 @@
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchemgo/auth"
+	"watchemgo/db/sqlc"
+)
+
+// --- mock ---
+
+type mockQuerier struct {
+	createMonitorFn      func(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
+	listMonitorsByUserFn func(ctx context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error)
+	getMonitorFn         func(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error)
+	updateMonitorFn      func(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
+	deleteMonitorFn      func(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
+	rotateAPIKeyFn       func(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
+}
+
+func (m *mockQuerier) CreateMonitor(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
+	return m.createMonitorFn(ctx, arg)
+}
+
+func (m *mockQuerier) ListMonitorsByUserID(ctx context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+	return m.listMonitorsByUserFn(ctx, arg)
+}
+
+func (m *mockQuerier) GetMonitor(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+	return m.getMonitorFn(ctx, arg)
+}
+
+func (m *mockQuerier) UpdateMonitor(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+	return m.updateMonitorFn(ctx, arg)
+}
+
+func (m *mockQuerier) DeleteMonitor(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
+	return m.deleteMonitorFn(ctx, arg)
+}
+
+func (m *mockQuerier) RotateAPIKey(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error) {
+	return m.rotateAPIKeyFn(ctx, arg)
+}
+
+// --- helpers ---
+
+var testUserID = uuid.New()
+
+func sampleMonitor(uid uuid.UUID) sqlc.Monitor {
+	return sqlc.Monitor{
+		ID:          uuid.New(),
+		ApiKey:      uuid.New(),
+		UserID:      uid,
+		Name:        "test-server",
+		IntervalSec: 60,
+		GracePeriod: 3,
+		Status:      "pending",
+		LastPingAt:  pgtype.Timestamptz{},
+		CreatedAt:   time.Now().UTC(),
+	}
+}
+
+func sampleRow(uid uuid.UUID, totalCount int64) sqlc.ListMonitorsByUserIDRow {
+	return sqlc.ListMonitorsByUserIDRow{
+		ID:          uuid.New(),
+		ApiKey:      uuid.New(),
+		UserID:      uid,
+		Name:        "test-server",
+		IntervalSec: 60,
+		GracePeriod: 3,
+		Status:      "pending",
+		LastPingAt:  pgtype.Timestamptz{},
+		CreatedAt:   time.Now().UTC(),
+		TotalCount:  totalCount,
+	}
+}
+
+// authReq creates an httptest request with a SessionUser in context.
+func authReq(method, target string, body any) *http.Request {
+	return authReqAs(method, target, body, testUserID)
+}
+
+func authReqAs(method, target string, body any, uid uuid.UUID) *http.Request {
+	var buf bytes.Buffer
+	if body != nil {
+		json.NewEncoder(&buf).Encode(body)
+	}
+	req := httptest.NewRequest(method, target, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	ctx := auth.ContextWithUser(req.Context(), auth.SessionUser{
+		UserID: uid.String(),
+		Email:  "test@example.com",
+		Name:   "Test User",
+	})
+	return req.WithContext(ctx)
+}
+
+// unauthReq creates a request with no user in context.
+func unauthReq(method, target string) *http.Request {
+	return httptest.NewRequest(method, target, nil)
+}
+
+func validBody() serverRequest {
+	return serverRequest{
+		Name:        "prod-api",
+		IntervalSec: 60,
+		GracePeriod: 3,
+	}
+}
+
+// --- Create tests ---
+
+func TestCreate_Success(t *testing.T) {
+	want := sampleMonitor(testUserID)
+	mock := &mockQuerier{
+		createMonitorFn: func(_ context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
+			assert.Equal(t, testUserID, arg.UserID)
+			assert.Equal(t, "prod-api", arg.Name)
+			assert.Equal(t, int32(60), arg.IntervalSec)
+			assert.Equal(t, int32(3), arg.GracePeriod)
+			return want, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusCreated, rec.Code)
+	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+
+	var got map[string]interface{}
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Equal(t, want.Name, got["name"])
+	assert.Equal(t, want.ApiKey.String(), got["api_key"], "Create should return api_key (one-time view)")
+}
+
+func TestCreate_InvalidJSON(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := authReq(http.MethodPost, "/api/servers", nil)
+	req.Body = http.NoBody
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestCreate_ValidationErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		body serverRequest
+		want string
+	}{
+		{"empty name", serverRequest{Name: "", IntervalSec: 60, GracePeriod: 3}, "name is required"},
+		{"whitespace only", serverRequest{Name: "   ", IntervalSec: 60, GracePeriod: 3}, "name is required"},
+		{"long name", serverRequest{Name: strings.Repeat("a", 256), IntervalSec: 60, GracePeriod: 3}, "name must be 255 characters or fewer"},
+		{"zero interval", serverRequest{Name: "x", IntervalSec: 0, GracePeriod: 3}, "interval_sec must be positive"},
+		{"negative interval", serverRequest{Name: "x", IntervalSec: -1, GracePeriod: 3}, "interval_sec must be positive"},
+		{"zero grace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 0}, "grace_period must be positive"},
+		{"negative grace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: -1}, "grace_period must be positive"},
+	}
+
+	h := &ServerHandler{Queries: &mockQuerier{}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := authReq(http.MethodPost, "/api/servers", tt.body)
+			rec := httptest.NewRecorder()
+			h.Create(rec, req)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Contains(t, rec.Body.String(), tt.want)
+		})
+	}
+}
+
+func TestCreate_TrimsWhitespace(t *testing.T) {
+	want := sampleMonitor(testUserID)
+	mock := &mockQuerier{
+		createMonitorFn: func(_ context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
+			assert.Equal(t, "prod-api", arg.Name, "name should be trimmed before reaching DB")
+			return want, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	body := serverRequest{Name: "  prod-api  ", IntervalSec: 60, GracePeriod: 3}
+	req := authReq(http.MethodPost, "/api/servers", body)
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusCreated, rec.Code)
+}
+
+func TestCreate_DBError(t *testing.T) {
+	mock := &mockQuerier{
+		createMonitorFn: func(context.Context, sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
+			return sqlc.Monitor{}, fmt.Errorf("connection refused")
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestCreate_NoAuth(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := unauthReq(http.MethodPost, "/api/servers")
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+// --- List tests ---
+
+func TestList_Success(t *testing.T) {
+	rows := []sqlc.ListMonitorsByUserIDRow{sampleRow(testUserID, 2), sampleRow(testUserID, 2)}
+	mock := &mockQuerier{
+		listMonitorsByUserFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+			assert.Equal(t, testUserID, arg.UserID)
+			assert.Equal(t, int32(5), arg.Limit)
+			assert.Equal(t, int32(0), arg.Offset)
+			return rows, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got listResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Len(t, got.Servers, 2)
+	assert.Equal(t, int64(2), got.Total)
+	assert.Equal(t, 1, got.Page)
+	assert.Equal(t, 5, got.PerPage)
+	for _, m := range got.Servers {
+		assert.NotEqual(t, uuid.Nil, m.ID, "server should have an ID")
+	}
+}
+
+func TestList_Pagination(t *testing.T) {
+	mock := &mockQuerier{
+		listMonitorsByUserFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+			assert.Equal(t, int32(5), arg.Limit)
+			assert.Equal(t, int32(10), arg.Offset, "page 3 should offset by 10")
+			return []sqlc.ListMonitorsByUserIDRow{sampleRow(testUserID, 25)}, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers?page=3", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got listResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Equal(t, 3, got.Page)
+	assert.Equal(t, int64(25), got.Total)
+	assert.Len(t, got.Servers, 1)
+}
+
+func TestList_InvalidPage(t *testing.T) {
+	mock := &mockQuerier{
+		listMonitorsByUserFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+			assert.Equal(t, int32(0), arg.Offset, "invalid page should default to page 1")
+			return []sqlc.ListMonitorsByUserIDRow{}, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers?page=abc", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got listResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Equal(t, 1, got.Page)
+}
+
+func TestList_Empty(t *testing.T) {
+	mock := &mockQuerier{
+		listMonitorsByUserFn: func(context.Context, sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+			return []sqlc.ListMonitorsByUserIDRow{}, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got listResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Empty(t, got.Servers)
+	assert.Equal(t, int64(0), got.Total)
+}
+
+func TestList_DBError(t *testing.T) {
+	mock := &mockQuerier{
+		listMonitorsByUserFn: func(context.Context, sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+			return nil, fmt.Errorf("db down")
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+// --- Get tests ---
+
+func TestGet_Success(t *testing.T) {
+	want := sampleMonitor(testUserID)
+	mock := &mockQuerier{
+		getMonitorFn: func(_ context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+			assert.Equal(t, want.ID, arg.ID)
+			assert.Equal(t, testUserID, arg.UserID)
+			return want, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers/"+want.ID.String(), nil)
+	req.SetPathValue("id", want.ID.String())
+	rec := httptest.NewRecorder()
+	h.Get(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got map[string]interface{}
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Equal(t, want.ID.String(), got["id"])
+	assert.Nil(t, got["api_key"], "Get should not expose api_key")
+}
+
+func TestGet_NotFound(t *testing.T) {
+	mock := &mockQuerier{
+		getMonitorFn: func(context.Context, sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+			return sqlc.Monitor{}, pgx.ErrNoRows
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	mid := uuid.New()
+	req := authReq(http.MethodGet, "/api/servers/"+mid.String(), nil)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Get(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestGet_InvalidID(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := authReq(http.MethodGet, "/api/servers/not-a-uuid", nil)
+	req.SetPathValue("id", "not-a-uuid")
+	rec := httptest.NewRecorder()
+	h.Get(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestGet_DBError(t *testing.T) {
+	mock := &mockQuerier{
+		getMonitorFn: func(context.Context, sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+			return sqlc.Monitor{}, fmt.Errorf("timeout")
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	mid := uuid.New()
+	req := authReq(http.MethodGet, "/api/servers/"+mid.String(), nil)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Get(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+// --- Update tests ---
+
+func TestUpdate_Success(t *testing.T) {
+	want := sampleMonitor(testUserID)
+	want.Name = "updated-name"
+	want.IntervalSec = 120
+	want.GracePeriod = 5
+
+	mock := &mockQuerier{
+		updateMonitorFn: func(_ context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+			assert.Equal(t, want.ID, arg.ID)
+			assert.Equal(t, testUserID, arg.UserID)
+			assert.Equal(t, "updated-name", arg.Name)
+			assert.Equal(t, int32(120), arg.IntervalSec)
+			assert.Equal(t, int32(5), arg.GracePeriod)
+			return want, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	body := serverRequest{Name: "updated-name", IntervalSec: 120, GracePeriod: 5}
+	req := authReq(http.MethodPut, "/api/servers/"+want.ID.String(), body)
+	req.SetPathValue("id", want.ID.String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got map[string]interface{}
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Equal(t, "updated-name", got["name"])
+	assert.Nil(t, got["api_key"], "Update should not expose api_key")
+}
+
+func TestUpdate_NotFound(t *testing.T) {
+	mock := &mockQuerier{
+		updateMonitorFn: func(context.Context, sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+			return sqlc.Monitor{}, pgx.ErrNoRows
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	mid := uuid.New()
+	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), validBody())
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestUpdate_ValidationErrors(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+	mid := uuid.New()
+
+	tests := []struct {
+		name string
+		body serverRequest
+		want string
+	}{
+		{"empty name", serverRequest{Name: "", IntervalSec: 60, GracePeriod: 3}, "name is required"},
+		{"whitespace only", serverRequest{Name: "\t \n", IntervalSec: 60, GracePeriod: 3}, "name is required"},
+		{"zero interval", serverRequest{Name: "x", IntervalSec: 0, GracePeriod: 3}, "interval_sec must be positive"},
+		{"zero grace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 0}, "grace_period must be positive"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := authReq(http.MethodPut, "/api/servers/"+mid.String(), tt.body)
+			req.SetPathValue("id", mid.String())
+			rec := httptest.NewRecorder()
+			h.Update(rec, req)
+
+			assert.Equal(t, http.StatusBadRequest, rec.Code)
+			assert.Contains(t, rec.Body.String(), tt.want)
+		})
+	}
+}
+
+func TestUpdate_InvalidJSON(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+	mid := uuid.New()
+
+	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), nil)
+	req.SetPathValue("id", mid.String())
+	req.Body = http.NoBody
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+func TestUpdate_InvalidID(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := authReq(http.MethodPut, "/api/servers/bad", validBody())
+	req.SetPathValue("id", "bad")
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// --- Delete tests ---
+
+func TestDelete_Success(t *testing.T) {
+	mock := &mockQuerier{
+		deleteMonitorFn: func(_ context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
+			assert.Equal(t, testUserID, arg.UserID)
+			return pgconn.NewCommandTag("DELETE 1"), nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	mid := uuid.New()
+	req := authReq(http.MethodDelete, "/api/servers/"+mid.String(), nil)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Delete(rec, req)
+
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Empty(t, rec.Body.String())
+}
+
+func TestDelete_NotFound(t *testing.T) {
+	mock := &mockQuerier{
+		deleteMonitorFn: func(context.Context, sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("DELETE 0"), nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	mid := uuid.New()
+	req := authReq(http.MethodDelete, "/api/servers/"+mid.String(), nil)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Delete(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestDelete_DBError(t *testing.T) {
+	mock := &mockQuerier{
+		deleteMonitorFn: func(context.Context, sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
+			return pgconn.CommandTag{}, fmt.Errorf("db error")
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	mid := uuid.New()
+	req := authReq(http.MethodDelete, "/api/servers/"+mid.String(), nil)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Delete(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestDelete_InvalidID(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := authReq(http.MethodDelete, "/api/servers/bad", nil)
+	req.SetPathValue("id", "bad")
+	rec := httptest.NewRecorder()
+	h.Delete(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// --- RotateKey tests ---
+
+func TestRotateKey_Success(t *testing.T) {
+	newKey := uuid.New()
+	mock := &mockQuerier{
+		rotateAPIKeyFn: func(_ context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error) {
+			assert.Equal(t, testUserID, arg.UserID)
+			return newKey, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	mid := uuid.New()
+	req := authReq(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.RotateKey(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got map[string]string
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Equal(t, newKey.String(), got["api_key"])
+}
+
+func TestRotateKey_NotFound(t *testing.T) {
+	mock := &mockQuerier{
+		rotateAPIKeyFn: func(context.Context, sqlc.RotateAPIKeyParams) (uuid.UUID, error) {
+			return uuid.Nil, pgx.ErrNoRows
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	mid := uuid.New()
+	req := authReq(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.RotateKey(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestRotateKey_DBError(t *testing.T) {
+	mock := &mockQuerier{
+		rotateAPIKeyFn: func(context.Context, sqlc.RotateAPIKeyParams) (uuid.UUID, error) {
+			return uuid.Nil, fmt.Errorf("db error")
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	mid := uuid.New()
+	req := authReq(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.RotateKey(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+func TestRotateKey_InvalidID(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := authReq(http.MethodPost, "/api/servers/bad/rotate", nil)
+	req.SetPathValue("id", "bad")
+	rec := httptest.NewRecorder()
+	h.RotateKey(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// --- Cross-cutting: body size / malformed input ---
+
+func TestCreate_HugeBody_Rejected(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	// Body exceeds maxBodySize (1 MB) — should be rejected by MaxBytesReader.
+	huge := `{"name":"` + strings.Repeat("x", 1<<20+1) + `","interval_sec":60,"grace_period":3}`
+	req := authReq(http.MethodPost, "/api/servers", json.RawMessage(huge))
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// --- Cross-cutting: NoAuth for all endpoints ---
+
+func TestList_NoAuth(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := unauthReq(http.MethodGet, "/api/servers")
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestUpdate_NoAuth(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := unauthReq(http.MethodPut, "/api/servers/"+uuid.New().String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestDelete_NoAuth(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := unauthReq(http.MethodDelete, "/api/servers/"+uuid.New().String())
+	rec := httptest.NewRecorder()
+	h.Delete(rec, req)
+
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestRotateKey_NoAuth(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := unauthReq(http.MethodPost, "/api/servers/"+uuid.New().String()+"/rotate")
+	rec := httptest.NewRecorder()
+	h.RotateKey(rec, req)
+
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+func TestGet_NoAuth(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := unauthReq(http.MethodGet, "/api/servers/"+uuid.New().String())
+	rec := httptest.NewRecorder()
+	h.Get(rec, req)
+
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+// --- Update DB error ---
+
+func TestUpdate_DBError(t *testing.T) {
+	mock := &mockQuerier{
+		updateMonitorFn: func(context.Context, sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+			return sqlc.Monitor{}, fmt.Errorf("connection reset")
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	mid := uuid.New()
+	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), validBody())
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+// --- List nil from DB ---
+
+func TestList_NilFromDB(t *testing.T) {
+	mock := &mockQuerier{
+		listMonitorsByUserFn: func(context.Context, sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+			return nil, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got listResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Empty(t, got.Servers)
+	assert.NotNil(t, got.Servers, "servers should be [] not null")
+}
+
+// --- Invalid session user ID ---
+
+func TestCreate_InvalidSessionUserID(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/servers", nil)
+	req.Header.Set("Content-Type", "application/json")
+	ctx := auth.ContextWithUser(req.Context(), auth.SessionUser{
+		UserID: "not-a-uuid",
+		Email:  "test@example.com",
+	})
+	req = req.WithContext(ctx)
+
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Contains(t, rec.Body.String(), "invalid session")
+}
+
+// --- Update huge body ---
+
+func TestUpdate_HugeBody_Rejected(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+
+	mid := uuid.New()
+	huge := `{"name":"` + strings.Repeat("x", 1<<20+1) + `","interval_sec":60,"grace_period":3}`
+	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), json.RawMessage(huge))
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// --- Cross-user ownership tests ---
+// These verify that query-level ownership scoping (AND user_id = $N) causes
+// the handler to return 404 (not 403) when a different user tries to access
+// another user's monitor. We don't reveal resource existence to non-owners.
+
+func TestGet_CrossUser(t *testing.T) {
+	ownerID := uuid.New()
+	attackerID := uuid.New()
+	mid := uuid.New()
+
+	mock := &mockQuerier{
+		getMonitorFn: func(_ context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+			if arg.UserID != ownerID {
+				return sqlc.Monitor{}, pgx.ErrNoRows
+			}
+			return sampleMonitor(ownerID), nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReqAs(http.MethodGet, "/api/servers/"+mid.String(), nil, attackerID)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Get(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestUpdate_CrossUser(t *testing.T) {
+	ownerID := uuid.New()
+	attackerID := uuid.New()
+	mid := uuid.New()
+
+	mock := &mockQuerier{
+		updateMonitorFn: func(_ context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+			if arg.UserID != ownerID {
+				return sqlc.Monitor{}, pgx.ErrNoRows
+			}
+			return sampleMonitor(ownerID), nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReqAs(http.MethodPut, "/api/servers/"+mid.String(), validBody(), attackerID)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestDelete_CrossUser(t *testing.T) {
+	ownerID := uuid.New()
+	attackerID := uuid.New()
+	mid := uuid.New()
+
+	mock := &mockQuerier{
+		deleteMonitorFn: func(_ context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
+			if arg.UserID != ownerID {
+				return pgconn.NewCommandTag("DELETE 0"), nil
+			}
+			return pgconn.NewCommandTag("DELETE 1"), nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReqAs(http.MethodDelete, "/api/servers/"+mid.String(), nil, attackerID)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Delete(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestRotateKey_CrossUser(t *testing.T) {
+	ownerID := uuid.New()
+	attackerID := uuid.New()
+	mid := uuid.New()
+
+	mock := &mockQuerier{
+		rotateAPIKeyFn: func(_ context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error) {
+			if arg.UserID != ownerID {
+				return uuid.Nil, pgx.ErrNoRows
+			}
+			return uuid.New(), nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReqAs(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil, attackerID)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.RotateKey(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}

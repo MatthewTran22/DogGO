@@ -57,7 +57,10 @@
 
     <div class="section-header">
       <h2 class="section-title">Your Servers</h2>
-      <button class="btn-add" onclick="openAddModal()">+ Add Server</button>
+      <div class="section-header-actions">
+        <button class="btn-add" onclick="openQuickstartModal()">Quick Start</button>
+        <button class="btn-add" onclick="openAddModal()">+ Add Server</button>
+      </div>
     </div>
 
     <div id="server-error"></div>
@@ -77,9 +80,9 @@
         </div>
 
         <div class="form-group">
-          <label for="srv-interval">Heartbeat Interval (seconds)</label>
-          <input type="number" id="srv-interval" value="60" min="10" required>
-          <div class="hint">How often your server will send a heartbeat</div>
+          <label for="srv-interval">Heartbeat Interval</label>
+          <input type="text" id="srv-interval" placeholder="00:01:00" required>
+          <div class="hint">Format: HH:MM:SS (minimum 10s)</div>
         </div>
 
         <div class="form-group">
@@ -89,8 +92,18 @@
         </div>
 
         <div class="form-group">
-          <label for="srv-email">Notification Email</label>
-          <input type="email" id="srv-email" placeholder="alerts@example.com" required>
+          <label>Notification Channels</label>
+          <div class="channel-group">
+            <label class="channel-option">
+              <input type="checkbox" id="srv-ch-email" checked> Email
+            </label>
+            <label class="channel-option">
+              <input type="checkbox" id="srv-ch-discord"> Discord
+            </label>
+            <label class="channel-option">
+              <input type="checkbox" id="srv-ch-slack"> Slack
+            </label>
+          </div>
         </div>
 
         <div id="form-error" class="form-error"></div>
@@ -106,24 +119,201 @@
         <div class="token-result">
           <h3 id="result-title"></h3>
 
-          <div class="result-label">Heartbeat URL</div>
+          <div class="result-label">API Key</div>
           <div class="code-block">
             <code id="result-url"></code>
             <button class="btn-copy" onclick="copyText('result-url')">Copy</button>
           </div>
 
-          <div class="result-label">Crontab Command</div>
-          <div class="code-block">
-            <code id="result-cron"></code>
-            <button class="btn-copy" onclick="copyText('result-cron')">Copy</button>
-          </div>
-
-          <p class="note">You can always find this URL in your server list.</p>
+          <p class="note">Save this key now — it won't be shown again. You can rotate it from your server list if needed.</p>
         </div>
 
         <div class="modal-actions">
           <button class="btn-submit" onclick="closeModal(); fetchServers();">Done</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Delete Confirmation Modal ── -->
+  <div id="delete-overlay" class="modal-overlay" onclick="onDeleteOverlayClick(event)">
+    <div class="modal">
+      <div class="modal-title delete-title">Delete Server</div>
+      <p class="delete-warning">
+        This will permanently delete <strong id="delete-server-name"></strong> and all its monitoring history.
+        This action cannot be undone.
+      </p>
+      <div class="form-group">
+        <label for="delete-confirm-input">Type the server name to confirm:</label>
+        <input type="text" id="delete-confirm-input" oninput="validateDeleteInput()" autocomplete="off">
+      </div>
+      <div id="delete-error" class="form-error"></div>
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeDeleteModal()">Cancel</button>
+        <button id="btn-confirm-delete" class="btn-danger" disabled onclick="confirmDeleteServer()">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Rotate Key Confirmation Modal ── -->
+  <div id="rotate-confirm-overlay" class="modal-overlay" onclick="onRotateConfirmOverlayClick(event)">
+    <div class="modal">
+      <div class="modal-title delete-title">Rotate API Key</div>
+      <p class="delete-warning">
+        This will generate a new API key for <strong id="rotate-confirm-name"></strong>.
+        The current key will stop working immediately and any heartbeat agents using it will fail.
+      </p>
+      <div id="rotate-confirm-error" class="form-error"></div>
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeRotateConfirmModal()">Cancel</button>
+        <button id="btn-confirm-rotate" class="btn-danger" onclick="confirmRotateKey()">Rotate Key</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Rotate Key Result Modal ── -->
+  <div id="rotate-overlay" class="modal-overlay" onclick="onRotateOverlayClick(event)">
+    <div class="modal">
+      <div class="token-result">
+        <h3 id="rotate-title"></h3>
+        <div class="result-label">New API Key</div>
+        <div class="code-block">
+          <code id="rotate-key"></code>
+          <button class="btn-copy" onclick="copyText('rotate-key')">Copy</button>
+        </div>
+        <p class="note">Save this key now — it won't be shown again. The old key is now invalid.</p>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-submit" onclick="closeRotateModal()">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Edit Server Modal ── -->
+  <div id="edit-overlay" class="modal-overlay" onclick="onEditOverlayClick(event)">
+    <div class="modal">
+      <div class="modal-title">Edit Server</div>
+
+      <div class="form-group">
+        <label for="edit-name">Server Name</label>
+        <input type="text" id="edit-name" required>
+      </div>
+
+      <div class="form-group">
+        <label for="edit-interval">Heartbeat Interval</label>
+        <input type="text" id="edit-interval" required>
+        <div class="hint">Format: H:MM:SS (minimum 10s)</div>
+      </div>
+
+      <div class="form-group">
+        <label for="edit-grace">Grace Period (missed intervals)</label>
+        <input type="number" id="edit-grace" min="1" required>
+        <div class="hint">Number of missed heartbeats before alerting</div>
+      </div>
+
+      <div class="form-group">
+        <label>Notification Channels</label>
+        <div class="channel-group">
+          <label class="channel-option">
+            <input type="checkbox" id="edit-ch-email"> Email
+          </label>
+          <label class="channel-option">
+            <input type="checkbox" id="edit-ch-discord"> Discord
+          </label>
+          <label class="channel-option">
+            <input type="checkbox" id="edit-ch-slack"> Slack
+          </label>
+        </div>
+      </div>
+
+      <div id="edit-error" class="form-error"></div>
+
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeEditModal()">Cancel</button>
+        <button id="btn-save-edit" class="btn-submit" onclick="submitEditServer()">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Quick Start Modal ── -->
+  <div id="quickstart-overlay" class="modal-overlay" onclick="onQuickstartOverlayClick(event)">
+    <div class="modal quickstart-modal">
+      <div class="modal-title">Quick Start</div>
+      <p class="quickstart-intro">Send a heartbeat from your server using any HTTP client. Replace <code>YOUR_API_KEY</code> with the key shown after creating a server.</p>
+
+      <div class="quickstart-tabs">
+        <button class="quickstart-tab active" onclick="switchQuickstartTab(event, 'curl')">cURL</button>
+        <button class="quickstart-tab" onclick="switchQuickstartTab(event, 'python')">Python</button>
+        <button class="quickstart-tab" onclick="switchQuickstartTab(event, 'node')">Node.js</button>
+        <button class="quickstart-tab" onclick="switchQuickstartTab(event, 'go')">Go</button>
+        <button class="quickstart-tab" onclick="switchQuickstartTab(event, 'java')">Java</button>
+      </div>
+
+      <div class="quickstart-panels">
+        <!-- cURL -->
+        <div class="quickstart-panel active" data-lang="curl">
+          <div class="quickstart-code-block">
+            <pre><code id="qs-code-curl"><span class="qs-fn">curl</span> <span class="qs-flag">-X</span> POST <span class="qs-str">https://doggo.ink/api/heartbeat</span> \
+  <span class="qs-flag">-H</span> <span class="qs-str">"Authorization: Bearer <span class="qs-key">YOUR_API_KEY</span>"</span></code></pre>
+            <button class="btn-copy" onclick="copyText('qs-code-curl')">Copy</button>
+          </div>
+          <p class="quickstart-hint">Tip: automate with cron —
+            <code>*/1 * * * * curl -sX POST https://doggo.ink/api/heartbeat -H "Authorization: Bearer YOUR_API_KEY"</code>
+          </p>
+        </div>
+
+        <!-- Python -->
+        <div class="quickstart-panel" data-lang="python">
+          <div class="quickstart-code-block">
+            <pre><code id="qs-code-python"><span class="qs-kw">import</span> <span class="qs-fn">requests</span>
+
+requests.<span class="qs-fn">post</span>(
+    <span class="qs-str">"https://doggo.ink/api/heartbeat"</span>,
+    headers={<span class="qs-str">"Authorization"</span>: <span class="qs-str">"Bearer <span class="qs-key">YOUR_API_KEY</span>"</span>},
+)</code></pre>
+            <button class="btn-copy" onclick="copyText('qs-code-python')">Copy</button>
+          </div>
+        </div>
+
+        <!-- Node.js -->
+        <div class="quickstart-panel" data-lang="node">
+          <div class="quickstart-code-block">
+            <pre><code id="qs-code-node"><span class="qs-fn">fetch</span>(<span class="qs-str">"https://doggo.ink/api/heartbeat"</span>, {
+  <span class="qs-prop">method</span>: <span class="qs-str">"POST"</span>,
+  <span class="qs-prop">headers</span>: { <span class="qs-str">"Authorization"</span>: <span class="qs-str">"Bearer <span class="qs-key">YOUR_API_KEY</span>"</span> },
+});</code></pre>
+            <button class="btn-copy" onclick="copyText('qs-code-node')">Copy</button>
+          </div>
+        </div>
+
+        <!-- Go -->
+        <div class="quickstart-panel" data-lang="go">
+          <div class="quickstart-code-block">
+            <pre><code id="qs-code-go">req, _ := <span class="qs-fn">http.NewRequest</span>(<span class="qs-str">"POST"</span>,
+    <span class="qs-str">"https://doggo.ink/api/heartbeat"</span>, <span class="qs-kw">nil</span>)
+req.Header.<span class="qs-fn">Set</span>(<span class="qs-str">"Authorization"</span>, <span class="qs-str">"Bearer <span class="qs-key">YOUR_API_KEY</span>"</span>)
+<span class="qs-fn">http.DefaultClient.Do</span>(req)</code></pre>
+            <button class="btn-copy" onclick="copyText('qs-code-go')">Copy</button>
+          </div>
+        </div>
+
+        <!-- Java -->
+        <div class="quickstart-panel" data-lang="java">
+          <div class="quickstart-code-block">
+            <pre><code id="qs-code-java"><span class="qs-type">HttpClient</span> client = <span class="qs-type">HttpClient</span>.<span class="qs-fn">newHttpClient</span>();
+<span class="qs-type">HttpRequest</span> req = <span class="qs-type">HttpRequest</span>.<span class="qs-fn">newBuilder</span>()
+    .<span class="qs-fn">uri</span>(<span class="qs-type">URI</span>.<span class="qs-fn">create</span>(<span class="qs-str">"https://doggo.ink/api/heartbeat"</span>))
+    .<span class="qs-fn">header</span>(<span class="qs-str">"Authorization"</span>, <span class="qs-str">"Bearer <span class="qs-key">YOUR_API_KEY</span>"</span>)
+    .<span class="qs-fn">POST</span>(<span class="qs-type">HttpRequest.BodyPublishers</span>.<span class="qs-fn">noBody</span>())
+    .<span class="qs-fn">build</span>();
+client.<span class="qs-fn">send</span>(req, <span class="qs-type">HttpResponse.BodyHandlers</span>.<span class="qs-fn">ofString</span>());</code></pre>
+            <button class="btn-copy" onclick="copyText('qs-code-java')">Copy</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button class="btn-submit" onclick="closeQuickstartModal()">Done</button>
       </div>
     </div>
   </div>

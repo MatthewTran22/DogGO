@@ -1,0 +1,81 @@
+package auth
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+
+	"github.com/markbates/goth/gothic"
+)
+
+type contextKey string
+
+const userContextKey contextKey = "auth_user"
+
+// SessionUser holds the user data stored in the session after OAuth login.
+type SessionUser struct {
+	UserID    string `json:"user_id"`
+	Email     string `json:"email"`
+	Name      string `json:"name"`
+	AvatarURL string `json:"avatar_url"`
+	Provider  string `json:"provider"`
+}
+
+// RequireUser is middleware that checks the watchemgo_user session for a valid
+// user. If present, it parses the user data and injects it into the request
+// context. If absent or invalid, it returns 401.
+func RequireUser(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		session, err := gothic.Store.Get(r, "watchemgo_user")
+		if err != nil || session.IsNew {
+			http.Error(w, "not authenticated", http.StatusUnauthorized)
+			return
+		}
+
+		raw, ok := session.Values["user_data"].(string)
+		if !ok || raw == "" {
+			http.Error(w, "not authenticated", http.StatusUnauthorized)
+			return
+		}
+
+		var user SessionUser
+		if err := json.Unmarshal([]byte(raw), &user); err != nil {
+			http.Error(w, "invalid session data", http.StatusInternalServerError)
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), userContextKey, user)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+// UserFromContext retrieves the SessionUser injected by RequireUser.
+// Returns the user and true if present, or a zero value and false if not.
+func UserFromContext(ctx context.Context) (SessionUser, bool) {
+	user, ok := ctx.Value(userContextKey).(SessionUser)
+	return user, ok
+}
+
+// ContextWithUser returns a context with the given SessionUser attached.
+func ContextWithUser(ctx context.Context, user SessionUser) context.Context {
+	return context.WithValue(ctx, userContextKey, user)
+}
+
+// SaveSession marshals the given SessionUser and stores it in the
+// watchemgo_user session cookie. Returns the marshaled JSON bytes so the
+// caller can reuse them (e.g. for token encryption) without re-marshaling.
+func SaveSession(r *http.Request, w http.ResponseWriter, user SessionUser) ([]byte, error) {
+	data, err := json.Marshal(user)
+	if err != nil {
+		return nil, fmt.Errorf("marshal session user: %w", err)
+	}
+
+	session, _ := gothic.Store.New(r, "watchemgo_user")
+	session.Values["user_data"] = string(data)
+	if err := session.Save(r, w); err != nil {
+		return nil, fmt.Errorf("save session: %w", err)
+	}
+
+	return data, nil
+}
