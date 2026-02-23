@@ -113,9 +113,11 @@ func indexHandler(w http.ResponseWriter, r *http.Request) {
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{
+	if err := json.NewEncoder(w).Encode(map[string]string{
 		"status": "ok",
-	})
+	}); err != nil {
+		log.Printf("healthHandler: failed to write response: %v", err)
+	}
 }
 
 // withProvider returns a shallow clone of the request with the provider query
@@ -161,7 +163,9 @@ func verifyHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	w.Write(plaintext)
+	if _, err := w.Write(plaintext); err != nil {
+		log.Printf("verifyHandler: failed to write response: %v", err)
+	}
 }
 
 // pgUserStore implements auth.UserStore by wrapping a *pgxpool.Pool.
@@ -178,7 +182,7 @@ func (s *pgUserStore) CreateUserTx(ctx context.Context, params sqlc.CreateUserPa
 	if err != nil {
 		return sqlc.User{}, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 
 	q := sqlc.New(tx)
 	user, err := q.CreateUser(ctx, params)
@@ -268,5 +272,7 @@ func meHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(user)
+	if err := json.NewEncoder(w).Encode(user); err != nil {
+		log.Printf("meHandler: failed to write response: %v", err)
+	}
 }

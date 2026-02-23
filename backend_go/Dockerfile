@@ -7,7 +7,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -o watchemgo .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o watchemgo .
 
 # Runtime stage
 FROM alpine:latest

@@ -98,7 +98,7 @@ func authReq(method, target string, body any) *http.Request {
 func authReqAs(method, target string, body any, uid uuid.UUID) *http.Request {
 	var buf bytes.Buffer
 	if body != nil {
-		json.NewEncoder(&buf).Encode(body)
+		_ = json.NewEncoder(&buf).Encode(body)
 	}
 	req := httptest.NewRequest(method, target, &buf)
 	req.Header.Set("Content-Type", "application/json")

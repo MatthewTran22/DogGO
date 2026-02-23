@@ -20,7 +20,7 @@ import (
 
 func init() {
 	// go test sets cwd to the package dir (db/sqlc/), so .env is two levels up.
-	godotenv.Load("../../.env")
+	_ = godotenv.Load("../../.env")
 }
 
 func databaseURL() string {

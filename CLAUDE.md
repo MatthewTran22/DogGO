@@ -45,9 +45,10 @@ backend_go/
 │   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification channel checkboxes)
 │   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector)
 │   └── style.css            # Dark theme styles (includes .channel-group/.channel-option for notification checkboxes)
-├── Dockerfile               # Multi-stage Go build → Alpine runtime
+├── Dockerfile               # Multi-stage Go build (stripped binary) → Alpine runtime
 ├── go.mod / go.sum
-├── revive.toml              # Linter config
+├── .golangci.yml            # golangci-lint config (revive only, mirrors revive.toml rules)
+├── revive.toml              # Linter config (used locally; CI uses golangci-lint)
 └── .env                     # Local env vars (not committed)
 
 nginx/
@@ -55,7 +56,8 @@ nginx/
 └── nginx.conf               # SSL termination, reverse proxy to watchemgo:8080
 
 .github/workflows/
-└── deploy.yml               # CI/CD: lint, test, build Docker images, deploy via matrix strategy
+├── deploy.yml               # CI/CD: lint, test, build Docker images, deploy via canary → remaining
+└── utilities.yml            # Reusable deploy-to-VM workflow (called by deploy.yml)
 
 docs/
 └── api-design.md            # API specification for heartbeat monitoring service
@@ -75,9 +77,9 @@ docker compose up -d postgres
 DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" \
   SESSION_SECRET=test go test -v -race ./db/sqlc/
 
-# Lint
-go install github.com/mgechev/revive@latest
-revive -config revive.toml -set_exit_status ./...
+# Lint (CI uses golangci-lint; either works locally)
+golangci-lint run ./...
+# or: revive -config revive.toml -set_exit_status ./...
 
 # Docker compose (local)
 docker compose up --build
@@ -92,8 +94,8 @@ docker compose up --build
 - **User upsert on OAuth callback:** `callbackHandler` is a factory function taking `*pgxpool.Pool`. On callback, it calls `FindUserByProvider` — if no rows, it creates the user and links the provider in a single transaction (`CreateUser` + `LinkProvider`). The session stores the **DB UUID** as `user_id`, not the OAuth provider's ID.
 - **Handler struct pattern:** `handlers.ServerHandler` holds a `Querier` interface (subset of `*sqlc.Queries`). This enables unit testing with a mock — no database or third-party mock library needed. Tests inject `auth.SessionUser` via `auth.ContextWithUser` and set path params via `r.SetPathValue()`.
 - **API key one-time view:** `api_key` is only returned on Create (full `sqlc.Monitor`) and Rotate (explicit `api_key` field). List, Get, and Update return `monitorResponse` which deliberately omits `api_key`. Defense in depth — even if the frontend is compromised, the API won't leak keys on read operations.
-- **CI/CD:** Single deploy job with `strategy.matrix` over team members. Adding a new VM = one matrix entry. Secrets accessed dynamically via `secrets[format('{0}_VM_IP', matrix.env)]`.
-- **Migrations:** Schema is managed by embedded SQL migrations (`golang-migrate`), applied automatically on app startup via `db.RunMigrations()`. No manual `init.sql` needed on deploy. Note: prod originally used a manual `init.sql`, so 000001 is idempotent (`IF NOT EXISTS`) and 000002+ carry incremental changes.
+- **CI/CD:** Pipeline: `build` (lint + test) → `build-images` (app + nginx in parallel via matrix) → `deploy-canary` → `deploy-remaining` (matrix over team members). All GitHub Actions are SHA-pinned for supply chain security. Docker builds use GHA layer cache (`cache-from: type=gha`). Images are tagged `:latest` + `:sha-<commit>` for rollback. A `concurrency` group prevents overlapping deploys. Secrets accessed dynamically via `secrets[format('{0}_VM_IP', matrix.env)]`.
+- **Migrations:** Schema is managed by embedded SQL migrations (`golang-migrate`), applied automatically on app startup via `db.RunMigrations()`. No manual `init.sql` needed on deploy — the legacy SCP + `psql` step has been removed from the deploy workflow. Note: prod originally used a manual `init.sql`, so 000001 is idempotent (`IF NOT EXISTS`) and 000002+ carry incremental changes.
 - **Query-level ownership:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = $N` in the WHERE clause. This enforces ownership at the data layer as defense in depth — even a handler bug can't allow cross-user mutation. `DeleteMonitor` uses `:execresult` so handlers can check `RowsAffected()` to distinguish "not found" from "deleted." `UpdateMonitorStatus` is intentionally unscoped — it's called by the background monitor loop (a system action, not a user action). It includes a TOCTOU race guard (`AND (last_ping_at IS NULL OR last_ping_at <= $3)`) to prevent a stale check from overwriting a heartbeat that arrived between the staleness query and the status update.
 - **Notification channel selector (UI-only placeholder):** The Add/Edit Server modals include checkboxes for Email, Discord, and Slack notification channels. The frontend sends a `notify_channels` array in the JSON payload, but the backend's `serverRequest` struct ignores it. Selected channels are stored in `card.dataset.channels` for same-session edit round-trip only — no persistence yet. A future migration will add a `notify_channels` column to the `monitors` table and wire up the full stack.
 - **Path filters:** CI only runs when `backend_go/**`, `nginx/**`, or the workflow file itself changes.
