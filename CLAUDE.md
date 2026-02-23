@@ -24,7 +24,9 @@ backend_go/
 │   └── middleware_test.go    # Middleware unit tests (6 tests)
 ├── handlers/
 │   ├── servers.go           # Server CRUD + key rotation handlers (ServerHandler struct, Querier interface)
-│   └── servers_test.go      # Handler unit tests (39 tests, mock Querier)
+│   ├── servers_test.go      # Handler unit tests (39 tests, mock Querier)
+│   ├── heartbeat.go         # Heartbeat endpoint + stale monitor loop (HeartbeatHandler struct, HeartbeatQuerier interface)
+│   └── heartbeat_test.go    # Heartbeat handler + stale loop unit tests (14 tests, mock HeartbeatQuerier)
 ├── db/
 │   ├── pool.go              # pgxpool.Pool connection helper
 │   ├── migrate.go           # Embedded migrations via golang-migrate (runs on app startup)
@@ -92,7 +94,10 @@ docker compose up --build
 - **Route pattern:** Auth routes are `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`. All provider-specific routes nest under `/auth/{provider}/`.
 - **Auth middleware:** `auth.RequireUser` wraps all `/api/` handlers. It reads the `watchemgo_user` session cookie, parses `SessionUser` from the stored JSON, and injects it into the request context via `context.WithValue`. Downstream handlers retrieve it with `auth.UserFromContext(ctx)`. `auth.ContextWithUser` is exported for testing only.
 - **User upsert on OAuth callback:** `callbackHandler` is a factory function taking `*pgxpool.Pool`. On callback, it calls `FindUserByProvider` — if no rows, it creates the user and links the provider in a single transaction (`CreateUser` + `LinkProvider`). The session stores the **DB UUID** as `user_id`, not the OAuth provider's ID.
-- **Handler struct pattern:** `handlers.ServerHandler` holds a `Querier` interface (subset of `*sqlc.Queries`). This enables unit testing with a mock — no database or third-party mock library needed. Tests inject `auth.SessionUser` via `auth.ContextWithUser` and set path params via `r.SetPathValue()`.
+- **Handler struct pattern:** `handlers.ServerHandler` holds a `Querier` interface (subset of `*sqlc.Queries`). `handlers.HeartbeatHandler` holds a `HeartbeatQuerier` interface (`RecordHeartbeat`, `GetStaleActiveMonitors`, `UpdateMonitorStatus`). This enables unit testing with mocks — no database or third-party mock library needed. Tests inject `auth.SessionUser` via `auth.ContextWithUser` and set path params via `r.SetPathValue()`.
+- **Heartbeat endpoint:** `GET/POST /api/heartbeat` — unauthenticated, API key passed via `Authorization: Bearer <uuid>` header (not in URL path — keeps keys out of access logs, proxy logs, and referrer headers). Returns 404 for unknown keys, 500 for DB errors.
+- **Stale monitor loop:** Background goroutine in `HeartbeatHandler.RunStaleMonitorLoop` ticks every 30s, queries `GetStaleActiveMonitors`, and marks them `"down"` via `UpdateMonitorStatus`. Uses a cancellable context tied to the shutdown signal so in-flight DB work completes before the process exits. Passes `LastPingAt` to `UpdateMonitorStatus` for the TOCTOU race guard.
+- **Graceful shutdown:** On SIGINT/SIGTERM, the stale loop context is cancelled first (letting any in-flight `UpdateMonitorStatus` finish), then `srv.Shutdown()` drains HTTP requests, then `pool.Close()` closes the DB connection.
 - **API key one-time view:** `api_key` is only returned on Create (full `sqlc.Monitor`) and Rotate (explicit `api_key` field). List, Get, and Update return `monitorResponse` which deliberately omits `api_key`. Defense in depth — even if the frontend is compromised, the API won't leak keys on read operations.
 - **CI/CD:** Pipeline: `build` (lint + test) → `build-images` (app + nginx in parallel via matrix) → `deploy-canary` → `deploy-remaining` (matrix over team members). All GitHub Actions are SHA-pinned for supply chain security. Docker builds use GHA layer cache (`cache-from: type=gha`). Images are tagged `:latest` + `:sha-<commit>` for rollback. A `concurrency` group prevents overlapping deploys. Secrets accessed dynamically via `secrets[format('{0}_VM_IP', matrix.env)]`.
 - **Migrations:** Schema is managed by embedded SQL migrations (`golang-migrate`), applied automatically on app startup via `db.RunMigrations()`. No manual `init.sql` needed on deploy — the legacy SCP + `psql` step has been removed from the deploy workflow. Note: prod originally used a manual `init.sql`, so 000001 is idempotent (`IF NOT EXISTS`) and 000002+ carry incremental changes.

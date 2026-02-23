@@ -48,7 +48,11 @@ func main() {
 	defer pool.Close()
 
 	queries := sqlc.New(pool)
-	servers := &handlers.ServerHandler{Queries: queries}
+
+	hb := &handlers.HeartbeatHandler{Queries: queries}
+	staleCtx, staleCancel := context.WithCancel(context.Background())
+	defer staleCancel()
+	go hb.RunStaleMonitorLoop(staleCtx, 30*time.Second)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -64,6 +68,11 @@ func main() {
 
 	// API routes
 	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
+	mux.HandleFunc("GET /api/heartbeat", hb.Ping)
+	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
+
+	// Server management routes (authenticated)
+	servers := &handlers.ServerHandler{Queries: queries}
 	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
 	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
 	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
@@ -99,9 +108,14 @@ func main() {
 	<-sigChan
 
 	log.Println("Shutting down gracefully...")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(ctx); err != nil {
+
+	// Stop the stale-monitor loop so it finishes any in-flight DB work
+	// before we drain HTTP requests and close the pool.
+	staleCancel()
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatalf("Shutdown error: %v", err)
 	}
 	log.Println("Server stopped")
@@ -276,3 +290,4 @@ func meHandler(w http.ResponseWriter, r *http.Request) {
 		log.Printf("meHandler: failed to write response: %v", err)
 	}
 }
+

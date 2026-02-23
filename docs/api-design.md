@@ -168,7 +168,8 @@ backend_go/
 ├── handlers/
 │   ├── servers.go           # Server CRUD + key rotation (ServerHandler struct, Querier interface)
 │   ├── servers_test.go      # Handler unit tests (39 tests, mock Querier)
-│   └── heartbeat.go         # Heartbeat endpoint handler (planned)
+│   ├── heartbeat.go         # Heartbeat endpoint + stale monitor loop (HeartbeatHandler, HeartbeatQuerier interface)
+│   └── heartbeat_test.go    # Heartbeat handler + stale loop unit tests (14 tests, mock HeartbeatQuerier)
 ├── static/
 │   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification channel checkboxes)
 │   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector)
@@ -208,12 +209,14 @@ pending  ──(first heartbeat)──►  active  ──(missed heartbeats)─�
 
 ## Monitor Loop (Background Goroutine)
 
-A background goroutine runs on a tick interval (e.g. every 30 seconds):
+`HeartbeatHandler.RunStaleMonitorLoop` runs on a 30-second tick interval:
 
-1. Query all servers with status `active`
-2. For each, check if `now - LastPingAt > IntervalSec * GracePeriod`
-3. If yes → transition to `down`, send email alert
-4. For servers that were `down` and received a new heartbeat → transition to `active`, send recovery email
+1. Calls `GetStaleActiveMonitors` — returns all monitors where `status = 'active' AND last_ping_at < now() - (interval_sec * grace_period * INTERVAL '1 second')`
+2. For each stale monitor, calls `UpdateMonitorStatus` to transition to `"down"`, passing `LastPingAt` for the TOCTOU race guard (prevents overwriting a heartbeat that arrived between the staleness query and the status update)
+3. Recovery is handled by the heartbeat endpoint — `RecordHeartbeat` transitions `down` → `active` on the next ping
+4. Email alerts (down + recovery) are planned but not yet implemented
+
+**Graceful shutdown:** The loop's context is tied to the process shutdown signal. On SIGINT/SIGTERM, the context is cancelled first (any in-flight `UpdateMonitorStatus` completes), then `srv.Shutdown()` drains HTTP requests, then `pool.Close()` releases DB connections.
 
 ---
 
