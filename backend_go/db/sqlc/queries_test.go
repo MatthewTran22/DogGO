@@ -378,35 +378,37 @@ func TestRecordHeartbeat(t *testing.T) {
 	assert.WithinDuration(t, time.Now(), updated.LastPingAt.Time, 5*time.Second)
 }
 
-func TestGetStaleActiveMonitors(t *testing.T) {
-	q, pool := testSetup(t)
+func TestGetActiveMonitorsWithPing(t *testing.T) {
+	q, _ := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "mon-stale@example.com")
-	created := createTestMonitor(t, q, user.ID, "stale-svc")
+	user := createTestUser(t, q, "active-ping@example.com")
 
-	// Activate the monitor via heartbeat.
-	_, err := q.RecordHeartbeat(ctx, created.ApiKey)
+	// Create two monitors: one pending (never pinged), one activated via heartbeat.
+	pending := createTestMonitor(t, q, user.ID, "pending-svc")
+	active := createTestMonitor(t, q, user.ID, "active-svc")
+
+	// Activate the second monitor via heartbeat.
+	_, err := q.RecordHeartbeat(ctx, active.ApiKey)
 	require.NoError(t, err)
 
-	// Backdate last_ping_at far enough to exceed interval_sec * grace_period (60*3 = 180s).
-	_, err = pool.Exec(ctx,
-		"UPDATE monitors SET last_ping_at = now() - INTERVAL '1 hour' WHERE id = $1",
-		created.ID,
-	)
+	monitors, err := q.GetActiveMonitorsWithPing(ctx)
 	require.NoError(t, err)
 
-	stale, err := q.GetStaleActiveMonitors(ctx)
-	require.NoError(t, err)
-
-	found := false
-	for _, m := range stale {
-		if m.ID == created.ID {
-			found = true
-			break
+	// The active monitor should be returned; the pending one should not.
+	var foundActive, foundPending bool
+	for _, m := range monitors {
+		if m.ID == active.ID {
+			foundActive = true
+			assert.Equal(t, "active", m.Status)
+			assert.True(t, m.LastPingAt.Valid)
+		}
+		if m.ID == pending.ID {
+			foundPending = true
 		}
 	}
-	assert.True(t, found, "expected stale monitor %s in results", created.ID)
+	assert.True(t, foundActive, "expected active monitor %s in results", active.ID)
+	assert.False(t, foundPending, "pending monitor %s should not appear in results", pending.ID)
 }
 
 // ---------------------------------------------------------------------------

@@ -4,6 +4,8 @@ let pendingEdit = null;
 let pendingRotate = null;
 let currentPage = 1;
 let totalServers = 0;
+let pollTimer = null;
+const POLL_INTERVAL = 10000;
 
 // ── Initialization ──
 
@@ -40,6 +42,7 @@ async function init() {
 // ── View Switching ──
 
 function showLogin() {
+  stopPolling();
   document.getElementById('login-status').textContent = '';
   document.getElementById('login-view').classList.remove('hidden');
   document.getElementById('dashboard-view').classList.add('hidden');
@@ -64,13 +67,156 @@ function showDashboard() {
   fetchServers();
 }
 
+// ── Polling ──
+
+function startPolling() {
+  stopPolling();
+  pollTimer = setInterval(function() {
+    // Skip poll if any modal or kebab menu is open
+    const overlays = ['modal-overlay', 'edit-overlay', 'delete-overlay',
+      'rotate-confirm-overlay', 'rotate-overlay', 'quickstart-overlay'];
+    for (let i = 0; i < overlays.length; i++) {
+      if (document.getElementById(overlays[i]).classList.contains('show')) return;
+    }
+    if (document.querySelector('.kebab-menu.show')) return;
+    pollAndDiff();
+  }, POLL_INTERVAL);
+}
+
+async function pollAndDiff() {
+  try {
+    const res = await fetch('/api/servers?page=' + currentPage);
+    if (res.status === 401) { stopPolling(); showLogin(); return; }
+    if (!res.ok) return;
+
+    const data = await res.json();
+    const servers = data.servers || [];
+    const listEl = document.getElementById('server-list');
+
+    // Build a map of server id → server data from the response
+    const serverMap = {};
+    servers.forEach(function(s) { serverMap[s.id] = s; });
+
+    // Build a map of existing card id → card element
+    const cards = listEl.querySelectorAll('.server-card');
+    const cardMap = {};
+    cards.forEach(function(card) { cardMap[card.dataset.id] = card; });
+
+    // Remove cards that no longer exist on this page
+    cards.forEach(function(card) {
+      if (!serverMap[card.dataset.id]) card.remove();
+    });
+
+    // Clear empty-state placeholder if servers came back
+    const emptyState = listEl.querySelector('.empty-state');
+    if (emptyState && servers.length > 0) emptyState.remove();
+
+    // Update existing cards or append new ones
+    servers.forEach(function(s) {
+      const card = cardMap[s.id];
+      if (card) {
+        updateCardInPlace(card, s);
+      } else {
+        listEl.appendChild(renderServerCard(s));
+      }
+    });
+
+    // Handle empty state
+    if (servers.length === 0) {
+      if (currentPage > 1) {
+        currentPage = Math.max(1, currentPage - 1);
+        stopPolling();
+        fetchServers();
+        return;
+      }
+      listEl.innerHTML = '<div class="empty-state"><p>No servers yet.</p><p>Add one to get started monitoring.</p></div>';
+    }
+
+    // Update total and pagination (skip rebuild if unchanged)
+    const oldTotal = totalServers;
+    totalServers = data.total;
+    if (data.total !== oldTotal) {
+      const oldPag = document.getElementById('pagination');
+      if (oldPag) oldPag.remove();
+      renderPagination(data.total, data.page, data.per_page);
+    }
+  } catch {
+    // Silently skip failed polls
+  }
+}
+
+function updateCardInPlace(card, s) {
+  const status = safeStatus(s.status || 'pending');
+  const badgeEl = card.querySelector('.status-badge');
+  const oldStatus = badgeEl ? badgeEl.textContent : '';
+
+  const newInterval = String(s.interval_sec || 60);
+  const newGrace = String(s.grace_period || 3);
+  const newLastPing = s.last_ping_at || '';
+  const intervalChanged = card.dataset.interval !== newInterval;
+  const graceChanged = card.dataset.grace !== newGrace;
+  const nameChanged = card.dataset.name !== s.name;
+  const pingChanged = card.dataset.lastPing !== newLastPing;
+
+  // Update data attributes
+  card.dataset.interval = newInterval;
+  card.dataset.grace = newGrace;
+  card.dataset.name = s.name;
+  card.dataset.lastPing = newLastPing;
+
+  // Update status dot + badge (only if changed)
+  if (status !== oldStatus) {
+    const dot = card.querySelector('.status-dot');
+    if (dot) dot.className = 'status-dot ' + status;
+    if (badgeEl) { badgeEl.className = 'status-badge ' + status; badgeEl.textContent = status; }
+  }
+
+  // Update name
+  if (nameChanged) {
+    const nameEl = card.querySelector('.server-name');
+    if (nameEl) nameEl.textContent = s.name;
+  }
+
+  // Update details row: rebuild fully if structure changed, otherwise just refresh last-ping
+  const details = card.querySelector('.server-details');
+  if (details) {
+    if (intervalChanged || graceChanged || nameChanged || pingChanged) {
+      const lastPing = s.last_ping_at ? timeAgo(s.last_ping_at) : 'never';
+      const interval = formatInterval(s.interval_sec || 60);
+      const grace = s.grace_period || 3;
+      const created = s.created_at ? formatDate(s.created_at) : '\u2014';
+      details.innerHTML =
+        '<span class="server-detail-item"><span class="server-detail-label">Interval:</span> ' + escapeHTML(interval) + '</span>' +
+        '<span class="server-detail-item"><span class="server-detail-label">Grace:</span> ' + escapeHTML(String(grace)) + ' missed</span>' +
+        '<span class="server-detail-item"><span class="server-detail-label">Last ping:</span> <span class="last-ping-value">' + escapeHTML(lastPing) + '</span></span>' +
+        '<span class="server-detail-item"><span class="server-detail-label">Created:</span> ' + escapeHTML(created) + '</span>';
+    } else {
+      // Only refresh the relative last-ping text (timeAgo changes every poll)
+      const pingEl = details.querySelector('.last-ping-value');
+      if (pingEl) {
+        const freshPing = s.last_ping_at ? timeAgo(s.last_ping_at) : 'never';
+        if (pingEl.textContent !== freshPing) pingEl.textContent = freshPing;
+      }
+    }
+  }
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
 // ── Server List ──
 
 async function fetchServers(page) {
   if (page !== undefined) currentPage = page;
+  stopPolling();
 
   const listEl = document.getElementById('server-list');
   const errorEl = document.getElementById('server-error');
+
   errorEl.innerHTML = '';
   listEl.innerHTML = '<div class="empty-state"><span class="spinner"></span></div>';
 
@@ -82,6 +228,7 @@ async function fetchServers(page) {
     const res = await fetch('/api/servers?page=' + currentPage);
 
     if (res.status === 401) {
+      stopPolling();
       showLogin();
       return;
     }
@@ -115,6 +262,7 @@ async function fetchServers(page) {
       '<div class="error-banner">Could not load servers. The API may still be under development.' +
       '<button onclick="fetchServers()">Retry</button></div>';
   }
+  startPolling();
 }
 
 function renderPagination(total, page, perPage) {
@@ -157,6 +305,12 @@ function renderPagination(total, page, perPage) {
   document.getElementById('server-list').after(pag);
 }
 
+const VALID_STATUSES = ['active', 'pending', 'down', 'paused'];
+
+function safeStatus(raw) {
+  return VALID_STATUSES.indexOf(raw) !== -1 ? raw : 'pending';
+}
+
 function renderServerCard(server) {
   const card = document.createElement('div');
   card.className = 'server-card';
@@ -165,12 +319,13 @@ function renderServerCard(server) {
   card.dataset.interval = server.interval_sec || 60;
   card.dataset.grace = server.grace_period || 3;
   card.dataset.channels = JSON.stringify(server._channels || ['email']);
+  card.dataset.lastPing = server.last_ping_at || '';
 
-  const status = server.status || 'pending';
+  const status = safeStatus(server.status || 'pending');
   const interval = formatInterval(server.interval_sec || 60);
   const lastPing = server.last_ping_at ? timeAgo(server.last_ping_at) : 'never';
   const grace = server.grace_period || 3;
-  const created = server.created_at ? formatDate(server.created_at) : '—';
+  const created = server.created_at ? formatDate(server.created_at) : '\u2014';
   card.innerHTML =
     '<div class="server-row">' +
       '<span class="status-dot ' + status + '"></span>' +
@@ -189,7 +344,7 @@ function renderServerCard(server) {
     '<div class="server-details">' +
       '<span class="server-detail-item"><span class="server-detail-label">Interval:</span> ' + interval + '</span>' +
       '<span class="server-detail-item"><span class="server-detail-label">Grace:</span> ' + grace + ' missed</span>' +
-      '<span class="server-detail-item"><span class="server-detail-label">Last ping:</span> ' + lastPing + '</span>' +
+      '<span class="server-detail-item"><span class="server-detail-label">Last ping:</span> <span class="last-ping-value">' + lastPing + '</span></span>' +
       '<span class="server-detail-item"><span class="server-detail-label">Created:</span> ' + created + '</span>' +
     '</div>';
 
@@ -598,6 +753,84 @@ function setIntervalInputs(id, totalSec) {
   document.getElementById(id).value = hh + ':' + mm + ':' + ss;
 }
 
+function setupIntervalMask(id) {
+  const input = document.getElementById(id);
+
+  function getDigits() {
+    const val = input.value;
+    return [val[0], val[1], val[3], val[4], val[6], val[7]];
+  }
+
+  function digitsToFormatted(digits) {
+    return digits[0] + digits[1] + ':' + digits[2] + digits[3] + ':' + digits[4] + digits[5];
+  }
+
+  function ensureFormat() {
+    if (!/^\d{2}:\d{2}:\d{2}$/.test(input.value)) {
+      input.value = '00:00:00';
+    }
+  }
+
+  input.addEventListener('keydown', function(e) {
+    if (e.key === 'Tab' || e.key === 'Escape' || e.key === 'Enter') return;
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'c')) return;
+    if ((e.ctrlKey || e.metaKey) && e.key === 'v') return;
+
+    e.preventDefault();
+    ensureFormat();
+
+    if (e.key >= '0' && e.key <= '9') {
+      // Shift all digits left and insert new digit at rightmost position
+      const digits = getDigits();
+      digits.shift();
+      digits.push(e.key);
+      input.value = digitsToFormatted(digits);
+      input.setSelectionRange(8, 8);
+
+    } else if (e.key === 'Backspace') {
+      // If entire value is selected, clear to 00:00:00
+      if (input.selectionStart === 0 && input.selectionEnd === input.value.length) {
+        input.value = '00:00:00';
+        input.setSelectionRange(8, 8);
+        return;
+      }
+      // Shift all digits right (remove rightmost), insert 0 at left
+      const digits = getDigits();
+      digits.pop();
+      digits.unshift('0');
+      input.value = digitsToFormatted(digits);
+      input.setSelectionRange(8, 8);
+
+    } else if (e.key === 'Delete') {
+      input.value = '00:00:00';
+      input.setSelectionRange(8, 8);
+    }
+  });
+
+  input.addEventListener('paste', function(e) {
+    e.preventDefault();
+    const pasted = (e.clipboardData || window.clipboardData).getData('text');
+    const rawDigits = pasted.replace(/[^0-9]/g, '');
+    if (!rawDigits.length) return;
+
+    // Take last 6 digits, pad left with zeros
+    const trimmed = rawDigits.slice(-6);
+    const digits = ('000000' + trimmed).slice(-6).split('');
+    input.value = digitsToFormatted(digits);
+    input.setSelectionRange(8, 8);
+  });
+
+  input.addEventListener('input', function() { ensureFormat(); });
+  input.addEventListener('focus', function() {
+    ensureFormat();
+    input.setSelectionRange(8, 8);
+  });
+  input.addEventListener('click', function() {
+    input.setSelectionRange(8, 8);
+  });
+  input.addEventListener('drop', function(e) { e.preventDefault(); });
+}
+
 function formatInterval(sec) {
   if (sec <= 0) return '0s';
   const parts = secondsToHms(sec);
@@ -620,9 +853,19 @@ function timeAgo(timestamp) {
   const diff = Math.floor((now - then) / 1000);
   if (diff < 0) return 'just now';
   if (diff < 60) return diff + 's ago';
-  if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
-  if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
-  return Math.floor(diff / 86400) + 'd ago';
+  if (diff < 3600) {
+    const m = Math.floor(diff / 60);
+    const s = diff % 60;
+    return s > 0 ? m + 'm ' + s + 's ago' : m + 'm ago';
+  }
+  if (diff < 86400) {
+    const h = Math.floor(diff / 3600);
+    const m = Math.floor((diff % 3600) / 60);
+    return m > 0 ? h + 'h ' + m + 'm ago' : h + 'h ago';
+  }
+  const d = Math.floor(diff / 86400);
+  const h = Math.floor((diff % 86400) / 3600);
+  return h > 0 ? d + 'd ' + h + 'h ago' : d + 'd ago';
 }
 
 function copyText(elementId) {
@@ -647,6 +890,8 @@ function escapeHTML(str) {
 
 // ── Start ──
 init();
+setupIntervalMask('srv-interval');
+setupIntervalMask('edit-interval');
 
 // Close kebab menus on outside click
 document.addEventListener('click', function(e) {
@@ -686,5 +931,15 @@ document.getElementById('delete-overlay').addEventListener('keydown', function(e
   if (e.key === 'Enter' && !document.getElementById('btn-confirm-delete').disabled) {
     e.preventDefault();
     confirmDeleteServer();
+  }
+});
+
+// Pause polling when tab is hidden, resume + immediate fetch when visible
+document.addEventListener('visibilitychange', function() {
+  if (document.hidden) {
+    stopPolling();
+  } else if (currentUser) {
+    pollAndDiff();
+    startPolling();
   }
 });

@@ -63,6 +63,42 @@ func (q *Queries) DeleteMonitor(ctx context.Context, arg DeleteMonitorParams) (p
 	return q.db.Exec(ctx, deleteMonitor, arg.ID, arg.UserID)
 }
 
+const getActiveMonitorsWithPing = `-- name: GetActiveMonitorsWithPing :many
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at FROM monitors
+WHERE status = 'active'
+  AND last_ping_at IS NOT NULL
+`
+
+func (q *Queries) GetActiveMonitorsWithPing(ctx context.Context) ([]Monitor, error) {
+	rows, err := q.db.Query(ctx, getActiveMonitorsWithPing)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Monitor{}
+	for rows.Next() {
+		var i Monitor
+		if err := rows.Scan(
+			&i.ID,
+			&i.ApiKey,
+			&i.UserID,
+			&i.Name,
+			&i.IntervalSec,
+			&i.GracePeriod,
+			&i.Status,
+			&i.LastPingAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getMonitor = `-- name: GetMonitor :one
 SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at FROM monitors
 WHERE id = $1 AND user_id = $2
@@ -132,42 +168,6 @@ func (q *Queries) GetMonitorByID(ctx context.Context, id uuid.UUID) (Monitor, er
 		&i.CreatedAt,
 	)
 	return i, err
-}
-
-const getStaleActiveMonitors = `-- name: GetStaleActiveMonitors :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at FROM monitors
-WHERE status = 'active'
-  AND last_ping_at < now() - (interval_sec * grace_period * INTERVAL '1 second')
-`
-
-func (q *Queries) GetStaleActiveMonitors(ctx context.Context) ([]Monitor, error) {
-	rows, err := q.db.Query(ctx, getStaleActiveMonitors)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Monitor{}
-	for rows.Next() {
-		var i Monitor
-		if err := rows.Scan(
-			&i.ID,
-			&i.ApiKey,
-			&i.UserID,
-			&i.Name,
-			&i.IntervalSec,
-			&i.GracePeriod,
-			&i.Status,
-			&i.LastPingAt,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listMonitorsByUserID = `-- name: ListMonitorsByUserID :many

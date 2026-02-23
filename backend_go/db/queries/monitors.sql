@@ -44,10 +44,10 @@ SET last_ping_at = now(),
 WHERE api_key = $1
 RETURNING *;
 
--- name: GetStaleActiveMonitors :many
+-- name: GetActiveMonitorsWithPing :many
 SELECT * FROM monitors
 WHERE status = 'active'
-  AND last_ping_at < now() - (interval_sec * grace_period * INTERVAL '1 second');
+  AND last_ping_at IS NOT NULL;
 
 -- name: UpdateMonitorStatus :exec
 UPDATE monitors

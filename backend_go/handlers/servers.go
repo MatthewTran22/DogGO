@@ -32,6 +32,7 @@ type Querier interface {
 // ServerHandler holds dependencies for server management endpoints.
 type ServerHandler struct {
 	Queries Querier
+	Timers  *StaleTimerManager // nil-safe: if nil, no timers are managed.
 }
 
 // monitorResponse is the public representation of a monitor.
@@ -305,6 +306,10 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.Timers != nil && monitor.Status == "active" {
+		h.Timers.ScheduleFromMonitor(monitor)
+	}
+
 	writeJSON(w, http.StatusOK, toMonitorResponse(monitor))
 }
 
@@ -330,6 +335,10 @@ func (h *ServerHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if result.RowsAffected() == 0 {
 		http.Error(w, "monitor not found", http.StatusNotFound)
 		return
+	}
+
+	if h.Timers != nil {
+		h.Timers.Cancel(mid)
 	}
 
 	w.WriteHeader(http.StatusNoContent)

@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"watchemgo/db/sqlc"
 )
@@ -19,13 +19,13 @@ import (
 // *sqlc.Queries satisfies this interface.
 type HeartbeatQuerier interface {
 	RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.Monitor, error)
-	GetStaleActiveMonitors(ctx context.Context) ([]sqlc.Monitor, error)
-	UpdateMonitorStatus(ctx context.Context, arg sqlc.UpdateMonitorStatusParams) error
 }
 
 // HeartbeatHandler holds dependencies for the heartbeat endpoint.
 type HeartbeatHandler struct {
-	Queries HeartbeatQuerier
+	Queries   HeartbeatQuerier
+	Timers    *StaleTimerManager // nil-safe: if nil, no timers are scheduled.
+	MaxJitter time.Duration      // Maximum random delay before DB write to spread thundering-herd bursts. Zero disables jitter.
 }
 
 // Ping records a heartbeat for the monitor identified by the API key in the
@@ -37,6 +37,17 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Spread concurrent DB writes by sleeping a random duration in [0, MaxJitter).
+	// Monitors fired by cron at the same second get staggered across the jitter window.
+	if h.MaxJitter > 0 {
+		jitter := time.Duration(rand.Int64N(int64(h.MaxJitter)))
+		select {
+		case <-time.After(jitter):
+		case <-r.Context().Done():
+			return
+		}
+	}
+
 	monitor, err := h.Queries.RecordHeartbeat(r.Context(), apiKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "monitor not found", http.StatusNotFound)
@@ -46,6 +57,10 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		log.Printf("heartbeat record failed: %v", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
+	}
+
+	if h.Timers != nil {
+		h.Timers.ScheduleFromMonitor(monitor)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -78,43 +93,3 @@ func parseBearer(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	return apiKey, true
 }
 
-// RunStaleMonitorLoop periodically checks for active monitors that have missed
-// their heartbeat window and transitions them to "down". It blocks until ctx
-// is cancelled.
-func (h *HeartbeatHandler) RunStaleMonitorLoop(ctx context.Context, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			// Use a detached context with a timeout so in-flight queries
-			// finish even after the loop's ctx is cancelled during shutdown,
-			// but won't block forever if Postgres hangs.
-			dbCtx, dbCancel := context.WithTimeout(context.Background(), 10*time.Second)
-			stale, err := h.Queries.GetStaleActiveMonitors(dbCtx)
-			if err != nil {
-				dbCancel()
-				log.Printf("stale monitor check failed: %v", err)
-				continue
-			}
-			for _, m := range stale {
-				if err := h.Queries.UpdateMonitorStatus(dbCtx, sqlc.UpdateMonitorStatusParams{
-					ID:     m.ID,
-					Status: "down",
-					LastPingAt: pgtype.Timestamptz{
-						Time:  m.LastPingAt.Time,
-						Valid: m.LastPingAt.Valid,
-					},
-				}); err != nil {
-					log.Printf("failed to mark monitor %s as down: %v", m.ID, err)
-				} else {
-					log.Printf("monitor %s (%s) marked as down", m.ID, m.Name)
-				}
-			}
-			dbCancel()
-		}
-	}
-}

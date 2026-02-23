@@ -868,6 +868,173 @@ func TestDelete_CrossUser(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
+// --- Timer integration tests ---
+
+func TestDelete_CancelsTimer(t *testing.T) {
+	mid := uuid.New()
+	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
+		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
+			return nil
+		},
+	})
+	defer timerMgr.StopAll()
+
+	// Pre-schedule a timer for this monitor.
+	timerMgr.ScheduleOrReset(mid, 10*time.Minute, pgtype.Timestamptz{Time: time.Now(), Valid: true})
+	assert.Equal(t, 1, timerMgr.Len())
+
+	mock := &mockQuerier{
+		deleteMonitorFn: func(_ context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
+			assert.Equal(t, mid, arg.ID)
+			return pgconn.NewCommandTag("DELETE 1"), nil
+		},
+	}
+	h := &ServerHandler{Queries: mock, Timers: timerMgr}
+
+	req := authReq(http.MethodDelete, "/api/servers/"+mid.String(), nil)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Delete(rec, req)
+
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Equal(t, 0, timerMgr.Len(), "timer should be cancelled after delete")
+}
+
+func TestUpdate_ReschedulesTimer(t *testing.T) {
+	mid := uuid.New()
+	updated := sampleMonitor(testUserID)
+	updated.ID = mid
+	updated.Status = "active"
+	updated.IntervalSec = 120
+	updated.GracePeriod = 5
+	updated.LastPingAt = pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
+
+	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
+		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
+			return nil
+		},
+	})
+	defer timerMgr.StopAll()
+
+	mock := &mockQuerier{
+		updateMonitorFn: func(_ context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+			return updated, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock, Timers: timerMgr}
+
+	body := serverRequest{Name: "updated-name", IntervalSec: 120, GracePeriod: 5}
+	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), body)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, 1, timerMgr.Len(), "timer should be rescheduled after update")
+}
+
+func TestUpdate_NilTimers_Safe(t *testing.T) {
+	want := sampleMonitor(testUserID)
+	want.Name = "updated-name"
+	want.Status = "active"
+	want.LastPingAt = pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
+
+	mock := &mockQuerier{
+		updateMonitorFn: func(_ context.Context, _ sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+			return want, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock, Timers: nil}
+
+	body := serverRequest{Name: "updated-name", IntervalSec: 60, GracePeriod: 3}
+	req := authReq(http.MethodPut, "/api/servers/"+want.ID.String(), body)
+	req.SetPathValue("id", want.ID.String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestUpdate_PendingMonitor_NoTimer(t *testing.T) {
+	mid := uuid.New()
+	pending := sampleMonitor(testUserID)
+	pending.ID = mid
+	pending.Status = "pending"
+	pending.LastPingAt = pgtype.Timestamptz{} // null — never pinged
+
+	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
+		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
+			return nil
+		},
+	})
+	defer timerMgr.StopAll()
+
+	mock := &mockQuerier{
+		updateMonitorFn: func(_ context.Context, _ sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+			return pending, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock, Timers: timerMgr}
+
+	body := serverRequest{Name: "updated", IntervalSec: 120, GracePeriod: 5}
+	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), body)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, 0, timerMgr.Len(), "pending monitor should not get a timer")
+}
+
+func TestUpdate_DownMonitor_NoTimer(t *testing.T) {
+	mid := uuid.New()
+	down := sampleMonitor(testUserID)
+	down.ID = mid
+	down.Status = "down"
+	down.LastPingAt = pgtype.Timestamptz{Time: time.Now().Add(-10 * time.Minute).UTC(), Valid: true}
+
+	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
+		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
+			t.Fatal("should not schedule timer for down monitor")
+			return nil
+		},
+	})
+	defer timerMgr.StopAll()
+
+	mock := &mockQuerier{
+		updateMonitorFn: func(_ context.Context, _ sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+			return down, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock, Timers: timerMgr}
+
+	body := serverRequest{Name: "reconfigured", IntervalSec: 120, GracePeriod: 5}
+	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), body)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, 0, timerMgr.Len(), "down monitor should not get a timer")
+}
+
+func TestDelete_NilTimers_Safe(t *testing.T) {
+	mock := &mockQuerier{
+		deleteMonitorFn: func(_ context.Context, _ sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("DELETE 1"), nil
+		},
+	}
+	h := &ServerHandler{Queries: mock, Timers: nil}
+
+	mid := uuid.New()
+	req := authReq(http.MethodDelete, "/api/servers/"+mid.String(), nil)
+	req.SetPathValue("id", mid.String())
+	rec := httptest.NewRecorder()
+	h.Delete(rec, req)
+
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+}
+
 func TestRotateKey_CrossUser(t *testing.T) {
 	ownerID := uuid.New()
 	attackerID := uuid.New()

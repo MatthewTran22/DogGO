@@ -51,7 +51,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `user_id` | `UUID` (FK → `users.id`, CASCADE) | Owner |
 | `name` | `TEXT NOT NULL` | Human label (e.g. "prod-api", "db-replica-2") |
 | `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds |
-| `grace_period` | `INTEGER` (default 3) | Missed intervals before alerting |
+| `grace_period` | `INTEGER` (default 3) | Additional missed intervals tolerated after the first (total window = `interval_sec * (grace_period + 1)`) |
 | `status` | `TEXT` (default `'pending'`, CHECK constraint) | `pending` / `active` / `down` / `paused` |
 | `last_ping_at` | `TIMESTAMPTZ` | Timestamp of most recent heartbeat |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
@@ -140,7 +140,7 @@ POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 - All routes require a valid session cookie (from existing OAuth flow)
 - Users can only access their own servers (filter by UserID from session)
 - `GET /api/servers` returns a paginated envelope: `{ servers: [...], total: N, page: N, per_page: 5 }`. Defaults to page 1 if `?page` is omitted.
-- **Ownership enforced at query level:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = ?` in the WHERE clause, so the database itself prevents cross-user access even if a handler has a bug. `DeleteMonitor` returns rows affected so the handler can return 404 when nothing matched (wrong ID or wrong owner). `UpdateMonitorStatus` is intentionally unscoped — it's used by the background monitor loop as a system action, not a user request.
+- **Ownership enforced at query level:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = ?` in the WHERE clause, so the database itself prevents cross-user access even if a handler has a bug. `DeleteMonitor` returns rows affected so the handler can return 404 when nothing matched (wrong ID or wrong owner). `UpdateMonitorStatus` is intentionally unscoped — it's used by the per-monitor stale timer as a system action, not a user request.
 
 ### Status & History (Authenticated)
 
@@ -167,9 +167,11 @@ backend_go/
 │   └── sqlc/                # Generated query code (models, queries)
 ├── handlers/
 │   ├── servers.go           # Server CRUD + key rotation (ServerHandler struct, Querier interface)
-│   ├── servers_test.go      # Handler unit tests (39 tests, mock Querier)
-│   ├── heartbeat.go         # Heartbeat endpoint + stale monitor loop (HeartbeatHandler, HeartbeatQuerier interface)
-│   └── heartbeat_test.go    # Heartbeat handler + stale loop unit tests (14 tests, mock HeartbeatQuerier)
+│   ├── servers_test.go      # Handler unit tests (mock Querier)
+│   ├── heartbeat.go         # Heartbeat endpoint (HeartbeatHandler, HeartbeatQuerier interface)
+│   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier)
+│   ├── timers.go            # Per-monitor stale timers (StaleTimerManager, TimerQuerier interface)
+│   └── timers_test.go       # Timer manager unit tests (fire, reset, cancel, retry, concurrency)
 ├── static/
 │   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification channel checkboxes)
 │   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector)
@@ -202,21 +204,26 @@ pending  ──(first heartbeat)──►  active  ──(missed heartbeats)─�
 
 - `pending`: registered but never pinged — no alerts fire
 - `active`: heartbeats arriving on time
-- `down`: missed heartbeat window (interval * grace period) — alerts fire
+- `down`: missed heartbeat window (`interval_sec * (grace_period + 1)` seconds after last ping) — alerts fire. The first interval is the normal heartbeat window; `grace_period` is the number of additional missed intervals tolerated.
 - `paused`: user manually paused monitoring — no alerts fire
 
 ---
 
-## Monitor Loop (Background Goroutine)
+## Per-Monitor Stale Timers
 
-`HeartbeatHandler.RunStaleMonitorLoop` runs on a 30-second tick interval:
+`StaleTimerManager` in `handlers/timers.go` maintains a per-monitor `time.AfterFunc` timer that fires when a monitor's heartbeat window expires:
 
-1. Calls `GetStaleActiveMonitors` — returns all monitors where `status = 'active' AND last_ping_at < now() - (interval_sec * grace_period * INTERVAL '1 second')`
-2. For each stale monitor, calls `UpdateMonitorStatus` to transition to `"down"`, passing `LastPingAt` for the TOCTOU race guard (prevents overwriting a heartbeat that arrived between the staleness query and the status update)
-3. Recovery is handled by the heartbeat endpoint — `RecordHeartbeat` transitions `down` → `active` on the next ping
-4. Email alerts (down + recovery) are planned but not yet implemented
+- **Deadline formula:** `interval_sec * (grace_period + 1)` seconds after `last_ping_at`. The first interval is the normal heartbeat window; `grace_period` is the number of additional missed intervals tolerated. Example: interval=60s, grace=3 → deadline is 240s (4 minutes) after last ping.
+- **Timer lifecycle:**
+  - **Scheduled on heartbeat:** `Ping` handler calls `ScheduleOrReset` with the full deadline after `RecordHeartbeat` updates `last_ping_at`.
+  - **Rescheduled on update:** `Update` handler recalculates remaining time from the current `last_ping_at` with the new interval/grace values.
+  - **Cancelled on delete:** `Delete` handler calls `Cancel` to remove the timer.
+  - **Hydrated on startup:** `LoadExisting` queries `GetActiveMonitorsWithPing` and schedules timers for all active monitors. Already-stale monitors fire immediately (duration ≤ 0).
+- **On expiry:** Calls `UpdateMonitorStatus` to transition to `"down"`, passing `LastPingAt` for the TOCTOU race guard (prevents overwriting a heartbeat that arrived between the timer firing and the status update). If the DB call fails, retries up to 3 times with 30s backoff; a heartbeat arriving between retries cancels the retry.
+- **Recovery:** Handled by the heartbeat endpoint — `RecordHeartbeat` transitions `down` → `active` on the next ping, and a new timer is scheduled.
+- Email alerts (down + recovery) are planned but not yet implemented.
 
-**Graceful shutdown:** The loop's context is tied to the process shutdown signal. On SIGINT/SIGTERM, the context is cancelled first (any in-flight `UpdateMonitorStatus` completes), then `srv.Shutdown()` drains HTTP requests, then `pool.Close()` releases DB connections.
+**Graceful shutdown:** On SIGINT/SIGTERM, `timerMgr.StopAll()` cancels all timers and prevents new ones from being scheduled, then `srv.Shutdown()` drains HTTP requests, then `pool.Close()` releases DB connections.
 
 ---
 
@@ -240,7 +247,7 @@ Triggered by the monitor loop:
 5. User copies the API key and configures their server's crontab:
    * * * * * curl -s -H "Authorization: Bearer <api_key>" https://doggo.ink/api/heartbeat
 6. First heartbeat arrives → status becomes "active"
-7. Server goes down → no heartbeat for 3 minutes → email alert sent
+7. Server goes down → no heartbeat for 4 minutes (60s × (3+1)) → email alert sent
 8. Server comes back → heartbeat resumes → recovery email sent
 ```
 

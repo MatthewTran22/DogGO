@@ -49,10 +49,14 @@ func main() {
 
 	queries := sqlc.New(pool)
 
-	hb := &handlers.HeartbeatHandler{Queries: queries}
-	staleCtx, staleCancel := context.WithCancel(context.Background())
-	defer staleCancel()
-	go hb.RunStaleMonitorLoop(staleCtx, 30*time.Second)
+	timerMgr := handlers.NewStaleTimerManager(queries)
+	timerMgr.LoadExisting(context.Background())
+
+	hb := &handlers.HeartbeatHandler{
+		Queries:   queries,
+		Timers:    timerMgr,
+		MaxJitter: 5 * time.Second,
+	}
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -72,7 +76,7 @@ func main() {
 	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
 
 	// Server management routes (authenticated)
-	servers := &handlers.ServerHandler{Queries: queries}
+	servers := &handlers.ServerHandler{Queries: queries, Timers: timerMgr}
 	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
 	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
 	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
@@ -109,9 +113,9 @@ func main() {
 
 	log.Println("Shutting down gracefully...")
 
-	// Stop the stale-monitor loop so it finishes any in-flight DB work
-	// before we drain HTTP requests and close the pool.
-	staleCancel()
+	// Stop all per-monitor stale timers before draining HTTP requests
+	// and closing the pool.
+	timerMgr.StopAll()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()

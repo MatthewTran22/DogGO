@@ -21,21 +21,11 @@ import (
 // --- mock ---
 
 type mockHeartbeatQuerier struct {
-	recordHeartbeatFn       func(ctx context.Context, apiKey uuid.UUID) (sqlc.Monitor, error)
-	getStaleActiveMonitorFn func(ctx context.Context) ([]sqlc.Monitor, error)
-	updateMonitorStatusFn   func(ctx context.Context, arg sqlc.UpdateMonitorStatusParams) error
+	recordHeartbeatFn func(ctx context.Context, apiKey uuid.UUID) (sqlc.Monitor, error)
 }
 
 func (m *mockHeartbeatQuerier) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.Monitor, error) {
 	return m.recordHeartbeatFn(ctx, apiKey)
-}
-
-func (m *mockHeartbeatQuerier) GetStaleActiveMonitors(ctx context.Context) ([]sqlc.Monitor, error) {
-	return m.getStaleActiveMonitorFn(ctx)
-}
-
-func (m *mockHeartbeatQuerier) UpdateMonitorStatus(ctx context.Context, arg sqlc.UpdateMonitorStatusParams) error {
-	return m.updateMonitorStatusFn(ctx, arg)
 }
 
 // --- helpers ---
@@ -177,234 +167,153 @@ func TestPing_EmptyBearerToken(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "invalid api_key")
 }
 
-// --- RunStaleMonitorLoop tests ---
+// --- Ping + timer integration ---
 
-func TestRunStaleMonitorLoop_MarksStaleAsDown(t *testing.T) {
-	staleMonitor := sampleMonitor(uuid.New())
-	staleMonitor.Status = "active"
-	staleMonitor.LastPingAt = pgtype.Timestamptz{Time: time.Now().Add(-10 * time.Minute), Valid: true}
+func TestPing_ResetsTimer(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeMonitor(apiKey)
 
-	var updatedIDs []uuid.UUID
-	updated := make(chan struct{}, 1)
-	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		getStaleActiveMonitorFn: func(_ context.Context) ([]sqlc.Monitor, error) {
-			return []sqlc.Monitor{staleMonitor}, nil
-		},
-		updateMonitorStatusFn: func(_ context.Context, arg sqlc.UpdateMonitorStatusParams) error {
-			updatedIDs = append(updatedIDs, arg.ID)
-			assert.Equal(t, "down", arg.Status)
-			assert.Equal(t, staleMonitor.LastPingAt.Time, arg.LastPingAt.Time)
-			assert.True(t, arg.LastPingAt.Valid)
-			select {
-			case updated <- struct{}{}:
-			default:
-			}
-			return nil
-		},
-	}}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		hb.RunStaleMonitorLoop(ctx, 10*time.Millisecond)
-		close(done)
-	}()
-
-	select {
-	case <-updated:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for UpdateMonitorStatus to be called")
-	}
-	cancel()
-	<-done
-
-	require.NotEmpty(t, updatedIDs)
-	assert.Equal(t, staleMonitor.ID, updatedIDs[0])
-}
-
-func TestRunStaleMonitorLoop_NoStaleMonitors(t *testing.T) {
-	updateCalled := false
-	queried := make(chan struct{}, 1)
-	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		getStaleActiveMonitorFn: func(_ context.Context) ([]sqlc.Monitor, error) {
-			select {
-			case queried <- struct{}{}:
-			default:
-			}
-			return []sqlc.Monitor{}, nil
-		},
+	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
-			updateCalled = true
 			return nil
 		},
-	}}
+	})
+	defer timerMgr.StopAll()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		hb.RunStaleMonitorLoop(ctx, 10*time.Millisecond)
-		close(done)
-	}()
-
-	select {
-	case <-queried:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for GetStaleActiveMonitors to be called")
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+				return monitor, nil
+			},
+		},
+		Timers: timerMgr,
 	}
-	cancel()
-	<-done
 
-	assert.False(t, updateCalled)
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, 1, timerMgr.Len(), "timer should be scheduled after ping")
 }
 
-func TestRunStaleMonitorLoop_GetStaleError_Continues(t *testing.T) {
-	calls := 0
-	retriedTwice := make(chan struct{}, 1)
-	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		getStaleActiveMonitorFn: func(_ context.Context) ([]sqlc.Monitor, error) {
-			calls++
-			if calls >= 2 {
-				select {
-				case retriedTwice <- struct{}{}:
-				default:
-				}
-			}
-			return nil, fmt.Errorf("db down")
-		},
+func TestPing_ReactivatesDownMonitor(t *testing.T) {
+	apiKey := uuid.New()
+	// RecordHeartbeat SQL transitions down→active and sets last_ping_at.
+	// The handler receives the post-transition monitor.
+	monitor := activeMonitor(apiKey) // status=active, LastPingAt=now (post-RecordHeartbeat)
+
+	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
-			t.Fatal("should not be called on query error")
 			return nil
 		},
-	}}
+	})
+	defer timerMgr.StopAll()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		hb.RunStaleMonitorLoop(ctx, 10*time.Millisecond)
-		close(done)
-	}()
-
-	select {
-	case <-retriedTwice:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for GetStaleActiveMonitors to be called twice")
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+				return monitor, nil
+			},
+		},
+		Timers: timerMgr,
 	}
-	cancel()
-	<-done
 
-	// Should have retried multiple times despite errors.
-	assert.GreaterOrEqual(t, calls, 2)
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	var body map[string]string
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+	assert.Equal(t, "active", body["status"])
+	assert.Equal(t, 1, timerMgr.Len(), "timer should be scheduled after reactivation")
 }
 
-func TestRunStaleMonitorLoop_UpdateError_ContinuesOthers(t *testing.T) {
-	m1 := sampleMonitor(uuid.New())
-	m1.Status = "active"
-	m1.LastPingAt = pgtype.Timestamptz{Time: time.Now().Add(-10 * time.Minute), Valid: true}
-	m2 := sampleMonitor(uuid.New())
-	m2.Status = "active"
-	m2.LastPingAt = pgtype.Timestamptz{Time: time.Now().Add(-10 * time.Minute), Valid: true}
+func TestPing_JitterAddsDelay(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeMonitor(apiKey)
 
-	var attempted []uuid.UUID
-	bothAttempted := make(chan struct{}, 1)
-	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		getStaleActiveMonitorFn: func(_ context.Context) ([]sqlc.Monitor, error) {
-			return []sqlc.Monitor{m1, m2}, nil
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+				return monitor, nil
+			},
 		},
-		updateMonitorStatusFn: func(_ context.Context, arg sqlc.UpdateMonitorStatusParams) error {
-			attempted = append(attempted, arg.ID)
-			if len(attempted) >= 2 {
-				select {
-				case bothAttempted <- struct{}{}:
-				default:
-				}
-			}
-			if arg.ID == m1.ID {
-				return fmt.Errorf("db error")
-			}
-			return nil
-		},
-	}}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		hb.RunStaleMonitorLoop(ctx, 10*time.Millisecond)
-		close(done)
-	}()
-
-	select {
-	case <-bothAttempted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for both monitors to be attempted")
+		MaxJitter: 200 * time.Millisecond,
 	}
-	cancel()
-	<-done
 
-	// Both monitors should have been attempted despite m1 failing.
-	assert.Contains(t, attempted, m1.ID)
-	assert.Contains(t, attempted, m2.ID)
+	start := time.Now()
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodGet, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	// With 200ms max jitter the request should complete within a reasonable bound.
+	// We can't assert a minimum because rand may return 0, but it must not exceed
+	// MaxJitter + DB call time.
+	assert.Less(t, time.Since(start), 500*time.Millisecond)
 }
 
-func TestRunStaleMonitorLoop_RespectsContextCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // Cancel immediately.
-
-	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		getStaleActiveMonitorFn: func(_ context.Context) ([]sqlc.Monitor, error) {
-			t.Fatal("should not be called after cancel")
-			return nil, nil
+func TestPing_JitterRespectsContextCancellation(t *testing.T) {
+	called := false
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+				called = true
+				return sqlc.Monitor{}, nil
+			},
 		},
-	}}
-
-	done := make(chan struct{})
-	go func() {
-		hb.RunStaleMonitorLoop(ctx, 10*time.Millisecond)
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		// Good — exited promptly.
-	case <-time.After(1 * time.Second):
-		t.Fatal("RunStaleMonitorLoop did not exit after context cancel")
+		MaxJitter: 10 * time.Second, // large jitter so context cancels first
 	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/api/heartbeat", nil).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+uuid.New().String())
+
+	// Cancel immediately so jitter select picks up context.Done().
+	cancel()
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, req)
+
+	assert.False(t, called, "RecordHeartbeat should not be called when context is cancelled during jitter")
 }
 
-func TestRunStaleMonitorLoop_PassesLastPingAt_TOCTOU(t *testing.T) {
-	pingTime := time.Now().Add(-5 * time.Minute).UTC()
-	stale := sampleMonitor(uuid.New())
-	stale.Status = "active"
-	stale.LastPingAt = pgtype.Timestamptz{Time: pingTime, Valid: true}
+func TestPing_ZeroJitterSkipsDelay(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeMonitor(apiKey)
 
-	updated := make(chan struct{}, 1)
-	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		getStaleActiveMonitorFn: func(_ context.Context) ([]sqlc.Monitor, error) {
-			return []sqlc.Monitor{stale}, nil
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+				return monitor, nil
+			},
 		},
-		updateMonitorStatusFn: func(_ context.Context, arg sqlc.UpdateMonitorStatusParams) error {
-			// Verify the TOCTOU guard: LastPingAt must match what GetStaleActiveMonitors returned.
-			assert.Equal(t, pingTime, arg.LastPingAt.Time)
-			assert.True(t, arg.LastPingAt.Valid)
-			select {
-			case updated <- struct{}{}:
-			default:
-			}
-			return nil
-		},
-	}}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		hb.RunStaleMonitorLoop(ctx, 10*time.Millisecond)
-		close(done)
-	}()
-
-	select {
-	case <-updated:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for UpdateMonitorStatus to be called")
+		MaxJitter: 0, // zero = no jitter
 	}
-	cancel()
-	<-done
+
+	start := time.Now()
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodGet, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Less(t, time.Since(start), 50*time.Millisecond, "zero jitter should add no delay")
+}
+
+func TestPing_NilTimers_Safe(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeMonitor(apiKey)
+
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+				return monitor, nil
+			},
+		},
+		Timers: nil, // nil-safe
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
 }
