@@ -117,8 +117,8 @@ jobs:
     with:
       run_health_check: true
     secrets:
-      VM_IP: ${{ secrets.VIET_VM_IP }}
-      VM_KEY: ${{ secrets.VIET_VM_KEY }}
+      VM_IP: ${{ secrets.MATT_VM_IP }}
+      VM_KEY: ${{ secrets.MATT_VM_KEY }}
       POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -144,8 +144,8 @@ jobs:
         include:
           - name: Martin
             env: MARTIN
-          - name: Matt
-            env: MATT
+          - name: Viet
+            env: VIET
     uses: ./.github/workflows/utilities.yml
     secrets:
       VM_IP: ${{ secrets[format('{0}_VM_IP', matrix.env)] }}
