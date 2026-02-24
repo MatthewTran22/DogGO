@@ -378,6 +378,7 @@ func TestTimer_DBError_SchedulesRecheckAfterMaxRetries(t *testing.T) {
 	// each attempt. After maxRetries failures, a re-check timer should be
 	// scheduled instead of giving up.
 	for attempt := 0; attempt < maxRetries; attempt++ {
+		mgr.Cancel(monID) // properly stop any retry timer from the previous iteration
 		mgr.mu.Lock()
 		mgr.timers[monID] = time.NewTimer(0)
 		mgr.mu.Unlock()
@@ -414,6 +415,7 @@ func TestTimer_Recheck_SucceedsAfterExhaustion(t *testing.T) {
 
 	// Exhaust retries.
 	for attempt := 0; attempt < maxRetries; attempt++ {
+		mgr.Cancel(monID) // properly stop any retry timer from the previous iteration
 		mgr.mu.Lock()
 		mgr.timers[monID] = time.NewTimer(0)
 		mgr.mu.Unlock()
@@ -451,6 +453,7 @@ func TestTimer_Recheck_CancelledByHeartbeat(t *testing.T) {
 
 	// Exhaust retries so a re-check timer is scheduled.
 	for attempt := 0; attempt < maxRetries; attempt++ {
+		mgr.Cancel(monID) // properly stop any retry timer from the previous iteration
 		mgr.mu.Lock()
 		mgr.timers[monID] = time.NewTimer(0)
 		mgr.mu.Unlock()
@@ -541,6 +544,56 @@ func TestOnExpired_SkipsDBCallAfterStopAll(t *testing.T) {
 	// goroutine fires, it checks the stopped flag and skips the DB call.
 	// The t.Fatal in the mock will catch any violation.
 	mgr.StopAll()
+}
+
+// --- StopAll blocks until in-flight callbacks complete ---
+
+func TestStopAll_BlocksUntilCallbacksComplete(t *testing.T) {
+	unblock := make(chan struct{})
+	callbackStarted := make(chan struct{})
+
+	mgr := NewStaleTimerManager(&mockTimerQuerier{
+		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
+			callbackStarted <- struct{}{}
+			<-unblock // block until test releases
+			return nil
+		},
+	})
+
+	mgr.ScheduleOrReset(uuid.New(), 0, ts(time.Now()))
+
+	// Wait for the callback to start executing.
+	select {
+	case <-callbackStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for callback to start")
+	}
+
+	// StopAll should block because the callback is still running.
+	stopDone := make(chan struct{})
+	go func() {
+		mgr.StopAll()
+		close(stopDone)
+	}()
+
+	// Verify StopAll has NOT returned yet.
+	select {
+	case <-stopDone:
+		t.Fatal("StopAll returned before in-flight callback completed")
+	case <-time.After(50 * time.Millisecond):
+		// Good — StopAll is still blocking.
+	}
+
+	// Release the callback.
+	close(unblock)
+
+	// Now StopAll should return.
+	select {
+	case <-stopDone:
+		// Good — StopAll returned after callback completed.
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for StopAll to return")
+	}
 }
 
 // --- Negative duration fires immediately ---

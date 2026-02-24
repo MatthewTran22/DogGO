@@ -34,6 +34,7 @@ const recheckDelay = 5 * time.Minute
 // heartbeat window expires (interval_sec * (grace_period + 1) after last_ping_at).
 type StaleTimerManager struct {
 	mu      sync.Mutex
+	wg      sync.WaitGroup
 	timers  map[uuid.UUID]*time.Timer
 	queries TimerQuerier
 	stopped bool
@@ -67,14 +68,18 @@ func (m *StaleTimerManager) ScheduleOrReset(monitorID uuid.UUID, duration time.D
 	}
 
 	if t, ok := m.timers[monitorID]; ok {
-		t.Stop()
+		if t.Stop() {
+			m.wg.Done()
+		}
 	}
 
 	if duration < 0 {
 		duration = 0
 	}
 
+	m.wg.Add(1)
 	m.timers[monitorID] = time.AfterFunc(duration, func() {
+		defer m.wg.Done()
 		m.onExpired(monitorID, lastPingAt)
 	})
 }
@@ -133,7 +138,9 @@ func (m *StaleTimerManager) scheduleRetry(monitorID uuid.UUID, lastPingAt pgtype
 		return
 	}
 
+	m.wg.Add(1)
 	m.timers[monitorID] = time.AfterFunc(delay, func() {
+		defer m.wg.Done()
 		m.onExpiredWithRetry(monitorID, lastPingAt, attempt)
 	})
 }
@@ -156,22 +163,29 @@ func (m *StaleTimerManager) Cancel(monitorID uuid.UUID) {
 	defer m.mu.Unlock()
 
 	if t, ok := m.timers[monitorID]; ok {
-		t.Stop()
+		if t.Stop() {
+			m.wg.Done()
+		}
 		delete(m.timers, monitorID)
 	}
 }
 
-// StopAll cancels all timers and prevents new ones from being scheduled.
-// Call this during graceful shutdown.
+// StopAll cancels all timers, prevents new ones from being scheduled, and
+// blocks until all in-flight callbacks complete. Call this during graceful
+// shutdown to ensure no goroutines are still running DB calls when the
+// connection pool is closed.
 func (m *StaleTimerManager) StopAll() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	m.stopped = true
 	for id, t := range m.timers {
-		t.Stop()
+		if t.Stop() {
+			m.wg.Done()
+		}
 		delete(m.timers, id)
 	}
+	m.mu.Unlock()
+
+	m.wg.Wait()
 }
 
 // LoadExisting queries all active monitors with a last_ping_at and schedules
