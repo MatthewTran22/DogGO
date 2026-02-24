@@ -42,7 +42,7 @@ backend_go/
 │   │   ├── users.sql.go     # Generated user queries
 │   │   ├── user_providers.sql.go  # Generated provider queries
 │   │   ├── monitors.sql.go  # Generated monitor queries
-│   │   └── queries_test.go  # Integration tests (requires running Postgres)
+│   │   └── queries_test.go  # System tests (requires running Postgres)
 │   └── sqlc.yaml            # sqlc codegen config
 ├── notify/
 │   ├── notify.go            # Alerter interface (SendDownAlert, SendRecoveryAlert)
@@ -81,7 +81,7 @@ go run .
 # Run tests (auth + encrypt + handlers — no Postgres needed)
 SESSION_SECRET=test go test -v -race ./...
 
-# Run sqlc integration tests (requires Postgres on localhost:5432)
+# Run sqlc system tests (requires Postgres on localhost:5432)
 docker compose up -d postgres
 DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" \
   SESSION_SECRET=test go test -v -race ./db/sqlc/
@@ -137,6 +137,13 @@ Optional:
 
 These preferences apply to ALL code changes, reviews, and recommendations.
 
+### Verification Steps
+
+After every code change, run these before considering the task complete:
+1. `SESSION_SECRET=test go test -v -race ./...`
+2. `~/go/bin/golangci-lint run ./...`
+3. `DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" SESSION_SECRET=test go test -v -race ./db/sqlc/` (requires `docker compose up -d postgres`)
+
 ### Core Values
 
 - **DRY is important** — flag repetition aggressively.
@@ -158,7 +165,7 @@ Before making code changes, review the plan thoroughly. For every issue or recom
 
 1. **Architecture review** — system design, component boundaries, dependency graph, coupling, data flow, bottlenecks, scaling, single points of failure, security architecture (auth, data access, API boundaries).
 2. **Code quality review** — code organization, module structure, DRY violations (be aggressive), error handling patterns, missing edge cases (call out explicitly), technical debt hotspots, over/under-engineering.
-3. **Test review** — coverage gaps (unit, integration, e2e), test quality, assertion strength, missing edge case coverage, untested failure modes and error paths.
+3. **Test review** — coverage gaps (unit, system, e2e), test quality, assertion strength, missing edge case coverage, untested failure modes and error paths.
 4. **Performance review** — N+1 queries, database access patterns, memory usage, caching opportunities, slow or high-complexity code paths.
 
 **For every specific issue found:**
@@ -179,3 +186,4 @@ Before making code changes, review the plan thoroughly. For every issue or recom
 The following list are mistakes that have been made by Claude, and should be read so it won't be repeated
 - Do not use any sleep function in the CI
 - Always quote `-e` values in `docker run` commands (e.g., `-e "VAR=${{ secrets.VAR }}"`) — unquoted values break when secrets contain spaces or shell metacharacters
+- PostgreSQL CTE subqueries referenced in `RETURNING` clauses of DML statements return NULL — the CTE result is not accessible from RETURNING. Use `UPDATE ... FROM (subquery) ... RETURNING` instead to capture pre-update column values (e.g., `previous_status`). The `FROM` subquery's columns are directly available in RETURNING as real column references.

@@ -28,6 +28,20 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: watchemgo
+          POSTGRES_PASSWORD: localdev
+          POSTGRES_DB: watchemgo
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     defaults:
       run:
         working-directory: backend_go
@@ -47,6 +61,9 @@ jobs:
           working-directory: backend_go
 
       - name: Test
+        env:
+          DATABASE_URL: postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable
+          SESSION_SECRET: test
         run: go test -v -race -coverprofile=coverage.out ./...
 
   build-images:

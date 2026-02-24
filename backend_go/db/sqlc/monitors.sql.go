@@ -250,14 +250,12 @@ func (q *Queries) ListMonitorsByUserID(ctx context.Context, arg ListMonitorsByUs
 }
 
 const recordHeartbeat = `-- name: RecordHeartbeat :one
-WITH prev AS (
-    SELECT status AS previous_status FROM monitors WHERE api_key = $1 FOR UPDATE
-)
-UPDATE monitors
+UPDATE monitors m
 SET last_ping_at = now(),
-    status = CASE WHEN status IN ('pending', 'down') THEN 'active' ELSE status END
-WHERE monitors.api_key = $1
-RETURNING monitors.id, monitors.api_key, monitors.user_id, monitors.name, monitors.interval_sec, monitors.grace_period, monitors.status, monitors.last_ping_at, monitors.created_at, monitors.notify_email, (SELECT previous_status FROM prev) AS previous_status
+    status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END
+FROM (SELECT id, status AS previous_status FROM monitors WHERE api_key = $1 FOR UPDATE) prev
+WHERE m.api_key = $1 AND m.id = prev.id
+RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, prev.previous_status
 `
 
 type RecordHeartbeatRow struct {

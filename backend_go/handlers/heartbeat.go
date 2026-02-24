@@ -97,7 +97,7 @@ func rowToMonitor(r sqlc.RecordHeartbeatRow) sqlc.Monitor {
 
 // sendRecoveryAlert looks up the monitor owner's email and sends a recovery
 // notification. Errors are logged but not retried — best-effort delivery.
-// The CTE in RecordHeartbeat uses SELECT ... FOR UPDATE to lock the row,
+// The FROM subquery in RecordHeartbeat uses SELECT ... FOR UPDATE to lock the row,
 // preventing concurrent heartbeats from both reading previous_status="down"
 // and sending duplicate recovery alerts.
 //

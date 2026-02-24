@@ -38,14 +38,12 @@ WHERE id = $1 AND user_id = $2
 RETURNING api_key;
 
 -- name: RecordHeartbeat :one
-WITH prev AS (
-    SELECT status AS previous_status FROM monitors WHERE api_key = @api_key FOR UPDATE
-)
-UPDATE monitors
+UPDATE monitors m
 SET last_ping_at = now(),
-    status = CASE WHEN status IN ('pending', 'down') THEN 'active' ELSE status END
-WHERE monitors.api_key = @api_key
-RETURNING monitors.*, (SELECT previous_status FROM prev) AS previous_status;
+    status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END
+FROM (SELECT id, status AS previous_status FROM monitors WHERE api_key = @api_key FOR UPDATE) prev
+WHERE m.api_key = @api_key AND m.id = prev.id
+RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, prev.previous_status;
 
 -- name: GetActiveMonitorsWithPing :many
 SELECT * FROM monitors

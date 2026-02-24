@@ -360,22 +360,56 @@ func TestRotateAPIKey(t *testing.T) {
 }
 
 func TestRecordHeartbeat(t *testing.T) {
-	q, _ := testSetup(t)
+	q, pool := testSetup(t)
 	ctx := context.Background()
 
 	user := createTestUser(t, q, "mon-heartbeat@example.com")
-	created := createTestMonitor(t, q, user.ID, "heartbeat-svc")
 
-	// Initially pending with no last_ping_at.
-	assert.Equal(t, "pending", created.Status)
-	assert.False(t, created.LastPingAt.Valid)
+	t.Run("pending to active", func(t *testing.T) {
+		m := createTestMonitor(t, q, user.ID, "hb-pending")
 
-	updated, err := q.RecordHeartbeat(ctx, created.ApiKey)
-	require.NoError(t, err)
+		assert.Equal(t, "pending", m.Status)
+		assert.False(t, m.LastPingAt.Valid)
 
-	assert.Equal(t, "active", updated.Status)
-	assert.True(t, updated.LastPingAt.Valid)
-	assert.WithinDuration(t, time.Now(), updated.LastPingAt.Time, 5*time.Second)
+		row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		require.NoError(t, err)
+
+		assert.Equal(t, "active", row.Status)
+		assert.True(t, row.LastPingAt.Valid)
+		assert.WithinDuration(t, time.Now(), row.LastPingAt.Time, 5*time.Second)
+		assert.Equal(t, "pending", row.PreviousStatus, "previous_status should capture the pre-update status")
+	})
+
+	t.Run("down to active", func(t *testing.T) {
+		m := createTestMonitor(t, q, user.ID, "hb-down")
+
+		// Activate via heartbeat, then force status to "down".
+		_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", m.ID)
+		require.NoError(t, err)
+
+		row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		require.NoError(t, err)
+
+		assert.Equal(t, "active", row.Status, "down monitor should transition to active")
+		assert.Equal(t, "down", row.PreviousStatus, "previous_status should be 'down' for recovery detection")
+	})
+
+	t.Run("active to active", func(t *testing.T) {
+		m := createTestMonitor(t, q, user.ID, "hb-active")
+
+		// First heartbeat: pending → active.
+		_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		require.NoError(t, err)
+
+		// Second heartbeat: active → active.
+		row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		require.NoError(t, err)
+
+		assert.Equal(t, "active", row.Status, "status should remain active")
+		assert.Equal(t, "active", row.PreviousStatus, "previous_status should be 'active' (no recovery alert)")
+	})
 }
 
 func TestGetActiveMonitorsWithPing(t *testing.T) {
