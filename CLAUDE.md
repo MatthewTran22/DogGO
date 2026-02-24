@@ -178,3 +178,4 @@ Before making code changes, review the plan thoroughly. For every issue or recom
 
 The following list are mistakes that have been made by Claude, and should be read so it won't be repeated
 - Do not use any sleep function in the CI
+- Always quote `-e` values in `docker run` commands (e.g., `-e "VAR=${{ secrets.VAR }}"`) — unquoted values break when secrets contain spaces or shell metacharacters
