@@ -10,12 +10,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"watchemgo/db/sqlc"
+	"watchemgo/notify"
 )
 
 // TimerQuerier defines the database methods used by StaleTimerManager.
 type TimerQuerier interface {
 	UpdateMonitorStatus(ctx context.Context, arg sqlc.UpdateMonitorStatusParams) error
 	GetActiveMonitorsWithPing(ctx context.Context) ([]sqlc.Monitor, error)
+	GetMonitorByID(ctx context.Context, id uuid.UUID) (sqlc.Monitor, error)
+	GetUserEmailByMonitorID(ctx context.Context, id uuid.UUID) (string, error)
 }
 
 // maxRetries is the number of times onExpired will retry a failed
@@ -37,6 +40,7 @@ type StaleTimerManager struct {
 	wg      sync.WaitGroup
 	timers  map[uuid.UUID]*time.Timer
 	queries TimerQuerier
+	alerter notify.Alerter // nil-safe: if nil, no alerts are sent.
 	stopped bool
 }
 
@@ -49,10 +53,12 @@ func monitorDeadline(intervalSec, gracePeriod int32) time.Duration {
 
 // NewStaleTimerManager creates a new manager. Call LoadExisting to hydrate
 // timers from the database on startup, then wire into handlers.
-func NewStaleTimerManager(q TimerQuerier) *StaleTimerManager {
+// The alerter is optional — if nil, no email alerts are sent on monitor down.
+func NewStaleTimerManager(q TimerQuerier, alerter notify.Alerter) *StaleTimerManager {
 	return &StaleTimerManager{
 		timers:  make(map[uuid.UUID]*time.Timer),
 		queries: q,
+		alerter: alerter,
 	}
 }
 
@@ -117,6 +123,41 @@ func (m *StaleTimerManager) onExpiredWithRetry(monitorID uuid.UUID, lastPingAt p
 		}
 	} else {
 		log.Printf("timer: monitor %s marked as down", monitorID)
+		m.sendAlert(monitorID)
+	}
+}
+
+// sendAlert looks up the monitor and its owner, then sends an email alert
+// if notify_email is enabled. Uses its own detached context so the DB lookups
+// and SMTP send are not constrained by the UpdateMonitorStatus timeout budget.
+// Errors are logged but not retried — email delivery is best-effort.
+func (m *StaleTimerManager) sendAlert(monitorID uuid.UUID) {
+	if m.alerter == nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	mon, err := m.queries.GetMonitorByID(ctx, monitorID)
+	if err != nil {
+		log.Printf("timer: alert: failed to get monitor %s: %v", monitorID, err)
+		return
+	}
+	if !mon.NotifyEmail {
+		return
+	}
+
+	email, err := m.queries.GetUserEmailByMonitorID(ctx, monitorID)
+	if err != nil {
+		log.Printf("timer: alert: failed to get user email for monitor %s: %v", monitorID, err)
+		return
+	}
+
+	if err := m.alerter.SendDownAlert(ctx, mon.Name, email); err != nil {
+		log.Printf("timer: alert: failed to send email for monitor %s: %v", monitorID, err)
+	} else {
+		log.Printf("timer: alert: sent down alert for monitor %s", monitorID)
 	}
 }
 

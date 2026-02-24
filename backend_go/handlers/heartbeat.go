@@ -13,18 +13,21 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"watchemgo/db/sqlc"
+	"watchemgo/notify"
 )
 
 // HeartbeatQuerier defines the database methods used by HeartbeatHandler.
 // *sqlc.Queries satisfies this interface.
 type HeartbeatQuerier interface {
-	RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.Monitor, error)
+	RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
+	GetUserEmailByMonitorID(ctx context.Context, id uuid.UUID) (string, error)
 }
 
 // HeartbeatHandler holds dependencies for the heartbeat endpoint.
 type HeartbeatHandler struct {
 	Queries   HeartbeatQuerier
 	Timers    *StaleTimerManager // nil-safe: if nil, no timers are scheduled.
+	Alerter   notify.Alerter     // nil-safe: if nil, no recovery alerts are sent.
 	MaxJitter time.Duration      // Maximum random delay before DB write to spread thundering-herd bursts. Zero disables jitter.
 }
 
@@ -48,7 +51,7 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	monitor, err := h.Queries.RecordHeartbeat(r.Context(), apiKey)
+	row, err := h.Queries.RecordHeartbeat(r.Context(), apiKey)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "monitor not found", http.StatusNotFound)
 		return
@@ -59,14 +62,66 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mon := rowToMonitor(row)
+
 	if h.Timers != nil {
-		h.Timers.ScheduleFromMonitor(monitor)
+		h.Timers.ScheduleFromMonitor(mon)
+	}
+
+	if row.PreviousStatus == "down" && mon.NotifyEmail {
+		h.sendRecoveryAlert(mon)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
-		"status":     monitor.Status,
-		"monitor_id": monitor.ID.String(),
+		"status":     mon.Status,
+		"monitor_id": mon.ID.String(),
 	})
+}
+
+// rowToMonitor converts a RecordHeartbeatRow to a Monitor for use with
+// ScheduleFromMonitor and other code that expects sqlc.Monitor.
+func rowToMonitor(r sqlc.RecordHeartbeatRow) sqlc.Monitor {
+	return sqlc.Monitor{
+		ID:          r.ID,
+		ApiKey:      r.ApiKey,
+		UserID:      r.UserID,
+		Name:        r.Name,
+		IntervalSec: r.IntervalSec,
+		GracePeriod: r.GracePeriod,
+		Status:      r.Status,
+		LastPingAt:  r.LastPingAt,
+		CreatedAt:   r.CreatedAt,
+		NotifyEmail: r.NotifyEmail,
+	}
+}
+
+// sendRecoveryAlert looks up the monitor owner's email and sends a recovery
+// notification. Errors are logged but not retried — best-effort delivery.
+// The CTE in RecordHeartbeat uses SELECT ... FOR UPDATE to lock the row,
+// preventing concurrent heartbeats from both reading previous_status="down"
+// and sending duplicate recovery alerts.
+//
+// Uses a detached context (not the request context) so that the DB lookup
+// and SMTP send are not cancelled when the HTTP client disconnects.
+func (h *HeartbeatHandler) sendRecoveryAlert(mon sqlc.Monitor) {
+	if h.Alerter == nil {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	email, err := h.Queries.GetUserEmailByMonitorID(ctx, mon.ID)
+	if err != nil {
+		log.Printf("heartbeat: recovery alert: failed to get user email for monitor %s: %v", mon.ID, err)
+		return
+	}
+
+	if err := h.Alerter.SendRecoveryAlert(ctx, mon.Name, email); err != nil {
+		log.Printf("heartbeat: recovery alert: failed to send email for monitor %s: %v", mon.ID, err)
+	} else {
+		log.Printf("heartbeat: recovery alert: sent for monitor %s", mon.ID)
+	}
 }
 
 // parseBearer extracts a UUID from the "Authorization: Bearer <uuid>" header.

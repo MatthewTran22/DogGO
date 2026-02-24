@@ -6,6 +6,8 @@ services:
       - backend_go/.env
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
+    ports:
+      - "8080:8080"
     depends_on:
       - postgres
     networks:

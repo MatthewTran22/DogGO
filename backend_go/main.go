@@ -22,6 +22,7 @@ import (
 	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
 	"watchemgo/handlers"
+	"watchemgo/notify"
 )
 
 func main() {
@@ -49,12 +50,41 @@ func main() {
 
 	queries := sqlc.New(pool)
 
-	timerMgr := handlers.NewStaleTimerManager(queries)
+	var alerter notify.Alerter
+	if smtpHost := os.Getenv("SMTP_HOST"); smtpHost != "" {
+		smtpPort := os.Getenv("SMTP_PORT")
+		smtpUser := os.Getenv("SMTP_USER")
+		smtpPass := os.Getenv("SMTP_PASS")
+		smtpFrom := os.Getenv("SMTP_FROM")
+
+		var missing []string
+		if smtpPort == "" {
+			missing = append(missing, "SMTP_PORT")
+		}
+		if smtpUser == "" {
+			missing = append(missing, "SMTP_USER")
+		}
+		if smtpPass == "" {
+			missing = append(missing, "SMTP_PASS")
+		}
+		if smtpFrom == "" {
+			missing = append(missing, "SMTP_FROM")
+		}
+		if len(missing) > 0 {
+			log.Fatalf("SMTP_HOST is set but missing required SMTP vars: %v", missing)
+		}
+
+		alerter = notify.NewSMTPAlerter(smtpHost, smtpPort, smtpUser, smtpPass, smtpFrom)
+		log.Println("SMTP alerter configured")
+	}
+
+	timerMgr := handlers.NewStaleTimerManager(queries, alerter)
 	timerMgr.LoadExisting(context.Background())
 
 	hb := &handlers.HeartbeatHandler{
 		Queries:   queries,
 		Timers:    timerMgr,
+		Alerter:   alerter,
 		MaxJitter: 5 * time.Second,
 	}
 

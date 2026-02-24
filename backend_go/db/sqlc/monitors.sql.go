@@ -15,9 +15,9 @@ import (
 )
 
 const createMonitor = `-- name: CreateMonitor :one
-INSERT INTO monitors (user_id, name, interval_sec, grace_period)
-VALUES ($1, $2, $3, $4)
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at
+INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email)
+VALUES ($1, $2, $3, $4, $5)
+RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email
 `
 
 type CreateMonitorParams struct {
@@ -25,6 +25,7 @@ type CreateMonitorParams struct {
 	Name        string    `json:"name"`
 	IntervalSec int32     `json:"interval_sec"`
 	GracePeriod int32     `json:"grace_period"`
+	NotifyEmail bool      `json:"notify_email"`
 }
 
 func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (Monitor, error) {
@@ -33,6 +34,7 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		arg.Name,
 		arg.IntervalSec,
 		arg.GracePeriod,
+		arg.NotifyEmail,
 	)
 	var i Monitor
 	err := row.Scan(
@@ -45,6 +47,7 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		&i.Status,
 		&i.LastPingAt,
 		&i.CreatedAt,
+		&i.NotifyEmail,
 	)
 	return i, err
 }
@@ -64,7 +67,7 @@ func (q *Queries) DeleteMonitor(ctx context.Context, arg DeleteMonitorParams) (p
 }
 
 const getActiveMonitorsWithPing = `-- name: GetActiveMonitorsWithPing :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email FROM monitors
 WHERE status = 'active'
   AND last_ping_at IS NOT NULL
 `
@@ -88,6 +91,7 @@ func (q *Queries) GetActiveMonitorsWithPing(ctx context.Context) ([]Monitor, err
 			&i.Status,
 			&i.LastPingAt,
 			&i.CreatedAt,
+			&i.NotifyEmail,
 		); err != nil {
 			return nil, err
 		}
@@ -100,7 +104,7 @@ func (q *Queries) GetActiveMonitorsWithPing(ctx context.Context) ([]Monitor, err
 }
 
 const getMonitor = `-- name: GetMonitor :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email FROM monitors
 WHERE id = $1 AND user_id = $2
 `
 
@@ -122,12 +126,13 @@ func (q *Queries) GetMonitor(ctx context.Context, arg GetMonitorParams) (Monitor
 		&i.Status,
 		&i.LastPingAt,
 		&i.CreatedAt,
+		&i.NotifyEmail,
 	)
 	return i, err
 }
 
 const getMonitorByAPIKey = `-- name: GetMonitorByAPIKey :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email FROM monitors
 WHERE api_key = $1
 `
 
@@ -144,12 +149,13 @@ func (q *Queries) GetMonitorByAPIKey(ctx context.Context, apiKey uuid.UUID) (Mon
 		&i.Status,
 		&i.LastPingAt,
 		&i.CreatedAt,
+		&i.NotifyEmail,
 	)
 	return i, err
 }
 
 const getMonitorByID = `-- name: GetMonitorByID :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email FROM monitors
 WHERE id = $1
 `
 
@@ -166,12 +172,26 @@ func (q *Queries) GetMonitorByID(ctx context.Context, id uuid.UUID) (Monitor, er
 		&i.Status,
 		&i.LastPingAt,
 		&i.CreatedAt,
+		&i.NotifyEmail,
 	)
 	return i, err
 }
 
+const getUserEmailByMonitorID = `-- name: GetUserEmailByMonitorID :one
+SELECT u.email FROM users u
+JOIN monitors m ON m.user_id = u.id
+WHERE m.id = $1
+`
+
+func (q *Queries) GetUserEmailByMonitorID(ctx context.Context, id uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getUserEmailByMonitorID, id)
+	var email string
+	err := row.Scan(&email)
+	return email, err
+}
+
 const listMonitorsByUserID = `-- name: ListMonitorsByUserID :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, count(*) OVER() AS total_count FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, count(*) OVER() AS total_count FROM monitors
 WHERE user_id = $1
 ORDER BY created_at DESC
 LIMIT $2 OFFSET $3
@@ -193,6 +213,7 @@ type ListMonitorsByUserIDRow struct {
 	Status      string             `json:"status"`
 	LastPingAt  pgtype.Timestamptz `json:"last_ping_at"`
 	CreatedAt   time.Time          `json:"created_at"`
+	NotifyEmail bool               `json:"notify_email"`
 	TotalCount  int64              `json:"total_count"`
 }
 
@@ -215,6 +236,7 @@ func (q *Queries) ListMonitorsByUserID(ctx context.Context, arg ListMonitorsByUs
 			&i.Status,
 			&i.LastPingAt,
 			&i.CreatedAt,
+			&i.NotifyEmail,
 			&i.TotalCount,
 		); err != nil {
 			return nil, err
@@ -228,16 +250,33 @@ func (q *Queries) ListMonitorsByUserID(ctx context.Context, arg ListMonitorsByUs
 }
 
 const recordHeartbeat = `-- name: RecordHeartbeat :one
+WITH prev AS (
+    SELECT status AS previous_status FROM monitors WHERE api_key = $1 FOR UPDATE
+)
 UPDATE monitors
 SET last_ping_at = now(),
     status = CASE WHEN status IN ('pending', 'down') THEN 'active' ELSE status END
-WHERE api_key = $1
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at
+WHERE monitors.api_key = $1
+RETURNING monitors.id, monitors.api_key, monitors.user_id, monitors.name, monitors.interval_sec, monitors.grace_period, monitors.status, monitors.last_ping_at, monitors.created_at, monitors.notify_email, (SELECT previous_status FROM prev) AS previous_status
 `
 
-func (q *Queries) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (Monitor, error) {
+type RecordHeartbeatRow struct {
+	ID             uuid.UUID          `json:"id"`
+	ApiKey         uuid.UUID          `json:"api_key"`
+	UserID         uuid.UUID          `json:"user_id"`
+	Name           string             `json:"name"`
+	IntervalSec    int32              `json:"interval_sec"`
+	GracePeriod    int32              `json:"grace_period"`
+	Status         string             `json:"status"`
+	LastPingAt     pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt      time.Time          `json:"created_at"`
+	NotifyEmail    bool               `json:"notify_email"`
+	PreviousStatus string             `json:"previous_status"`
+}
+
+func (q *Queries) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (RecordHeartbeatRow, error) {
 	row := q.db.QueryRow(ctx, recordHeartbeat, apiKey)
-	var i Monitor
+	var i RecordHeartbeatRow
 	err := row.Scan(
 		&i.ID,
 		&i.ApiKey,
@@ -248,6 +287,8 @@ func (q *Queries) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (Monito
 		&i.Status,
 		&i.LastPingAt,
 		&i.CreatedAt,
+		&i.NotifyEmail,
+		&i.PreviousStatus,
 	)
 	return i, err
 }
@@ -273,9 +314,9 @@ func (q *Queries) RotateAPIKey(ctx context.Context, arg RotateAPIKeyParams) (uui
 
 const updateMonitor = `-- name: UpdateMonitor :one
 UPDATE monitors
-SET name = $2, interval_sec = $3, grace_period = $4
-WHERE id = $1 AND user_id = $5
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at
+SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5
+WHERE id = $1 AND user_id = $6
+RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email
 `
 
 type UpdateMonitorParams struct {
@@ -283,6 +324,7 @@ type UpdateMonitorParams struct {
 	Name        string    `json:"name"`
 	IntervalSec int32     `json:"interval_sec"`
 	GracePeriod int32     `json:"grace_period"`
+	NotifyEmail bool      `json:"notify_email"`
 	UserID      uuid.UUID `json:"user_id"`
 }
 
@@ -292,6 +334,7 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 		arg.Name,
 		arg.IntervalSec,
 		arg.GracePeriod,
+		arg.NotifyEmail,
 		arg.UserID,
 	)
 	var i Monitor
@@ -305,6 +348,7 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 		&i.Status,
 		&i.LastPingAt,
 		&i.CreatedAt,
+		&i.NotifyEmail,
 	)
 	return i, err
 }

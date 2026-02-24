@@ -318,7 +318,7 @@ function renderServerCard(server) {
   card.dataset.name = server.name;
   card.dataset.interval = server.interval_sec || 60;
   card.dataset.grace = server.grace_period || 3;
-  card.dataset.channels = JSON.stringify(server._channels || ['email']);
+  card.dataset.channels = JSON.stringify(server.notify_email ? ['email'] : []);
   card.dataset.lastPing = server.last_ping_at || '';
 
   const status = safeStatus(server.status || 'pending');
@@ -415,7 +415,6 @@ async function submitAddServer() {
     }
 
     const server = await res.json();
-    server._channels = notify_channels;
     fetchServers(1);
     showTokenResult(server);
   } catch (err) {

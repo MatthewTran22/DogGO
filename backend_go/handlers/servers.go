@@ -46,6 +46,7 @@ type monitorResponse struct {
 	Status      string     `json:"status"`
 	LastPingAt  *time.Time `json:"last_ping_at"`
 	CreatedAt   time.Time  `json:"created_at"`
+	NotifyEmail bool       `json:"notify_email"`
 }
 
 func toMonitorResponse(m sqlc.Monitor) monitorResponse {
@@ -62,6 +63,7 @@ func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 		Status:      m.Status,
 		LastPingAt:  lastPing,
 		CreatedAt:   m.CreatedAt,
+		NotifyEmail: m.NotifyEmail,
 	}
 }
 
@@ -79,6 +81,7 @@ func rowToMonitorResponse(r sqlc.ListMonitorsByUserIDRow) monitorResponse {
 		Status:      r.Status,
 		LastPingAt:  lastPing,
 		CreatedAt:   r.CreatedAt,
+		NotifyEmail: r.NotifyEmail,
 	}
 }
 
@@ -91,9 +94,20 @@ func rowsToMonitorResponses(rows []sqlc.ListMonitorsByUserIDRow) []monitorRespon
 }
 
 type serverRequest struct {
-	Name        string `json:"name"`
-	IntervalSec int32  `json:"interval_sec"`
-	GracePeriod int32  `json:"grace_period"`
+	Name           string   `json:"name"`
+	IntervalSec    int32    `json:"interval_sec"`
+	GracePeriod    int32    `json:"grace_period"`
+	NotifyChannels []string `json:"notify_channels"`
+}
+
+// notifyEmail returns true if "email" is in NotifyChannels.
+func (req *serverRequest) notifyEmail() bool {
+	for _, ch := range req.NotifyChannels {
+		if ch == "email" {
+			return true
+		}
+	}
+	return false
 }
 
 // validate returns an error message if the request is invalid, or "" if valid.
@@ -193,6 +207,7 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Name:        req.Name,
 		IntervalSec: req.IntervalSec,
 		GracePeriod: req.GracePeriod,
+		NotifyEmail: req.notifyEmail(),
 	})
 	if err != nil {
 		http.Error(w, "failed to create monitor", http.StatusInternalServerError)
@@ -289,12 +304,13 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// UpdateMonitor has AND user_id = $5 — ownership enforced at query level.
+	// UpdateMonitor has AND user_id = $6 — ownership enforced at query level.
 	monitor, err := h.Queries.UpdateMonitor(r.Context(), sqlc.UpdateMonitorParams{
 		ID:          mid,
 		Name:        req.Name,
 		IntervalSec: req.IntervalSec,
 		GracePeriod: req.GracePeriod,
+		NotifyEmail: req.notifyEmail(),
 		UserID:      uid,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

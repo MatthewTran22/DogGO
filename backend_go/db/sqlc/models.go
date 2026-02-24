@@ -21,6 +21,7 @@ type Monitor struct {
 	Status      string             `json:"status"`
 	LastPingAt  pgtype.Timestamptz `json:"last_ping_at"`
 	CreatedAt   time.Time          `json:"created_at"`
+	NotifyEmail bool               `json:"notify_email"`
 }
 
 type User struct {

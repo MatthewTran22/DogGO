@@ -15,21 +15,6 @@ import (
 	"watchemgo/db/sqlc"
 )
 
-// --- mock ---
-
-type mockTimerQuerier struct {
-	updateMonitorStatusFn      func(ctx context.Context, arg sqlc.UpdateMonitorStatusParams) error
-	getActiveMonitorsWithPingFn func(ctx context.Context) ([]sqlc.Monitor, error)
-}
-
-func (m *mockTimerQuerier) UpdateMonitorStatus(ctx context.Context, arg sqlc.UpdateMonitorStatusParams) error {
-	return m.updateMonitorStatusFn(ctx, arg)
-}
-
-func (m *mockTimerQuerier) GetActiveMonitorsWithPing(ctx context.Context) ([]sqlc.Monitor, error) {
-	return m.getActiveMonitorsWithPingFn(ctx)
-}
-
 // --- helpers ---
 
 func ts(t time.Time) pgtype.Timestamptz {
@@ -57,7 +42,7 @@ func TestTimer_FiresAndMarksDown(t *testing.T) {
 	pingTime := time.Now().UTC()
 
 	fired := make(chan sqlc.UpdateMonitorStatusParams, 1)
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, arg sqlc.UpdateMonitorStatusParams) error {
 			fired <- arg
 			return nil
@@ -91,7 +76,7 @@ func TestScheduleOrReset_ResetsTimer(t *testing.T) {
 	var mu sync.Mutex
 	var params []sqlc.UpdateMonitorStatusParams
 	fired := make(chan struct{}, 2)
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, arg sqlc.UpdateMonitorStatusParams) error {
 			mu.Lock()
 			params = append(params, arg)
@@ -125,7 +110,7 @@ func TestScheduleOrReset_ResetsTimer(t *testing.T) {
 func TestCancel_StopsTimer(t *testing.T) {
 	monID := uuid.New()
 
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			t.Fatal("should not fire after cancel")
 			return nil
@@ -146,7 +131,7 @@ func TestCancel_StopsTimer(t *testing.T) {
 // --- StopAll cancels all timers and prevents new ones ---
 
 func TestStopAll_CancelsAndPreventsNew(t *testing.T) {
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			t.Fatal("should not fire after StopAll")
 			return nil
@@ -176,7 +161,7 @@ func TestLoadExisting_HydratesTimers(t *testing.T) {
 	staleMon := monitorWithPing(uuid.New(), 10, 2, now.Add(-60*time.Second))  // 10*(2+1)=30s window, deadline was 30s ago
 
 	firedIDs := make(chan uuid.UUID, 2)
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		getActiveMonitorsWithPingFn: func(_ context.Context) ([]sqlc.Monitor, error) {
 			return []sqlc.Monitor{freshMon, staleMon}, nil
 		},
@@ -207,7 +192,7 @@ func TestLoadExisting_HydratesTimers(t *testing.T) {
 // --- LoadExisting with DB error is non-fatal ---
 
 func TestLoadExisting_DBError_NonFatal(t *testing.T) {
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		getActiveMonitorsWithPingFn: func(_ context.Context) ([]sqlc.Monitor, error) {
 			return nil, fmt.Errorf("connection refused")
 		},
@@ -234,7 +219,7 @@ func TestLoadExisting_SkipsNullPing(t *testing.T) {
 		CreatedAt:   time.Now().UTC(),
 	}
 
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		getActiveMonitorsWithPingFn: func(_ context.Context) ([]sqlc.Monitor, error) {
 			return []sqlc.Monitor{noPingMon}, nil
 		},
@@ -257,7 +242,7 @@ func TestTimer_DBError_RetriesUpToMax(t *testing.T) {
 	monID := uuid.New()
 
 	var attempts int
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			attempts++
 			return fmt.Errorf("db down")
@@ -282,7 +267,7 @@ func TestTimer_DBError_SucceedsOnRetry(t *testing.T) {
 	var mu sync.Mutex
 	var attempts int
 	success := make(chan struct{}, 1)
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, arg sqlc.UpdateMonitorStatusParams) error {
 			mu.Lock()
 			attempts++
@@ -328,7 +313,7 @@ func TestTimer_Retry_SkippedWhenHeartbeatArrives(t *testing.T) {
 
 	var mu sync.Mutex
 	var attempts int
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			mu.Lock()
 			attempts++
@@ -364,7 +349,7 @@ func TestTimer_DBError_SchedulesRecheckAfterMaxRetries(t *testing.T) {
 
 	var mu sync.Mutex
 	var attempts int
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			mu.Lock()
 			attempts++
@@ -397,7 +382,7 @@ func TestTimer_Recheck_SucceedsAfterExhaustion(t *testing.T) {
 	var mu sync.Mutex
 	var attempts int
 	success := make(chan struct{}, 1)
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			mu.Lock()
 			attempts++
@@ -444,7 +429,7 @@ func TestTimer_Recheck_SucceedsAfterExhaustion(t *testing.T) {
 func TestTimer_Recheck_CancelledByHeartbeat(t *testing.T) {
 	monID := uuid.New()
 
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			return fmt.Errorf("db down")
 		},
@@ -470,7 +455,7 @@ func TestTimer_DBError_DoesNotPanic(t *testing.T) {
 	monID := uuid.New()
 	fired := make(chan struct{}, 1)
 
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			fired <- struct{}{}
 			return fmt.Errorf("db down")
@@ -491,7 +476,7 @@ func TestTimer_DBError_DoesNotPanic(t *testing.T) {
 // --- Concurrent access safety ---
 
 func TestConcurrentAccess(t *testing.T) {
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			return nil
 		},
@@ -529,7 +514,7 @@ func TestConcurrentAccess(t *testing.T) {
 // --- onExpired respects stopped flag ---
 
 func TestOnExpired_SkipsDBCallAfterStopAll(t *testing.T) {
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			t.Fatal("should not call UpdateMonitorStatus after StopAll")
 			return nil
@@ -558,7 +543,7 @@ func TestStopAll_BlocksUntilCallbacksComplete(t *testing.T) {
 			<-unblock // block until test releases
 			return nil
 		},
-	})
+	}, nil)
 
 	mgr.ScheduleOrReset(uuid.New(), 0, ts(time.Now()))
 
@@ -602,7 +587,7 @@ func TestScheduleOrReset_NegativeDuration_FiresImmediately(t *testing.T) {
 	monID := uuid.New()
 	fired := make(chan struct{}, 1)
 
-	mgr := NewStaleTimerManager(&mockTimerQuerier{
+	mgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			fired <- struct{}{}
 			return nil
@@ -617,5 +602,206 @@ func TestScheduleOrReset_NegativeDuration_FiresImmediately(t *testing.T) {
 		// Fired immediately as expected.
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for negative-duration timer to fire")
+	}
+}
+
+// --- Email alert tests ---
+
+func TestTimer_SendsEmailAlert_WhenNotifyEmailTrue(t *testing.T) {
+	monID := uuid.New()
+	pingTime := time.Now().UTC()
+	userEmail := "user@example.com"
+
+	fired := make(chan struct{}, 1)
+	alertCalled := make(chan struct {
+		name  string
+		email string
+	}, 1)
+
+	q := &mockTimerQuerier{
+		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
+			fired <- struct{}{}
+			return nil
+		},
+		getMonitorByIDFn: func(_ context.Context, id uuid.UUID) (sqlc.Monitor, error) {
+			return sqlc.Monitor{
+				ID:          id,
+				Name:        "prod-server",
+				NotifyEmail: true,
+			}, nil
+		},
+		getUserEmailByMonitorIDFn: func(_ context.Context, _ uuid.UUID) (string, error) {
+			return userEmail, nil
+		},
+	}
+	a := &mockAlerter{
+		sendDownAlertFn: func(_ context.Context, monitorName, toEmail string) error {
+			alertCalled <- struct {
+				name  string
+				email string
+			}{monitorName, toEmail}
+			return nil
+		},
+	}
+	mgr := NewStaleTimerManager(q, a)
+	defer mgr.StopAll()
+
+	mgr.ScheduleOrReset(monID, 10*time.Millisecond, ts(pingTime))
+
+	select {
+	case <-fired:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for timer to fire")
+	}
+
+	select {
+	case got := <-alertCalled:
+		assert.Equal(t, "prod-server", got.name)
+		assert.Equal(t, userEmail, got.email)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for alert to be sent")
+	}
+}
+
+func TestTimer_SkipsEmailAlert_WhenNotifyEmailFalse(t *testing.T) {
+	monID := uuid.New()
+	pingTime := time.Now().UTC()
+
+	fired := make(chan struct{}, 1)
+
+	q := &mockTimerQuerier{
+		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
+			fired <- struct{}{}
+			return nil
+		},
+		getMonitorByIDFn: func(_ context.Context, id uuid.UUID) (sqlc.Monitor, error) {
+			return sqlc.Monitor{
+				ID:          id,
+				Name:        "prod-server",
+				NotifyEmail: false,
+			}, nil
+		},
+	}
+	a := &mockAlerter{
+		sendDownAlertFn: func(_ context.Context, _, _ string) error {
+			t.Fatal("alert should not be called when notify_email is false")
+			return nil
+		},
+	}
+	mgr := NewStaleTimerManager(q, a)
+	defer mgr.StopAll()
+
+	mgr.ScheduleOrReset(monID, 10*time.Millisecond, ts(pingTime))
+
+	select {
+	case <-fired:
+		// sendAlert runs synchronously after UpdateMonitorStatus in
+		// onExpiredWithRetry, so by the time fired receives, the alert
+		// path has already completed. The t.Fatal in the mock guards
+		// against erroneous calls.
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for timer to fire")
+	}
+}
+
+func TestTimer_AlertError_DoesNotAffectStatusUpdate(t *testing.T) {
+	monID := uuid.New()
+	pingTime := time.Now().UTC()
+
+	statusUpdated := make(chan struct{}, 1)
+
+	q := &mockTimerQuerier{
+		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
+			statusUpdated <- struct{}{}
+			return nil
+		},
+		getMonitorByIDFn: func(_ context.Context, id uuid.UUID) (sqlc.Monitor, error) {
+			return sqlc.Monitor{
+				ID:          id,
+				Name:        "prod-server",
+				NotifyEmail: true,
+			}, nil
+		},
+		getUserEmailByMonitorIDFn: func(_ context.Context, _ uuid.UUID) (string, error) {
+			return "user@example.com", nil
+		},
+	}
+	a := &mockAlerter{
+		sendDownAlertFn: func(_ context.Context, _, _ string) error {
+			return fmt.Errorf("SMTP connection refused")
+		},
+	}
+	mgr := NewStaleTimerManager(q, a)
+	defer mgr.StopAll()
+
+	mgr.ScheduleOrReset(monID, 10*time.Millisecond, ts(pingTime))
+
+	select {
+	case <-statusUpdated:
+		// Status update succeeded despite alert failure.
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for status update")
+	}
+}
+
+func TestTimer_GetMonitorByIDError_DoesNotAffectStatusUpdate(t *testing.T) {
+	monID := uuid.New()
+	pingTime := time.Now().UTC()
+
+	statusUpdated := make(chan struct{}, 1)
+
+	q := &mockTimerQuerier{
+		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
+			statusUpdated <- struct{}{}
+			return nil
+		},
+		getMonitorByIDFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+			return sqlc.Monitor{}, fmt.Errorf("monitor not found")
+		},
+	}
+	a := &mockAlerter{
+		sendDownAlertFn: func(_ context.Context, _, _ string) error {
+			t.Fatal("alert should not be called when GetMonitorByID fails")
+			return nil
+		},
+	}
+	mgr := NewStaleTimerManager(q, a)
+	defer mgr.StopAll()
+
+	mgr.ScheduleOrReset(monID, 10*time.Millisecond, ts(pingTime))
+
+	select {
+	case <-statusUpdated:
+		// Status update succeeded despite GetMonitorByID failure.
+		// sendAlert runs synchronously after UpdateMonitorStatus, so the
+		// alert path has already completed. The t.Fatal in the mock
+		// guards against erroneous calls.
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for status update")
+	}
+}
+
+func TestTimer_NilAlerter_NoPanic(t *testing.T) {
+	monID := uuid.New()
+	pingTime := time.Now().UTC()
+
+	fired := make(chan struct{}, 1)
+
+	q := &mockTimerQuerier{
+		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
+			fired <- struct{}{}
+			return nil
+		},
+	}
+	mgr := NewStaleTimerManager(q, nil)
+	defer mgr.StopAll()
+
+	mgr.ScheduleOrReset(monID, 10*time.Millisecond, ts(pingTime))
+
+	select {
+	case <-fired:
+		// Good — nil alerter didn't cause a panic.
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for timer to fire")
 	}
 }

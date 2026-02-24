@@ -72,6 +72,7 @@ func sampleMonitor(uid uuid.UUID) sqlc.Monitor {
 		Status:      "pending",
 		LastPingAt:  pgtype.Timestamptz{},
 		CreatedAt:   time.Now().UTC(),
+		NotifyEmail: true,
 	}
 }
 
@@ -86,6 +87,7 @@ func sampleRow(uid uuid.UUID, totalCount int64) sqlc.ListMonitorsByUserIDRow {
 		Status:      "pending",
 		LastPingAt:  pgtype.Timestamptz{},
 		CreatedAt:   time.Now().UTC(),
+		NotifyEmail: true,
 		TotalCount:  totalCount,
 	}
 }
@@ -117,9 +119,10 @@ func unauthReq(method, target string) *http.Request {
 
 func validBody() serverRequest {
 	return serverRequest{
-		Name:        "prod-api",
-		IntervalSec: 60,
-		GracePeriod: 3,
+		Name:           "prod-api",
+		IntervalSec:    60,
+		GracePeriod:    3,
+		NotifyChannels: []string{"email"},
 	}
 }
 
@@ -133,6 +136,7 @@ func TestCreate_Success(t *testing.T) {
 			assert.Equal(t, "prod-api", arg.Name)
 			assert.Equal(t, int32(60), arg.IntervalSec)
 			assert.Equal(t, int32(3), arg.GracePeriod)
+			assert.True(t, arg.NotifyEmail, "notify_email should be true when email is in channels")
 			return want, nil
 		},
 	}
@@ -872,7 +876,7 @@ func TestDelete_CrossUser(t *testing.T) {
 
 func TestDelete_CancelsTimer(t *testing.T) {
 	mid := uuid.New()
-	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
+	timerMgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			return nil
 		},
@@ -909,7 +913,7 @@ func TestUpdate_ReschedulesTimer(t *testing.T) {
 	updated.GracePeriod = 5
 	updated.LastPingAt = pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
 
-	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
+	timerMgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			return nil
 		},
@@ -962,7 +966,7 @@ func TestUpdate_PendingMonitor_NoTimer(t *testing.T) {
 	pending.Status = "pending"
 	pending.LastPingAt = pgtype.Timestamptz{} // null — never pinged
 
-	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
+	timerMgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			return nil
 		},
@@ -993,7 +997,7 @@ func TestUpdate_DownMonitor_NoTimer(t *testing.T) {
 	down.Status = "down"
 	down.LastPingAt = pgtype.Timestamptz{Time: time.Now().Add(-10 * time.Minute).UTC(), Valid: true}
 
-	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
+	timerMgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			t.Fatal("should not schedule timer for down monitor")
 			return nil
@@ -1056,4 +1060,123 @@ func TestRotateKey_CrossUser(t *testing.T) {
 	h.RotateKey(rec, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+// --- Notify email tests ---
+
+func TestCreate_NotifyEmail_FromChannels(t *testing.T) {
+	tests := []struct {
+		name     string
+		channels []string
+		want     bool
+	}{
+		{"email in channels", []string{"email"}, true},
+		{"email and discord", []string{"email", "discord"}, true},
+		{"discord only", []string{"discord"}, false},
+		{"empty channels", []string{}, false},
+		{"nil channels", nil, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := sampleMonitor(testUserID)
+			want.NotifyEmail = tt.want
+
+			mock := &mockQuerier{
+				createMonitorFn: func(_ context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
+					assert.Equal(t, tt.want, arg.NotifyEmail)
+					return want, nil
+				},
+			}
+			h := &ServerHandler{Queries: mock}
+
+			body := serverRequest{
+				Name:           "test",
+				IntervalSec:    60,
+				GracePeriod:    3,
+				NotifyChannels: tt.channels,
+			}
+			req := authReq(http.MethodPost, "/api/servers", body)
+			rec := httptest.NewRecorder()
+			h.Create(rec, req)
+
+			assert.Equal(t, http.StatusCreated, rec.Code)
+		})
+	}
+}
+
+func TestUpdate_NotifyEmail_FromChannels(t *testing.T) {
+	want := sampleMonitor(testUserID)
+	want.NotifyEmail = false
+
+	mock := &mockQuerier{
+		updateMonitorFn: func(_ context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+			assert.False(t, arg.NotifyEmail, "notify_email should be false when email is not in channels")
+			return want, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	body := serverRequest{
+		Name:           "updated",
+		IntervalSec:    60,
+		GracePeriod:    3,
+		NotifyChannels: []string{"discord"},
+	}
+	req := authReq(http.MethodPut, "/api/servers/"+want.ID.String(), body)
+	req.SetPathValue("id", want.ID.String())
+	rec := httptest.NewRecorder()
+	h.Update(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got monitorResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.False(t, got.NotifyEmail)
+}
+
+func TestGet_ReturnsNotifyEmail(t *testing.T) {
+	want := sampleMonitor(testUserID)
+	want.NotifyEmail = true
+
+	mock := &mockQuerier{
+		getMonitorFn: func(_ context.Context, _ sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+			return want, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers/"+want.ID.String(), nil)
+	req.SetPathValue("id", want.ID.String())
+	rec := httptest.NewRecorder()
+	h.Get(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got monitorResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.True(t, got.NotifyEmail)
+}
+
+func TestList_ReturnsNotifyEmail(t *testing.T) {
+	row := sampleRow(testUserID, 1)
+	row.NotifyEmail = true
+
+	mock := &mockQuerier{
+		listMonitorsByUserFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+			return []sqlc.ListMonitorsByUserIDRow{row}, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got listResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	require.Len(t, got.Servers, 1)
+	assert.True(t, got.Servers[0].NotifyEmail)
 }

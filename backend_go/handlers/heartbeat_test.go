@@ -21,11 +21,19 @@ import (
 // --- mock ---
 
 type mockHeartbeatQuerier struct {
-	recordHeartbeatFn func(ctx context.Context, apiKey uuid.UUID) (sqlc.Monitor, error)
+	recordHeartbeatFn         func(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
+	getUserEmailByMonitorIDFn func(ctx context.Context, id uuid.UUID) (string, error)
 }
 
-func (m *mockHeartbeatQuerier) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.Monitor, error) {
+func (m *mockHeartbeatQuerier) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 	return m.recordHeartbeatFn(ctx, apiKey)
+}
+
+func (m *mockHeartbeatQuerier) GetUserEmailByMonitorID(ctx context.Context, id uuid.UUID) (string, error) {
+	if m.getUserEmailByMonitorIDFn != nil {
+		return m.getUserEmailByMonitorIDFn(ctx, id)
+	}
+	return "", nil
 }
 
 // --- helpers ---
@@ -38,17 +46,19 @@ func bearerReq(method, target, apiKey string) *http.Request {
 	return req
 }
 
-func activeMonitor(apiKey uuid.UUID) sqlc.Monitor {
-	return sqlc.Monitor{
-		ID:          uuid.New(),
-		ApiKey:      apiKey,
-		UserID:      uuid.New(),
-		Name:        "prod-api",
-		IntervalSec: 60,
-		GracePeriod: 3,
-		Status:      "active",
-		LastPingAt:  pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
-		CreatedAt:   time.Now().UTC(),
+func activeHeartbeatRow(apiKey uuid.UUID, previousStatus string) sqlc.RecordHeartbeatRow {
+	return sqlc.RecordHeartbeatRow{
+		ID:             uuid.New(),
+		ApiKey:         apiKey,
+		UserID:         uuid.New(),
+		Name:           "prod-api",
+		IntervalSec:    60,
+		GracePeriod:    3,
+		Status:         "active",
+		LastPingAt:     pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
+		CreatedAt:      time.Now().UTC(),
+		NotifyEmail:    true,
+		PreviousStatus: previousStatus,
 	}
 }
 
@@ -56,11 +66,11 @@ func activeMonitor(apiKey uuid.UUID) sqlc.Monitor {
 
 func TestPing_Success_GET(t *testing.T) {
 	apiKey := uuid.New()
-	monitor := activeMonitor(apiKey)
+	monitor := activeHeartbeatRow(apiKey, "active")
 
 	var capturedKey uuid.UUID
 	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, key uuid.UUID) (sqlc.Monitor, error) {
+		recordHeartbeatFn: func(_ context.Context, key uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 			capturedKey = key
 			return monitor, nil
 		},
@@ -80,10 +90,10 @@ func TestPing_Success_GET(t *testing.T) {
 
 func TestPing_Success_POST(t *testing.T) {
 	apiKey := uuid.New()
-	monitor := activeMonitor(apiKey)
+	monitor := activeHeartbeatRow(apiKey, "active")
 
 	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 			return monitor, nil
 		},
 	}}
@@ -129,8 +139,8 @@ func TestPing_InvalidAuthFormat_NotUUID(t *testing.T) {
 
 func TestPing_MonitorNotFound(t *testing.T) {
 	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
-			return sqlc.Monitor{}, pgx.ErrNoRows
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return sqlc.RecordHeartbeatRow{}, pgx.ErrNoRows
 		},
 	}}
 
@@ -143,8 +153,8 @@ func TestPing_MonitorNotFound(t *testing.T) {
 
 func TestPing_DBError(t *testing.T) {
 	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
-			return sqlc.Monitor{}, fmt.Errorf("connection refused")
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return sqlc.RecordHeartbeatRow{}, fmt.Errorf("connection refused")
 		},
 	}}
 
@@ -171,9 +181,9 @@ func TestPing_EmptyBearerToken(t *testing.T) {
 
 func TestPing_ResetsTimer(t *testing.T) {
 	apiKey := uuid.New()
-	monitor := activeMonitor(apiKey)
+	monitor := activeHeartbeatRow(apiKey, "active")
 
-	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
+	timerMgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			return nil
 		},
@@ -182,7 +192,7 @@ func TestPing_ResetsTimer(t *testing.T) {
 
 	hb := &HeartbeatHandler{
 		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
 		},
@@ -199,10 +209,10 @@ func TestPing_ResetsTimer(t *testing.T) {
 func TestPing_ReactivatesDownMonitor(t *testing.T) {
 	apiKey := uuid.New()
 	// RecordHeartbeat SQL transitions down→active and sets last_ping_at.
-	// The handler receives the post-transition monitor.
-	monitor := activeMonitor(apiKey) // status=active, LastPingAt=now (post-RecordHeartbeat)
+	// The handler receives the post-transition monitor with previous_status="down".
+	monitor := activeHeartbeatRow(apiKey, "down")
 
-	timerMgr := NewStaleTimerManager(&mockTimerQuerier{
+	timerMgr := newTestMgr(&mockTimerQuerier{
 		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
 			return nil
 		},
@@ -211,7 +221,7 @@ func TestPing_ReactivatesDownMonitor(t *testing.T) {
 
 	hb := &HeartbeatHandler{
 		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
 		},
@@ -231,11 +241,11 @@ func TestPing_ReactivatesDownMonitor(t *testing.T) {
 
 func TestPing_JitterAddsDelay(t *testing.T) {
 	apiKey := uuid.New()
-	monitor := activeMonitor(apiKey)
+	monitor := activeHeartbeatRow(apiKey, "active")
 
 	hb := &HeartbeatHandler{
 		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
 		},
@@ -257,9 +267,9 @@ func TestPing_JitterRespectsContextCancellation(t *testing.T) {
 	called := false
 	hb := &HeartbeatHandler{
 		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				called = true
-				return sqlc.Monitor{}, nil
+				return sqlc.RecordHeartbeatRow{}, nil
 			},
 		},
 		MaxJitter: 10 * time.Second, // large jitter so context cancels first
@@ -280,11 +290,11 @@ func TestPing_JitterRespectsContextCancellation(t *testing.T) {
 
 func TestPing_ZeroJitterSkipsDelay(t *testing.T) {
 	apiKey := uuid.New()
-	monitor := activeMonitor(apiKey)
+	monitor := activeHeartbeatRow(apiKey, "active")
 
 	hb := &HeartbeatHandler{
 		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
 		},
@@ -301,15 +311,215 @@ func TestPing_ZeroJitterSkipsDelay(t *testing.T) {
 
 func TestPing_NilTimers_Safe(t *testing.T) {
 	apiKey := uuid.New()
-	monitor := activeMonitor(apiKey)
+	monitor := activeHeartbeatRow(apiKey, "active")
 
 	hb := &HeartbeatHandler{
 		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.Monitor, error) {
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
 		},
 		Timers: nil, // nil-safe
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+// --- Recovery alert tests ---
+
+func TestPing_SendsRecoveryAlert_WhenDownToActive(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "down")
+
+	alertCalled := make(chan struct {
+		name  string
+		email string
+	}, 1)
+
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+				return monitor, nil
+			},
+			getUserEmailByMonitorIDFn: func(_ context.Context, _ uuid.UUID) (string, error) {
+				return "user@example.com", nil
+			},
+		},
+		Alerter: &mockAlerter{
+			sendRecoveryAlertFn: func(_ context.Context, monitorName, toEmail string) error {
+				alertCalled <- struct {
+					name  string
+					email string
+				}{monitorName, toEmail}
+				return nil
+			},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	select {
+	case got := <-alertCalled:
+		assert.Equal(t, "prod-api", got.name)
+		assert.Equal(t, "user@example.com", got.email)
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected recovery alert to be sent")
+	}
+}
+
+func TestPing_NoRecoveryAlert_WhenActiveToActive(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "active")
+
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+				return monitor, nil
+			},
+		},
+		Alerter: &mockAlerter{
+			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
+				t.Fatal("recovery alert should not be sent for active→active")
+				return nil
+			},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestPing_NoRecoveryAlert_WhenNotifyEmailFalse(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "down")
+	monitor.NotifyEmail = false
+
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+				return monitor, nil
+			},
+		},
+		Alerter: &mockAlerter{
+			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
+				t.Fatal("recovery alert should not be sent when notify_email is false")
+				return nil
+			},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestPing_RecoveryAlert_EmailLookupError_StillReturnsOK(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "down")
+
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+				return monitor, nil
+			},
+			getUserEmailByMonitorIDFn: func(_ context.Context, _ uuid.UUID) (string, error) {
+				return "", fmt.Errorf("user not found")
+			},
+		},
+		Alerter: &mockAlerter{
+			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
+				t.Fatal("recovery alert should not be sent when email lookup fails")
+				return nil
+			},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestPing_RecoveryAlert_SMTPError_StillReturnsOK(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "down")
+
+	alertCalled := make(chan struct{}, 1)
+
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+				return monitor, nil
+			},
+			getUserEmailByMonitorIDFn: func(_ context.Context, _ uuid.UUID) (string, error) {
+				return "user@example.com", nil
+			},
+		},
+		Alerter: &mockAlerter{
+			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
+				alertCalled <- struct{}{}
+				return fmt.Errorf("SMTP connection refused")
+			},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	select {
+	case <-alertCalled:
+		// SMTP error was handled gracefully — response still 200.
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected recovery alert to be attempted")
+	}
+}
+
+func TestPing_NoRecoveryAlert_WhenPendingToActive(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "pending")
+
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+				return monitor, nil
+			},
+		},
+		Alerter: &mockAlerter{
+			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
+				t.Fatal("recovery alert should not be sent for pending→active")
+				return nil
+			},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
+func TestPing_RecoveryAlert_NilAlerter_NoPanic(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "down")
+
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+				return monitor, nil
+			},
+		},
+		Alerter: nil,
 	}
 
 	w := httptest.NewRecorder()

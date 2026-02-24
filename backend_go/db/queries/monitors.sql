@@ -1,6 +1,6 @@
 -- name: CreateMonitor :one
-INSERT INTO monitors (user_id, name, interval_sec, grace_period)
-VALUES ($1, $2, $3, $4)
+INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email)
+VALUES ($1, $2, $3, $4, $5)
 RETURNING *;
 
 -- name: GetMonitorByID :one
@@ -23,8 +23,8 @@ LIMIT $2 OFFSET $3;
 
 -- name: UpdateMonitor :one
 UPDATE monitors
-SET name = $2, interval_sec = $3, grace_period = $4
-WHERE id = $1 AND user_id = $5
+SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5
+WHERE id = $1 AND user_id = $6
 RETURNING *;
 
 -- name: DeleteMonitor :execresult
@@ -38,16 +38,24 @@ WHERE id = $1 AND user_id = $2
 RETURNING api_key;
 
 -- name: RecordHeartbeat :one
+WITH prev AS (
+    SELECT status AS previous_status FROM monitors WHERE api_key = @api_key FOR UPDATE
+)
 UPDATE monitors
 SET last_ping_at = now(),
     status = CASE WHEN status IN ('pending', 'down') THEN 'active' ELSE status END
-WHERE api_key = $1
-RETURNING *;
+WHERE monitors.api_key = @api_key
+RETURNING monitors.*, (SELECT previous_status FROM prev) AS previous_status;
 
 -- name: GetActiveMonitorsWithPing :many
 SELECT * FROM monitors
 WHERE status = 'active'
   AND last_ping_at IS NOT NULL;
+
+-- name: GetUserEmailByMonitorID :one
+SELECT u.email FROM users u
+JOIN monitors m ON m.user_id = u.id
+WHERE m.id = $1;
 
 -- name: UpdateMonitorStatus :exec
 UPDATE monitors

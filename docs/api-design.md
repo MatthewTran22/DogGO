@@ -8,7 +8,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.23). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
-- **Notifications:** Email only for MVP. Discord webhooks and Slack are future additions. Provider TBD (SMTP, SendGrid, SES). The UI already includes a notification channel selector (Email, Discord, Slack checkboxes) in the Add/Edit Server modals — it sends `notify_channels` in the payload but the backend ignores it until a future migration adds the column to `monitors`.
+- **Notifications:** Email via SMTP (`net/smtp` with `PlainAuth`). Configured via `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` env vars — nil-safe if not set. Discord webhooks and Slack are future additions. The `notify_email` boolean column on `monitors` controls per-monitor opt-in (default true). The UI sends `notify_channels` in the payload; the backend extracts the email flag.
 - **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. `DATABASE_URL` is constructed by Docker Compose from `POSTGRES_PASSWORD`. No replicas for now — single instance per VM.
 - **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, supports both GET and POST, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
@@ -53,6 +53,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds |
 | `grace_period` | `INTEGER` (default 3) | Additional missed intervals tolerated after the first (total window = `interval_sec * (grace_period + 1)`) |
 | `status` | `TEXT` (default `'pending'`, CHECK constraint) | `pending` / `active` / `down` / `paused` |
+| `notify_email` | `BOOLEAN` (default `true`) | Send email alerts for this monitor (down + recovery) |
 | `last_ping_at` | `TIMESTAMPTZ` | Timestamp of most recent heartbeat |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
 
@@ -142,12 +143,6 @@ POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 - `GET /api/servers` returns a paginated envelope: `{ servers: [...], total: N, page: N, per_page: 5 }`. Defaults to page 1 if `?page` is omitted.
 - **Ownership enforced at query level:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = ?` in the WHERE clause, so the database itself prevents cross-user access even if a handler has a bug. `DeleteMonitor` returns rows affected so the handler can return 404 when nothing matched (wrong ID or wrong owner). `UpdateMonitorStatus` is intentionally unscoped — it's used by the per-monitor stale timer as a system action, not a user request.
 
-### Status & History (Authenticated)
-
-```
-GET       /api/servers/{id}/events   Get alert history for a server
-```
-
 ---
 
 ## File Structure
@@ -165,13 +160,17 @@ backend_go/
 │   ├── migrate.go           # Embedded migrations via golang-migrate
 │   ├── migrations/          # SQL migration files
 │   └── sqlc/                # Generated query code (models, queries)
+├── notify/
+│   ├── notify.go            # Alerter interface (SendDownAlert, SendRecoveryAlert)
+│   ├── smtp.go              # SMTPAlerter — sends email alerts via net/smtp with PlainAuth
+│   └── smtp_test.go         # SMTP alerter unit tests
 ├── handlers/
 │   ├── servers.go           # Server CRUD + key rotation (ServerHandler struct, Querier interface)
 │   ├── servers_test.go      # Handler unit tests (mock Querier)
-│   ├── heartbeat.go         # Heartbeat endpoint (HeartbeatHandler, HeartbeatQuerier interface)
-│   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier)
-│   ├── timers.go            # Per-monitor stale timers (StaleTimerManager, TimerQuerier interface)
-│   └── timers_test.go       # Timer manager unit tests (fire, reset, cancel, retry, concurrency)
+│   ├── heartbeat.go         # Heartbeat endpoint (HeartbeatHandler, HeartbeatQuerier interface, recovery alerts)
+│   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier, recovery alert tests)
+│   ├── timers.go            # Per-monitor stale timers (StaleTimerManager, TimerQuerier interface, down alerts)
+│   └── timers_test.go       # Timer manager unit tests (fire, reset, cancel, retry, concurrency, email alerts)
 ├── static/
 │   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification channel checkboxes)
 │   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector)
@@ -221,7 +220,7 @@ pending  ──(first heartbeat)──►  active  ──(missed heartbeats)─�
   - **Hydrated on startup:** `LoadExisting` queries `GetActiveMonitorsWithPing` and schedules timers for all active monitors. Already-stale monitors fire immediately (duration ≤ 0).
 - **On expiry:** Calls `UpdateMonitorStatus` to transition to `"down"`, passing `LastPingAt` for the TOCTOU race guard (prevents overwriting a heartbeat that arrived between the timer firing and the status update). If the DB call fails, retries up to 3 times with 30s backoff; a heartbeat arriving between retries cancels the retry.
 - **Recovery:** Handled by the heartbeat endpoint — `RecordHeartbeat` transitions `down` → `active` on the next ping, and a new timer is scheduled.
-- Email alerts (down + recovery) are planned but not yet implemented.
+- **Email alerts:** On expiry, if the monitor has `notify_email = true`, a down alert is sent to the owning user's email via SMTP. On recovery (next heartbeat after down), a recovery alert is sent. Alerts are best-effort — errors are logged but not retried.
 
 **Graceful shutdown:** On SIGINT/SIGTERM, `timerMgr.StopAll()` cancels all timers and prevents new ones from being scheduled, then `srv.Shutdown()` drains HTTP requests, then `pool.Close()` releases DB connections.
 
@@ -229,11 +228,13 @@ pending  ──(first heartbeat)──►  active  ──(missed heartbeats)─�
 
 ## Email Notifications
 
-Triggered by the monitor loop:
+Implemented via the `notify` package (`SMTPAlerter` using `net/smtp` with `PlainAuth`). Configured via `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` env vars. Nil-safe — if not configured, no emails are sent.
 
-- **Down alert:** "Your server {name} has not sent a heartbeat in {duration}. Last seen: {timestamp}"
-- **Recovery alert:** "Your server {name} is back online. Downtime: {duration}"
-- Alerts are sent to the owning user's email (`users.email`), not a per-monitor address.
+- **Down alert:** Sent by `StaleTimerManager` when a monitor's heartbeat window expires. Subject: "WatchEmGo Alert: {name} is DOWN".
+- **Recovery alert:** Sent by `HeartbeatHandler` when a previously-down monitor receives a heartbeat. `RecordHeartbeat` uses a CTE to capture `previous_status` before the UPDATE. Subject: "WatchEmGo Recovery: {name} is back online".
+- Alerts are sent to the owning user's email (`users.email` via `GetUserEmailByMonitorID` JOIN query), not a per-monitor address.
+- Only sent if the monitor's `notify_email` column is `true` (default).
+- Best-effort delivery — errors are logged but not retried.
 
 ---
 
@@ -260,6 +261,6 @@ Notes:
 
 Each server card has a kebab menu (three-dot icon) with three actions:
 
-- **Edit:** Opens a modal to update the server name, interval, grace period, and notification channels. Calls `PUT /api/servers/{id}` and refreshes the server list on success. Notification channel selections round-trip within the same session via `card.dataset.channels` (not yet persisted server-side).
+- **Edit:** Opens a modal to update the server name, interval, grace period, and notification channels. Calls `PUT /api/servers/{id}` and refreshes the server list on success. The email checkbox maps to the `notify_email` column on `monitors` (persisted server-side). Discord and Slack checkboxes are present in the UI but not yet wired to the backend.
 - **Rotate Key:** Opens a confirmation modal warning that the current key will be invalidated. On confirm, calls `POST /api/servers/{id}/rotate` and shows the new API key in a one-time-view modal with a copy button.
 - **Delete:** Opens a GitHub-style confirmation modal — the user must type the exact server name to enable the Delete button. Calls `DELETE /api/servers/{id}` and refreshes the server list on success.

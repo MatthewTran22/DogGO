@@ -25,16 +25,17 @@ backend_go/
 ├── handlers/
 │   ├── servers.go           # Server CRUD + key rotation handlers (ServerHandler struct, Querier interface)
 │   ├── servers_test.go      # Handler unit tests (mock Querier)
-│   ├── heartbeat.go         # Heartbeat endpoint (HeartbeatHandler struct, HeartbeatQuerier interface)
-│   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier)
-│   ├── timers.go            # Per-monitor stale timers (StaleTimerManager, TimerQuerier interface)
-│   └── timers_test.go       # Timer manager unit tests (fire, reset, cancel, retry, concurrency)
+│   ├── heartbeat.go         # Heartbeat endpoint (HeartbeatHandler struct, HeartbeatQuerier interface, recovery alerts)
+│   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier, recovery alert tests)
+│   ├── timers.go            # Per-monitor stale timers (StaleTimerManager, TimerQuerier interface, down alerts)
+│   └── timers_test.go       # Timer manager unit tests (fire, reset, cancel, retry, concurrency, email alerts)
 ├── db/
 │   ├── pool.go              # pgxpool.Pool connection helper
 │   ├── migrate.go           # Embedded migrations via golang-migrate (runs on app startup)
 │   ├── migrations/
 │   │   ├── 000001_init_schema.{up,down}.sql
-│   │   └── 000002_add_monitor_status_check.{up,down}.sql
+│   │   ├── 000002_add_monitor_status_check.{up,down}.sql
+│   │   └── 000003_add_notify_email.{up,down}.sql
 │   ├── sqlc/
 │   │   ├── db.go            # Generated DBTX interface + Queries struct
 │   │   ├── models.go        # Generated model types (User, Monitor, UserProvider)
@@ -43,6 +44,10 @@ backend_go/
 │   │   ├── monitors.sql.go  # Generated monitor queries
 │   │   └── queries_test.go  # Integration tests (requires running Postgres)
 │   └── sqlc.yaml            # sqlc codegen config
+├── notify/
+│   ├── notify.go            # Alerter interface (SendDownAlert, SendRecoveryAlert)
+│   ├── smtp.go              # SMTPAlerter — sends email alerts via net/smtp with PlainAuth
+│   └── smtp_test.go         # SMTP alerter unit tests
 ├── encrypt/
 │   └── encrypt.go           # AES-256-GCM encrypt/decrypt with TTL. Requires ENCRYPT_KEY or SESSION_SECRET.
 ├── static/
@@ -96,7 +101,7 @@ docker compose up --build
 - **Route pattern:** Auth routes are `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`. All provider-specific routes nest under `/auth/{provider}/`.
 - **Auth middleware:** `auth.RequireUser` wraps all `/api/` handlers. It reads the `watchemgo_user` session cookie, parses `SessionUser` from the stored JSON, and injects it into the request context via `context.WithValue`. Downstream handlers retrieve it with `auth.UserFromContext(ctx)`. `auth.ContextWithUser` is exported for testing only.
 - **User upsert on OAuth callback:** `callbackHandler` is a factory function taking `*pgxpool.Pool`. On callback, it calls `FindUserByProvider` — if no rows, it creates the user and links the provider in a single transaction (`CreateUser` + `LinkProvider`). The session stores the **DB UUID** as `user_id`, not the OAuth provider's ID.
-- **Handler struct pattern:** `handlers.ServerHandler` holds a `Querier` interface (subset of `*sqlc.Queries`). `handlers.HeartbeatHandler` holds a `HeartbeatQuerier` interface (`RecordHeartbeat`). Both handlers hold an optional `*StaleTimerManager` (nil-safe). `handlers.StaleTimerManager` holds a `TimerQuerier` interface (`UpdateMonitorStatus`, `GetActiveMonitorsWithPing`). This enables unit testing with mocks — no database or third-party mock library needed. Tests inject `auth.SessionUser` via `auth.ContextWithUser` and set path params via `r.SetPathValue()`.
+- **Handler struct pattern:** `handlers.ServerHandler` holds a `Querier` interface (subset of `*sqlc.Queries`). `handlers.HeartbeatHandler` holds a `HeartbeatQuerier` interface (`RecordHeartbeat`, `GetUserEmailByMonitorID`) and an optional `notify.Alerter` (nil-safe) for recovery alerts. Both handlers hold an optional `*StaleTimerManager` (nil-safe). `handlers.StaleTimerManager` holds a `TimerQuerier` interface (`UpdateMonitorStatus`, `GetActiveMonitorsWithPing`, `GetMonitorByID`, `GetUserEmailByMonitorID`) and an optional `notify.Alerter` (nil-safe) for down alerts. This enables unit testing with mocks — no database or third-party mock library needed. Tests inject `auth.SessionUser` via `auth.ContextWithUser` and set path params via `r.SetPathValue()`.
 - **Heartbeat endpoint:** `GET/POST /api/heartbeat` — unauthenticated, API key passed via `Authorization: Bearer <uuid>` header (not in URL path — keeps keys out of access logs, proxy logs, and referrer headers). Returns 404 for unknown keys, 500 for DB errors.
 - **Per-monitor stale timers:** `StaleTimerManager` in `handlers/timers.go` replaces the old global polling loop. Each active monitor gets a `time.AfterFunc` timer set to fire at `last_ping_at + interval_sec * (grace_period + 1)`. The first interval is the normal heartbeat window; `grace_period` is the number of *additional* missed intervals tolerated. Timers are scheduled/reset on heartbeat (`Ping`), rescheduled on update (`Update`), and cancelled on delete (`Delete`). On startup, `LoadExisting` queries `GetActiveMonitorsWithPing` and hydrates timers for all active monitors — already-stale ones fire immediately. On timer expiry, `UpdateMonitorStatus` marks the monitor `"down"` with the TOCTOU race guard (`LastPingAt`). If the DB call fails, the timer retries up to 3 times with 30s backoff; a heartbeat arriving between retries cancels the retry.
 - **Graceful shutdown:** On SIGINT/SIGTERM, `timerMgr.StopAll()` cancels all per-monitor timers, prevents new ones from being scheduled, and blocks (via `sync.WaitGroup`) until all in-flight timer callbacks complete — ensuring no goroutines are mid-DB-call when the pool closes. Then `srv.Shutdown()` drains HTTP requests, then `pool.Close()` closes the DB connection.
@@ -104,7 +109,8 @@ docker compose up --build
 - **CI/CD:** Pipeline: `build` (lint + test) → `build-images` (app + nginx in parallel via matrix) → `deploy-canary` → `deploy-remaining` (matrix over team members). All GitHub Actions are SHA-pinned for supply chain security. Docker builds use GHA layer cache (`cache-from: type=gha`). Images are tagged `:latest` + `:sha-<commit>` for rollback. A `concurrency` group prevents overlapping deploys. Secrets accessed dynamically via `secrets[format('{0}_VM_IP', matrix.env)]`.
 - **Migrations:** Schema is managed by embedded SQL migrations (`golang-migrate`), applied automatically on app startup via `db.RunMigrations()`. No manual `init.sql` needed on deploy — the legacy SCP + `psql` step has been removed from the deploy workflow. Note: prod originally used a manual `init.sql`, so 000001 is idempotent (`IF NOT EXISTS`) and 000002+ carry incremental changes.
 - **Query-level ownership:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = $N` in the WHERE clause. This enforces ownership at the data layer as defense in depth — even a handler bug can't allow cross-user mutation. `DeleteMonitor` uses `:execresult` so handlers can check `RowsAffected()` to distinguish "not found" from "deleted." `UpdateMonitorStatus` is intentionally unscoped — it's called by the per-monitor stale timer (a system action, not a user action). It includes a TOCTOU race guard (`AND (last_ping_at IS NULL OR last_ping_at <= $3)`) to prevent a stale check from overwriting a heartbeat that arrived between the staleness query and the status update.
-- **Notification channel selector (UI-only placeholder):** The Add/Edit Server modals include checkboxes for Email, Discord, and Slack notification channels. The frontend sends a `notify_channels` array in the JSON payload, but the backend's `serverRequest` struct ignores it. Selected channels are stored in `card.dataset.channels` for same-session edit round-trip only — no persistence yet. A future migration will add a `notify_channels` column to the `monitors` table and wire up the full stack.
+- **Email notifications:** The `notify` package defines the `Alerter` interface (`SendDownAlert`, `SendRecoveryAlert`) implemented by `SMTPAlerter` using `net/smtp` with `PlainAuth`. The alerter is injected into both `StaleTimerManager` (down alerts on timer expiry) and `HeartbeatHandler` (recovery alerts when a down monitor receives a heartbeat). Both are nil-safe — if SMTP env vars are not set, the alerter is nil and no emails are sent. Alerts are best-effort: errors are logged but not retried. The `notify_email` boolean column on `monitors` (default true) controls per-monitor opt-in. The frontend sends `notify_channels: ["email"]` in the JSON payload; the backend's `serverRequest.notifyEmail()` extracts the email flag. Discord and Slack checkboxes are present in the UI but not yet wired to the backend.
+- **Recovery alerts via CTE:** `RecordHeartbeat` uses a CTE to capture `previous_status` before the UPDATE, returning it alongside the updated row. The heartbeat handler checks `previous_status == "down"` to trigger recovery alerts without a separate query.
 - **Path filters:** CI only runs when `backend_go/**`, `nginx/**`, or the workflow file itself changes.
 
 ## Environment Variables
@@ -119,6 +125,11 @@ Optional:
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL`
 - `GH_CLIENT_ID`, `GH_CLIENT_SECRET`, `GH_CALLBACK_URL`
 - `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET`, `DISCORD_CALLBACK_URL`
+- `SMTP_HOST` — SMTP server hostname (e.g., `smtp.gmail.com`). Email alerts disabled if not set.
+- `SMTP_PORT` — SMTP server port (e.g., `587`)
+- `SMTP_USER` — SMTP username
+- `SMTP_PASS` — SMTP password (e.g., Gmail app password)
+- `SMTP_FROM` — sender email address
 
 ---
 
@@ -163,3 +174,7 @@ Before making code changes, review the plan thoroughly. For every issue or recom
 
 - Do not assume priorities on timeline or scale.
 - After each section, pause and ask for feedback before moving on.
+
+
+The following list are mistakes that have been made by Claude, and should be read so it won't be repeated
+- Do not use any sleep function in the CI
