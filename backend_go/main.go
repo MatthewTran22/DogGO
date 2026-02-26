@@ -87,6 +87,9 @@ func main() {
 		Alerter:   alerter,
 		MaxJitter: 5 * time.Second,
 	}
+	sweepCtx, sweepCancel := context.WithCancel(context.Background())
+	defer sweepCancel()
+	hb.StartLimiterSweep(sweepCtx)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -142,6 +145,9 @@ func main() {
 	<-sigChan
 
 	log.Println("Shutting down gracefully...")
+
+	// Stop the rate-limiter sweep goroutine.
+	sweepCancel()
 
 	// Stop all per-monitor stale timers before draining HTTP requests
 	// and closing the pool.
@@ -324,4 +330,3 @@ func meHandler(w http.ResponseWriter, r *http.Request) {
 		log.Printf("meHandler: failed to write response: %v", err)
 	}
 }
-

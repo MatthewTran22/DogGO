@@ -10,6 +10,7 @@ require (
 	github.com/joho/godotenv v1.5.1
 	github.com/markbates/goth v1.82.0
 	github.com/stretchr/testify v1.9.0
+	golang.org/x/time v0.12.0
 )
 
 require (
