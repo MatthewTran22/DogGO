@@ -38,7 +38,7 @@ func NewSMTPAlerter(host, port, user, pass, from string) *SMTPAlerter {
 // SendDownAlert sends an email alert indicating a monitor is down.
 func (s *SMTPAlerter) SendDownAlert(ctx context.Context, monitorName, toEmail string) error {
 	return s.send(ctx, toEmail,
-		fmt.Sprintf("WatchEmGo Alert: %s is DOWN", sanitizeHeader(monitorName)),
+		fmt.Sprintf("dogGO Alert: %s is DOWN", sanitizeHeader(monitorName)),
 		fmt.Sprintf(
 			"Monitor \"%s\" has stopped sending heartbeats and has been marked as DOWN.\r\n\r\n"+
 				"Detected at: %s\r\n\r\n"+
@@ -52,7 +52,7 @@ func (s *SMTPAlerter) SendDownAlert(ctx context.Context, monitorName, toEmail st
 // SendRecoveryAlert sends an email alert indicating a monitor has recovered.
 func (s *SMTPAlerter) SendRecoveryAlert(ctx context.Context, monitorName, toEmail string) error {
 	return s.send(ctx, toEmail,
-		fmt.Sprintf("WatchEmGo Recovery: %s is back online", sanitizeHeader(monitorName)),
+		fmt.Sprintf("dogGO Recovery: %s is back online", sanitizeHeader(monitorName)),
 		fmt.Sprintf(
 			"Monitor \"%s\" is back online and sending heartbeats again.\r\n\r\n"+
 				"Recovered at: %s\r\n",
