@@ -15,10 +15,25 @@ WHERE id = $1 AND user_id = $2;
 SELECT * FROM monitors
 WHERE api_key = $1;
 
--- name: ListMonitorsByUserID :many
+-- name: ListMonitorsByUserIDByCreated :many
 SELECT *, count(*) OVER() AS total_count FROM monitors
 WHERE user_id = $1
+  AND (@search::text = '' OR name ILIKE '%' || @search::text || '%')
 ORDER BY created_at DESC
+LIMIT $2 OFFSET $3;
+
+-- name: ListMonitorsByUserIDByName :many
+SELECT *, count(*) OVER() AS total_count FROM monitors
+WHERE user_id = $1
+  AND (@search::text = '' OR name ILIKE '%' || @search::text || '%')
+ORDER BY name ASC, created_at DESC
+LIMIT $2 OFFSET $3;
+
+-- name: ListMonitorsByUserIDByStatus :many
+SELECT *, count(*) OVER() AS total_count FROM monitors
+WHERE user_id = $1
+  AND (@search::text = '' OR name ILIKE '%' || @search::text || '%')
+ORDER BY CASE status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at DESC
 LIMIT $2 OFFSET $3;
 
 -- name: UpdateMonitor :one

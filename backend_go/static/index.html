@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>DogGO - Server Monitor</title>
+  <title>DogGO - Service Monitor</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -56,10 +56,16 @@
     </header>
 
     <div class="section-header">
-      <h2 class="section-title">Your Servers</h2>
+      <h2 class="section-title">Your Services</h2>
       <div class="section-header-actions">
+        <input type="text" id="search-input" class="search-input" placeholder="Search services..." oninput="onSearchInput()">
+        <select id="sort-select" class="sort-select" onchange="onSortChange()">
+          <option value="created">Newest first</option>
+          <option value="name">Name (A-Z)</option>
+          <option value="status">Status</option>
+        </select>
         <button class="btn-add" onclick="openQuickstartModal()">Quick Start</button>
-        <button class="btn-add" onclick="openAddModal()">+ Add Server</button>
+        <button class="btn-add" onclick="openAddModal()">+ Add Service</button>
       </div>
     </div>
 
@@ -72,10 +78,10 @@
     <div class="modal">
       <!-- Form state -->
       <div id="modal-form">
-        <div class="modal-title">Add Server</div>
+        <div class="modal-title">Add Service</div>
 
         <div class="form-group">
-          <label for="srv-name">Server Name</label>
+          <label for="srv-name">Service Name</label>
           <input type="text" id="srv-name" placeholder="e.g. prod-api" required>
         </div>
 
@@ -138,13 +144,13 @@
   <!-- ── Delete Confirmation Modal ── -->
   <div id="delete-overlay" class="modal-overlay" onclick="onDeleteOverlayClick(event)">
     <div class="modal">
-      <div class="modal-title delete-title">Delete Server</div>
+      <div class="modal-title delete-title">Delete Service</div>
       <p class="delete-warning">
         This will permanently delete <strong id="delete-server-name"></strong> and all its monitoring history.
         This action cannot be undone.
       </p>
       <div class="form-group">
-        <label for="delete-confirm-input">Type the server name to confirm:</label>
+        <label for="delete-confirm-input">Type the service name to confirm:</label>
         <input type="text" id="delete-confirm-input" oninput="validateDeleteInput()" autocomplete="off">
       </div>
       <div id="delete-error" class="form-error"></div>
@@ -192,10 +198,10 @@
   <!-- ── Edit Server Modal ── -->
   <div id="edit-overlay" class="modal-overlay" onclick="onEditOverlayClick(event)">
     <div class="modal">
-      <div class="modal-title">Edit Server</div>
+      <div class="modal-title">Edit Service</div>
 
       <div class="form-group">
-        <label for="edit-name">Server Name</label>
+        <label for="edit-name">Service Name</label>
         <input type="text" id="edit-name" required>
       </div>
 
@@ -239,7 +245,7 @@
   <div id="quickstart-overlay" class="modal-overlay" onclick="onQuickstartOverlayClick(event)">
     <div class="modal quickstart-modal">
       <div class="modal-title">Quick Start</div>
-      <p class="quickstart-intro">Send a heartbeat from your server using any HTTP client. Replace <code>YOUR_API_KEY</code> with the key shown after creating a server.</p>
+      <p class="quickstart-intro">Send a heartbeat from your service using any HTTP client. Replace <code>YOUR_API_KEY</code> with the key shown after creating a service.</p>
 
       <div class="quickstart-tabs">
         <button class="quickstart-tab active" onclick="switchQuickstartTab(event, 'curl')">cURL</button>

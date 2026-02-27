@@ -268,17 +268,17 @@ func TestGetMonitorByAPIKey(t *testing.T) {
 	assert.Equal(t, created.Name, fetched.Name)
 }
 
-func TestListMonitorsByUserID(t *testing.T) {
+func TestListMonitorsByUserIDByCreated(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "mon-list@example.com")
+	user := createTestUser(t, q, "mon-list-created@example.com")
 	first := createTestMonitor(t, q, user.ID, "svc-1")
 	// Small sleep to ensure created_at ordering is deterministic.
 	time.Sleep(10 * time.Millisecond)
 	second := createTestMonitor(t, q, user.ID, "svc-2")
 
-	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+	rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
 		UserID: user.ID,
 		Limit:  10,
 		Offset: 0,
@@ -293,6 +293,198 @@ func TestListMonitorsByUserID(t *testing.T) {
 	// Window function should report the total count on every row.
 	assert.Equal(t, int64(2), rows[0].TotalCount)
 	assert.Equal(t, int64(2), rows[1].TotalCount)
+}
+
+func TestListMonitorsByUserIDByName(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-list-name@example.com")
+	createTestMonitor(t, q, user.ID, "charlie")
+	createTestMonitor(t, q, user.ID, "alpha")
+	createTestMonitor(t, q, user.ID, "bravo")
+
+	rows, err := q.ListMonitorsByUserIDByName(ctx, sqlc.ListMonitorsByUserIDByNameParams{
+		UserID: user.ID,
+		Limit:  10,
+		Offset: 0,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+
+	// ORDER BY name ASC
+	assert.Equal(t, "alpha", rows[0].Name)
+	assert.Equal(t, "bravo", rows[1].Name)
+	assert.Equal(t, "charlie", rows[2].Name)
+	assert.Equal(t, int64(3), rows[0].TotalCount)
+}
+
+func TestListMonitorsByUserIDByStatus(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-list-status@example.com")
+	pending := createTestMonitor(t, q, user.ID, "pending-svc")
+	active := createTestMonitor(t, q, user.ID, "active-svc")
+	down := createTestMonitor(t, q, user.ID, "down-svc")
+
+	// Activate the "active" monitor via heartbeat.
+	_, err := q.RecordHeartbeat(ctx, active.ApiKey)
+	require.NoError(t, err)
+
+	// Activate and then force "down" status on down-svc.
+	_, err = q.RecordHeartbeat(ctx, down.ApiKey)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", down.ID)
+	require.NoError(t, err)
+
+	rows, err := q.ListMonitorsByUserIDByStatus(ctx, sqlc.ListMonitorsByUserIDByStatusParams{
+		UserID: user.ID,
+		Limit:  10,
+		Offset: 0,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+
+	// ORDER BY: down(0) → active(1) → pending(2)
+	assert.Equal(t, down.ID, rows[0].ID)
+	assert.Equal(t, active.ID, rows[1].ID)
+	assert.Equal(t, pending.ID, rows[2].ID)
+}
+
+func TestListMonitorsByUserIDByCreated_Search(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-search@example.com")
+	createTestMonitor(t, q, user.ID, "prod-api")
+	createTestMonitor(t, q, user.ID, "staging-api")
+	createTestMonitor(t, q, user.ID, "db-replica")
+
+	tests := []struct {
+		name      string
+		search    string
+		wantCount int
+		wantNames []string // nil = don't check names
+	}{
+		{"empty returns all", "", 3, nil},
+		{"exact prefix", "prod", 1, []string{"prod-api"}},
+		{"substring match", "api", 2, []string{"prod-api", "staging-api"}},
+		{"case insensitive", "API", 2, []string{"prod-api", "staging-api"}},
+		{"no match", "nonexistent", 0, nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
+				UserID: user.ID,
+				Limit:  10,
+				Offset: 0,
+				Search: tt.search,
+			})
+			require.NoError(t, err)
+			assert.Len(t, rows, tt.wantCount)
+
+			if tt.wantCount > 0 {
+				assert.Equal(t, int64(tt.wantCount), rows[0].TotalCount, "total_count should reflect filtered count")
+			}
+
+			if tt.wantNames != nil {
+				names := make(map[string]bool)
+				for _, r := range rows {
+					names[r.Name] = true
+				}
+				for _, want := range tt.wantNames {
+					assert.True(t, names[want], "expected %q in results", want)
+				}
+			}
+		})
+	}
+}
+
+func TestListMonitorsByUserIDByName_SearchAndSort(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-name-search@example.com")
+	createTestMonitor(t, q, user.ID, "alpha-api")
+	createTestMonitor(t, q, user.ID, "bravo-api")
+	createTestMonitor(t, q, user.ID, "charlie-db")
+
+	// Search for "api" with name sort — should return alpha-api, bravo-api in A-Z order.
+	rows, err := q.ListMonitorsByUserIDByName(ctx, sqlc.ListMonitorsByUserIDByNameParams{
+		UserID: user.ID,
+		Limit:  10,
+		Offset: 0,
+		Search: "api",
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+
+	assert.Equal(t, "alpha-api", rows[0].Name)
+	assert.Equal(t, "bravo-api", rows[1].Name)
+	assert.Equal(t, int64(2), rows[0].TotalCount)
+}
+
+func TestListMonitorsByUserIDByCreated_Tiebreaker(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-tiebreaker@example.com")
+	first := createTestMonitor(t, q, user.ID, "svc-a")
+	time.Sleep(10 * time.Millisecond)
+	second := createTestMonitor(t, q, user.ID, "svc-b")
+	time.Sleep(10 * time.Millisecond)
+	third := createTestMonitor(t, q, user.ID, "svc-c")
+
+	rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
+		UserID: user.ID,
+		Limit:  10,
+		Offset: 0,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+
+	// ORDER BY created_at DESC — newest first.
+	assert.Equal(t, third.ID, rows[0].ID)
+	assert.Equal(t, second.ID, rows[1].ID)
+	assert.Equal(t, first.ID, rows[2].ID)
+}
+
+func TestListMonitorsByUserIDByCreated_SpecialCharSearch(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "mon-special@example.com")
+	createTestMonitor(t, q, user.ID, "normal-svc")
+	pctMon := createTestMonitor(t, q, user.ID, "100%-uptime")
+	underMon := createTestMonitor(t, q, user.ID, "prod_db")
+
+	t.Run("percent literal", func(t *testing.T) {
+		// Search for "%" — should only match "100%-uptime", not everything.
+		rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
+			UserID: user.ID,
+			Limit:  10,
+			Offset: 0,
+			Search: `\%`,
+		})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, pctMon.ID, rows[0].ID)
+	})
+
+	t.Run("underscore literal", func(t *testing.T) {
+		// Search for "_" — should only match "prod_db", not single-char wildcards.
+		rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
+			UserID: user.ID,
+			Limit:  10,
+			Offset: 0,
+			Search: `\_`,
+		})
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		assert.Equal(t, underMon.ID, rows[0].ID)
+	})
 }
 
 func TestUpdateMonitor(t *testing.T) {

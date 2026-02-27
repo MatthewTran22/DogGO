@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
@@ -22,7 +23,9 @@ import (
 // *sqlc.Queries satisfies this interface.
 type Querier interface {
 	CreateMonitor(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
-	ListMonitorsByUserID(ctx context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error)
+	ListMonitorsByUserIDByCreated(ctx context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error)
+	ListMonitorsByUserIDByName(ctx context.Context, arg sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error)
+	ListMonitorsByUserIDByStatus(ctx context.Context, arg sqlc.ListMonitorsByUserIDByStatusParams) ([]sqlc.ListMonitorsByUserIDByStatusRow, error)
 	GetMonitor(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error)
 	UpdateMonitor(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
 	DeleteMonitor(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
@@ -67,7 +70,21 @@ func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 	}
 }
 
-func rowToMonitorResponse(r sqlc.ListMonitorsByUserIDRow) monitorResponse {
+// listRow holds the fields common to all ListMonitorsByUserIDBy* row types.
+type listRow struct {
+	ID          uuid.UUID
+	UserID      uuid.UUID
+	Name        string
+	IntervalSec int32
+	GracePeriod int32
+	Status      string
+	LastPingAt  pgtype.Timestamptz
+	CreatedAt   time.Time
+	NotifyEmail bool
+	TotalCount  int64
+}
+
+func listRowToResponse(r listRow) monitorResponse {
 	var lastPing *time.Time
 	if r.LastPingAt.Valid {
 		lastPing = &r.LastPingAt.Time
@@ -85,12 +102,106 @@ func rowToMonitorResponse(r sqlc.ListMonitorsByUserIDRow) monitorResponse {
 	}
 }
 
-func rowsToMonitorResponses(rows []sqlc.ListMonitorsByUserIDRow) []monitorResponse {
+func listRowsToResponses(rows []listRow) []monitorResponse {
 	out := make([]monitorResponse, len(rows))
 	for i, r := range rows {
-		out[i] = rowToMonitorResponse(r)
+		out[i] = listRowToResponse(r)
 	}
 	return out
+}
+
+// validSorts defines the allowed ?sort= values. Invalid values default to "created".
+var validSorts = map[string]bool{
+	"created": true,
+	"name":    true,
+	"status":  true,
+}
+
+// escapeILIKE escapes ILIKE metacharacters (%, _, \) so user input is treated
+// as literal text when passed to a SQL ILIKE clause.
+func escapeILIKE(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
+// listMonitors dispatches to the correct sort query and normalises the result
+// into a uniform []listRow. Returns the rows and an error.
+func (h *ServerHandler) listMonitors(ctx context.Context, uid uuid.UUID, sort, search string, limit, offset int32) ([]listRow, error) {
+	switch sort {
+	case "name":
+		rows, err := h.Queries.ListMonitorsByUserIDByName(ctx, sqlc.ListMonitorsByUserIDByNameParams{
+			UserID: uid, Limit: limit, Offset: offset, Search: search,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]listRow, len(rows))
+		for i, r := range rows {
+			out[i] = listRow{
+				ID:          r.ID,
+				UserID:      r.UserID,
+				Name:        r.Name,
+				IntervalSec: r.IntervalSec,
+				GracePeriod: r.GracePeriod,
+				Status:      r.Status,
+				LastPingAt:  r.LastPingAt,
+				CreatedAt:   r.CreatedAt,
+				NotifyEmail: r.NotifyEmail,
+				TotalCount:  r.TotalCount,
+			}
+		}
+		return out, nil
+
+	case "status":
+		rows, err := h.Queries.ListMonitorsByUserIDByStatus(ctx, sqlc.ListMonitorsByUserIDByStatusParams{
+			UserID: uid, Limit: limit, Offset: offset, Search: search,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]listRow, len(rows))
+		for i, r := range rows {
+			out[i] = listRow{
+				ID:          r.ID,
+				UserID:      r.UserID,
+				Name:        r.Name,
+				IntervalSec: r.IntervalSec,
+				GracePeriod: r.GracePeriod,
+				Status:      r.Status,
+				LastPingAt:  r.LastPingAt,
+				CreatedAt:   r.CreatedAt,
+				NotifyEmail: r.NotifyEmail,
+				TotalCount:  r.TotalCount,
+			}
+		}
+		return out, nil
+
+	default: // "created"
+		rows, err := h.Queries.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
+			UserID: uid, Limit: limit, Offset: offset, Search: search,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]listRow, len(rows))
+		for i, r := range rows {
+			out[i] = listRow{
+				ID:          r.ID,
+				UserID:      r.UserID,
+				Name:        r.Name,
+				IntervalSec: r.IntervalSec,
+				GracePeriod: r.GracePeriod,
+				Status:      r.Status,
+				LastPingAt:  r.LastPingAt,
+				CreatedAt:   r.CreatedAt,
+				NotifyEmail: r.NotifyEmail,
+				TotalCount:  r.TotalCount,
+			}
+		}
+		return out, nil
+	}
 }
 
 type serverRequest struct {
@@ -239,11 +350,14 @@ func (h *ServerHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := int32((page - 1) * perPage)
 
-	rows, err := h.Queries.ListMonitorsByUserID(r.Context(), sqlc.ListMonitorsByUserIDParams{
-		UserID: uid,
-		Limit:  perPage,
-		Offset: offset,
-	})
+	sort := r.URL.Query().Get("sort")
+	if !validSorts[sort] {
+		sort = "created"
+	}
+
+	search := escapeILIKE(strings.TrimSpace(r.URL.Query().Get("search")))
+
+	rows, err := h.listMonitors(r.Context(), uid, sort, search, perPage, offset)
 	if err != nil {
 		http.Error(w, "failed to list monitors", http.StatusInternalServerError)
 		return
@@ -255,7 +369,7 @@ func (h *ServerHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, listResponse{
-		Servers: rowsToMonitorResponses(rows),
+		Servers: listRowsToResponses(rows),
 		Total:   total,
 		Page:    page,
 		PerPage: perPage,

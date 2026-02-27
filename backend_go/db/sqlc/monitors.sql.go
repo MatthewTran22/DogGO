@@ -190,20 +190,22 @@ func (q *Queries) GetUserEmailByMonitorID(ctx context.Context, id uuid.UUID) (st
 	return email, err
 }
 
-const listMonitorsByUserID = `-- name: ListMonitorsByUserID :many
+const listMonitorsByUserIDByCreated = `-- name: ListMonitorsByUserIDByCreated :many
 SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, count(*) OVER() AS total_count FROM monitors
 WHERE user_id = $1
+  AND ($4::text = '' OR name ILIKE '%' || $4::text || '%')
 ORDER BY created_at DESC
 LIMIT $2 OFFSET $3
 `
 
-type ListMonitorsByUserIDParams struct {
+type ListMonitorsByUserIDByCreatedParams struct {
 	UserID uuid.UUID `json:"user_id"`
 	Limit  int32     `json:"limit"`
 	Offset int32     `json:"offset"`
+	Search string    `json:"search"`
 }
 
-type ListMonitorsByUserIDRow struct {
+type ListMonitorsByUserIDByCreatedRow struct {
 	ID          uuid.UUID          `json:"id"`
 	ApiKey      uuid.UUID          `json:"api_key"`
 	UserID      uuid.UUID          `json:"user_id"`
@@ -217,15 +219,152 @@ type ListMonitorsByUserIDRow struct {
 	TotalCount  int64              `json:"total_count"`
 }
 
-func (q *Queries) ListMonitorsByUserID(ctx context.Context, arg ListMonitorsByUserIDParams) ([]ListMonitorsByUserIDRow, error) {
-	rows, err := q.db.Query(ctx, listMonitorsByUserID, arg.UserID, arg.Limit, arg.Offset)
+func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMonitorsByUserIDByCreatedParams) ([]ListMonitorsByUserIDByCreatedRow, error) {
+	rows, err := q.db.Query(ctx, listMonitorsByUserIDByCreated,
+		arg.UserID,
+		arg.Limit,
+		arg.Offset,
+		arg.Search,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListMonitorsByUserIDRow{}
+	items := []ListMonitorsByUserIDByCreatedRow{}
 	for rows.Next() {
-		var i ListMonitorsByUserIDRow
+		var i ListMonitorsByUserIDByCreatedRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ApiKey,
+			&i.UserID,
+			&i.Name,
+			&i.IntervalSec,
+			&i.GracePeriod,
+			&i.Status,
+			&i.LastPingAt,
+			&i.CreatedAt,
+			&i.NotifyEmail,
+			&i.TotalCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMonitorsByUserIDByName = `-- name: ListMonitorsByUserIDByName :many
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, count(*) OVER() AS total_count FROM monitors
+WHERE user_id = $1
+  AND ($4::text = '' OR name ILIKE '%' || $4::text || '%')
+ORDER BY name ASC, created_at DESC
+LIMIT $2 OFFSET $3
+`
+
+type ListMonitorsByUserIDByNameParams struct {
+	UserID uuid.UUID `json:"user_id"`
+	Limit  int32     `json:"limit"`
+	Offset int32     `json:"offset"`
+	Search string    `json:"search"`
+}
+
+type ListMonitorsByUserIDByNameRow struct {
+	ID          uuid.UUID          `json:"id"`
+	ApiKey      uuid.UUID          `json:"api_key"`
+	UserID      uuid.UUID          `json:"user_id"`
+	Name        string             `json:"name"`
+	IntervalSec int32              `json:"interval_sec"`
+	GracePeriod int32              `json:"grace_period"`
+	Status      string             `json:"status"`
+	LastPingAt  pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt   time.Time          `json:"created_at"`
+	NotifyEmail bool               `json:"notify_email"`
+	TotalCount  int64              `json:"total_count"`
+}
+
+func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonitorsByUserIDByNameParams) ([]ListMonitorsByUserIDByNameRow, error) {
+	rows, err := q.db.Query(ctx, listMonitorsByUserIDByName,
+		arg.UserID,
+		arg.Limit,
+		arg.Offset,
+		arg.Search,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMonitorsByUserIDByNameRow{}
+	for rows.Next() {
+		var i ListMonitorsByUserIDByNameRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ApiKey,
+			&i.UserID,
+			&i.Name,
+			&i.IntervalSec,
+			&i.GracePeriod,
+			&i.Status,
+			&i.LastPingAt,
+			&i.CreatedAt,
+			&i.NotifyEmail,
+			&i.TotalCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listMonitorsByUserIDByStatus = `-- name: ListMonitorsByUserIDByStatus :many
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, count(*) OVER() AS total_count FROM monitors
+WHERE user_id = $1
+  AND ($4::text = '' OR name ILIKE '%' || $4::text || '%')
+ORDER BY CASE status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at DESC
+LIMIT $2 OFFSET $3
+`
+
+type ListMonitorsByUserIDByStatusParams struct {
+	UserID uuid.UUID `json:"user_id"`
+	Limit  int32     `json:"limit"`
+	Offset int32     `json:"offset"`
+	Search string    `json:"search"`
+}
+
+type ListMonitorsByUserIDByStatusRow struct {
+	ID          uuid.UUID          `json:"id"`
+	ApiKey      uuid.UUID          `json:"api_key"`
+	UserID      uuid.UUID          `json:"user_id"`
+	Name        string             `json:"name"`
+	IntervalSec int32              `json:"interval_sec"`
+	GracePeriod int32              `json:"grace_period"`
+	Status      string             `json:"status"`
+	LastPingAt  pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt   time.Time          `json:"created_at"`
+	NotifyEmail bool               `json:"notify_email"`
+	TotalCount  int64              `json:"total_count"`
+}
+
+func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMonitorsByUserIDByStatusParams) ([]ListMonitorsByUserIDByStatusRow, error) {
+	rows, err := q.db.Query(ctx, listMonitorsByUserIDByStatus,
+		arg.UserID,
+		arg.Limit,
+		arg.Offset,
+		arg.Search,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMonitorsByUserIDByStatusRow{}
+	for rows.Next() {
+		var i ListMonitorsByUserIDByStatusRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.ApiKey,

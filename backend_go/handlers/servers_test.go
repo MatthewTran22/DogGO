@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -25,20 +26,30 @@ import (
 // --- mock ---
 
 type mockQuerier struct {
-	createMonitorFn      func(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
-	listMonitorsByUserFn func(ctx context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error)
-	getMonitorFn         func(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error)
-	updateMonitorFn      func(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
-	deleteMonitorFn      func(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
-	rotateAPIKeyFn       func(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
+	createMonitorFn          func(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
+	listByCreatedFn          func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error)
+	listByNameFn             func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error)
+	listByStatusFn           func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByStatusParams) ([]sqlc.ListMonitorsByUserIDByStatusRow, error)
+	getMonitorFn             func(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error)
+	updateMonitorFn          func(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
+	deleteMonitorFn          func(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
+	rotateAPIKeyFn           func(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
 }
 
 func (m *mockQuerier) CreateMonitor(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
 	return m.createMonitorFn(ctx, arg)
 }
 
-func (m *mockQuerier) ListMonitorsByUserID(ctx context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
-	return m.listMonitorsByUserFn(ctx, arg)
+func (m *mockQuerier) ListMonitorsByUserIDByCreated(ctx context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+	return m.listByCreatedFn(ctx, arg)
+}
+
+func (m *mockQuerier) ListMonitorsByUserIDByName(ctx context.Context, arg sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error) {
+	return m.listByNameFn(ctx, arg)
+}
+
+func (m *mockQuerier) ListMonitorsByUserIDByStatus(ctx context.Context, arg sqlc.ListMonitorsByUserIDByStatusParams) ([]sqlc.ListMonitorsByUserIDByStatusRow, error) {
+	return m.listByStatusFn(ctx, arg)
 }
 
 func (m *mockQuerier) GetMonitor(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error) {
@@ -76,8 +87,8 @@ func sampleMonitor(uid uuid.UUID) sqlc.Monitor {
 	}
 }
 
-func sampleRow(uid uuid.UUID, totalCount int64) sqlc.ListMonitorsByUserIDRow {
-	return sqlc.ListMonitorsByUserIDRow{
+func sampleCreatedRow(uid uuid.UUID, totalCount int64) sqlc.ListMonitorsByUserIDByCreatedRow {
+	return sqlc.ListMonitorsByUserIDByCreatedRow{
 		ID:          uuid.New(),
 		ApiKey:      uuid.New(),
 		UserID:      uid,
@@ -240,9 +251,9 @@ func TestCreate_NoAuth(t *testing.T) {
 // --- List tests ---
 
 func TestList_Success(t *testing.T) {
-	rows := []sqlc.ListMonitorsByUserIDRow{sampleRow(testUserID, 2), sampleRow(testUserID, 2)}
+	rows := []sqlc.ListMonitorsByUserIDByCreatedRow{sampleCreatedRow(testUserID, 2), sampleCreatedRow(testUserID, 2)}
 	mock := &mockQuerier{
-		listMonitorsByUserFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+		listByCreatedFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
 			assert.Equal(t, testUserID, arg.UserID)
 			assert.Equal(t, int32(5), arg.Limit)
 			assert.Equal(t, int32(0), arg.Offset)
@@ -270,10 +281,10 @@ func TestList_Success(t *testing.T) {
 
 func TestList_Pagination(t *testing.T) {
 	mock := &mockQuerier{
-		listMonitorsByUserFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+		listByCreatedFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
 			assert.Equal(t, int32(5), arg.Limit)
 			assert.Equal(t, int32(10), arg.Offset, "page 3 should offset by 10")
-			return []sqlc.ListMonitorsByUserIDRow{sampleRow(testUserID, 25)}, nil
+			return []sqlc.ListMonitorsByUserIDByCreatedRow{sampleCreatedRow(testUserID, 25)}, nil
 		},
 	}
 	h := &ServerHandler{Queries: mock}
@@ -293,9 +304,9 @@ func TestList_Pagination(t *testing.T) {
 
 func TestList_InvalidPage(t *testing.T) {
 	mock := &mockQuerier{
-		listMonitorsByUserFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+		listByCreatedFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
 			assert.Equal(t, int32(0), arg.Offset, "invalid page should default to page 1")
-			return []sqlc.ListMonitorsByUserIDRow{}, nil
+			return []sqlc.ListMonitorsByUserIDByCreatedRow{}, nil
 		},
 	}
 	h := &ServerHandler{Queries: mock}
@@ -313,8 +324,8 @@ func TestList_InvalidPage(t *testing.T) {
 
 func TestList_Empty(t *testing.T) {
 	mock := &mockQuerier{
-		listMonitorsByUserFn: func(context.Context, sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
-			return []sqlc.ListMonitorsByUserIDRow{}, nil
+		listByCreatedFn: func(context.Context, sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+			return []sqlc.ListMonitorsByUserIDByCreatedRow{}, nil
 		},
 	}
 	h := &ServerHandler{Queries: mock}
@@ -333,7 +344,7 @@ func TestList_Empty(t *testing.T) {
 
 func TestList_DBError(t *testing.T) {
 	mock := &mockQuerier{
-		listMonitorsByUserFn: func(context.Context, sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+		listByCreatedFn: func(context.Context, sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
 			return nil, fmt.Errorf("db down")
 		},
 	}
@@ -344,6 +355,82 @@ func TestList_DBError(t *testing.T) {
 	h.List(rec, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+}
+
+// --- Sort dispatch tests ---
+
+func TestList_SortDispatch(t *testing.T) {
+	tests := []struct {
+		name     string
+		sort     string
+		wantSort string // which mock should be called
+	}{
+		{"default (empty)", "", "created"},
+		{"explicit created", "created", "created"},
+		{"name", "name", "name"},
+		{"status", "status", "status"},
+		{"invalid defaults to created", "bogus", "created"},
+		{"unknown value defaults to created", "DROP_TABLE", "created"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			called := ""
+			mock := &mockQuerier{
+				listByCreatedFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+					called = "created"
+					return []sqlc.ListMonitorsByUserIDByCreatedRow{}, nil
+				},
+				listByNameFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error) {
+					called = "name"
+					return []sqlc.ListMonitorsByUserIDByNameRow{}, nil
+				},
+				listByStatusFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDByStatusParams) ([]sqlc.ListMonitorsByUserIDByStatusRow, error) {
+					called = "status"
+					return []sqlc.ListMonitorsByUserIDByStatusRow{}, nil
+				},
+			}
+			h := &ServerHandler{Queries: mock}
+
+			target := "/api/servers"
+			if tt.sort != "" {
+				target += "?sort=" + tt.sort
+			}
+			req := authReq(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			h.List(rec, req)
+
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, tt.wantSort, called, "expected %s query to be called", tt.wantSort)
+		})
+	}
+}
+
+func TestList_SortWithPagination(t *testing.T) {
+	mock := &mockQuerier{
+		listByNameFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error) {
+			assert.Equal(t, int32(5), arg.Limit)
+			assert.Equal(t, int32(10), arg.Offset, "page 3 should offset by 10")
+			return []sqlc.ListMonitorsByUserIDByNameRow{{
+				ID: uuid.New(), UserID: testUserID, Name: "alpha",
+				IntervalSec: 60, GracePeriod: 3, Status: "pending",
+				CreatedAt: time.Now().UTC(), TotalCount: 15,
+			}}, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers?sort=name&page=3", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got listResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Equal(t, 3, got.Page)
+	assert.Equal(t, int64(15), got.Total)
+	assert.Len(t, got.Servers, 1)
 }
 
 // --- Get tests ---
@@ -745,7 +832,7 @@ func TestUpdate_DBError(t *testing.T) {
 
 func TestList_NilFromDB(t *testing.T) {
 	mock := &mockQuerier{
-		listMonitorsByUserFn: func(context.Context, sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
+		listByCreatedFn: func(context.Context, sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
 			return nil, nil
 		},
 	}
@@ -1158,13 +1245,86 @@ func TestGet_ReturnsNotifyEmail(t *testing.T) {
 	assert.True(t, got.NotifyEmail)
 }
 
+// --- Search tests ---
+
+func TestList_SearchParam(t *testing.T) {
+	mock := &mockQuerier{
+		listByCreatedFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+			assert.Equal(t, "prod", arg.Search, "search param should be passed to query")
+			return []sqlc.ListMonitorsByUserIDByCreatedRow{}, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers?search=prod", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestList_SearchWithSortAndPagination(t *testing.T) {
+	mock := &mockQuerier{
+		listByNameFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error) {
+			assert.Equal(t, "api", arg.Search, "search param should be passed to name query")
+			assert.Equal(t, int32(5), arg.Limit)
+			assert.Equal(t, int32(5), arg.Offset, "page 2 should offset by 5")
+			return []sqlc.ListMonitorsByUserIDByNameRow{}, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers?search=api&sort=name&page=2", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestList_SearchTrimmed(t *testing.T) {
+	mock := &mockQuerier{
+		listByCreatedFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+			assert.Equal(t, "prod", arg.Search, "search param should be trimmed")
+			return []sqlc.ListMonitorsByUserIDByCreatedRow{}, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers?search=%20prod%20", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestList_EmptySearchReturnsAll(t *testing.T) {
+	rows := []sqlc.ListMonitorsByUserIDByCreatedRow{sampleCreatedRow(testUserID, 2), sampleCreatedRow(testUserID, 2)}
+	mock := &mockQuerier{
+		listByCreatedFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+			assert.Equal(t, "", arg.Search, "empty search should pass empty string")
+			return rows, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got listResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Len(t, got.Servers, 2)
+}
+
 func TestList_ReturnsNotifyEmail(t *testing.T) {
-	row := sampleRow(testUserID, 1)
+	row := sampleCreatedRow(testUserID, 1)
 	row.NotifyEmail = true
 
 	mock := &mockQuerier{
-		listMonitorsByUserFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
-			return []sqlc.ListMonitorsByUserIDRow{row}, nil
+		listByCreatedFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+			return []sqlc.ListMonitorsByUserIDByCreatedRow{row}, nil
 		},
 	}
 	h := &ServerHandler{Queries: mock}
@@ -1179,4 +1339,39 @@ func TestList_ReturnsNotifyEmail(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	require.Len(t, got.Servers, 1)
 	assert.True(t, got.Servers[0].NotifyEmail)
+}
+
+// --- ILIKE escaping tests ---
+
+func TestList_SearchEscapesILIKEChars(t *testing.T) {
+	tests := []struct {
+		name       string
+		search     string
+		wantSearch string
+	}{
+		{"percent escaped", "100%", `100\%`},
+		{"underscore escaped", "prod_db", `prod\_db`},
+		{"backslash escaped", `foo\bar`, `foo\\bar`},
+		{"all three", `50%_\x`, `50\%\_\\x`},
+		{"normal input unchanged", "prod-api", "prod-api"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := &mockQuerier{
+				listByCreatedFn: func(_ context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+					assert.Equal(t, tt.wantSearch, arg.Search, "ILIKE metacharacters should be escaped")
+					return []sqlc.ListMonitorsByUserIDByCreatedRow{}, nil
+				},
+			}
+			h := &ServerHandler{Queries: mock}
+
+			target := "/api/servers?search=" + url.QueryEscape(tt.search)
+			req := authReq(http.MethodGet, target, nil)
+			rec := httptest.NewRecorder()
+			h.List(rec, req)
+
+			assert.Equal(t, http.StatusOK, rec.Code)
+		})
+	}
 }

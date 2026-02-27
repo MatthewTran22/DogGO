@@ -5,6 +5,9 @@ let pendingRotate = null;
 let currentPage = 1;
 let totalServers = 0;
 let pollTimer = null;
+let currentSort = localStorage.getItem('watchemgo_sort') || 'created';
+let currentSearch = '';
+let searchDebounce = null;
 const POLL_INTERVAL = 10000;
 
 // ── Initialization ──
@@ -64,7 +67,34 @@ function showDashboard() {
   const provider = currentUser.provider || 'google';
   document.getElementById('dash-logout').href = '/auth/' + provider + '/logout';
 
+  document.getElementById('sort-select').value = currentSort;
+
+  currentSearch = '';
+  document.getElementById('search-input').value = '';
+
   fetchServers();
+}
+
+function onSortChange() {
+  currentSort = document.getElementById('sort-select').value;
+  localStorage.setItem('watchemgo_sort', currentSort);
+  currentPage = 1;
+  fetchServers();
+}
+
+function onSearchInput() {
+  if (searchDebounce) clearTimeout(searchDebounce);
+  searchDebounce = setTimeout(function() {
+    currentSearch = document.getElementById('search-input').value.trim();
+    currentPage = 1;
+    fetchServers();
+  }, 300);
+}
+
+function serverListURL() {
+  var url = '/api/servers?page=' + currentPage + '&sort=' + encodeURIComponent(currentSort);
+  if (currentSearch) url += '&search=' + encodeURIComponent(currentSearch);
+  return url;
 }
 
 // ── Polling ──
@@ -85,7 +115,7 @@ function startPolling() {
 
 async function pollAndDiff() {
   try {
-    const res = await fetch('/api/servers?page=' + currentPage);
+    const res = await fetch(serverListURL());
     if (res.status === 401) { stopPolling(); showLogin(); return; }
     if (!res.ok) return;
 
@@ -129,7 +159,7 @@ async function pollAndDiff() {
         fetchServers();
         return;
       }
-      listEl.innerHTML = '<div class="empty-state"><p>No servers yet.</p><p>Add one to get started monitoring.</p></div>';
+      listEl.innerHTML = '<div class="empty-state"><p>No services yet.</p><p>Add one to get started monitoring.</p></div>';
     }
 
     // Update total and pagination (skip rebuild if unchanged)
@@ -225,7 +255,7 @@ async function fetchServers(page) {
   if (oldPag) oldPag.remove();
 
   try {
-    const res = await fetch('/api/servers?page=' + currentPage);
+    const res = await fetch(serverListURL());
 
     if (res.status === 401) {
       stopPolling();
@@ -234,7 +264,7 @@ async function fetchServers(page) {
     }
 
     if (!res.ok) {
-      throw new Error('Server returned ' + res.status);
+      throw new Error('Service returned ' + res.status);
     }
 
     const data = await res.json();
@@ -248,7 +278,7 @@ async function fetchServers(page) {
         fetchServers();
         return;
       }
-      listEl.innerHTML = '<div class="empty-state"><p>No servers yet.</p><p>Add one to get started monitoring.</p></div>';
+      listEl.innerHTML = '<div class="empty-state"><p>No services yet.</p><p>Add one to get started monitoring.</p></div>';
       return;
     }
 
@@ -259,7 +289,7 @@ async function fetchServers(page) {
   } catch {
     listEl.innerHTML = '';
     errorEl.innerHTML =
-      '<div class="error-banner">Could not load servers. The API may still be under development.' +
+      '<div class="error-banner">Could not load services. The API may still be under development.' +
       '<button onclick="fetchServers()">Retry</button></div>';
   }
   startPolling();
@@ -382,7 +412,7 @@ async function submitAddServer() {
   const errorEl = document.getElementById('form-error');
 
   // Client-side validation
-  if (!name) return showFormError('Server name is required.');
+  if (!name) return showFormError('Service name is required.');
   if (!interval || interval < 10) return showFormError('Total interval must be at least 10 seconds.');
   if (!grace || grace < 1) return showFormError('Grace period must be at least 1.');
 
@@ -411,14 +441,14 @@ async function submitAddServer() {
 
     if (!res.ok) {
       const text = await res.text();
-      throw new Error(text || 'Failed to create server');
+      throw new Error(text || 'Failed to create service');
     }
 
     const server = await res.json();
     fetchServers(1);
     showTokenResult(server);
   } catch (err) {
-    showFormError(err.message || 'Could not create server. The API may still be under development.');
+    showFormError(err.message || 'Could not create service. The API may still be under development.');
     document.getElementById('btn-create').disabled = false;
   }
 }
@@ -433,7 +463,7 @@ function showTokenResult(server) {
   document.getElementById('modal-form').style.display = 'none';
   document.getElementById('modal-result').style.display = '';
 
-  document.getElementById('result-title').textContent = 'Server "' + escapeHTML(server.name) + '" created';
+  document.getElementById('result-title').textContent = 'Service "' + escapeHTML(server.name) + '" created';
   document.getElementById('result-url').textContent = server.api_key;
 }
 
@@ -512,7 +542,7 @@ async function confirmDeleteServer() {
 
     if (!res.ok) {
       const text = await res.text();
-      throw new Error(text || 'Failed to delete server');
+      throw new Error(text || 'Failed to delete service');
     }
 
     closeDeleteModal();
@@ -625,7 +655,7 @@ async function submitEditServer() {
   const grace = parseInt(document.getElementById('edit-grace').value, 10);
   const errorEl = document.getElementById('edit-error');
 
-  if (!name) return showEditError('Server name is required.');
+  if (!name) return showEditError('Service name is required.');
   if (!interval || interval < 10) return showEditError('Total interval must be at least 10 seconds.');
   if (!grace || grace < 1) return showEditError('Grace period must be at least 1.');
 
@@ -654,13 +684,13 @@ async function submitEditServer() {
 
     if (!res.ok) {
       const text = await res.text();
-      throw new Error(text || 'Failed to update server');
+      throw new Error(text || 'Failed to update service');
     }
 
     closeEditModal();
     fetchServers();
   } catch (err) {
-    showEditError(err.message || 'Could not update server.');
+    showEditError(err.message || 'Could not update service.');
     document.getElementById('btn-save-edit').disabled = false;
   }
 }

@@ -51,9 +51,9 @@ backend_go/
 ├── encrypt/
 │   └── encrypt.go           # AES-256-GCM encrypt/decrypt with TTL. Requires ENCRYPT_KEY or SESSION_SECRET.
 ├── static/
-│   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification channel checkboxes)
-│   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector)
-│   └── style.css            # Dark theme styles (includes .channel-group/.channel-option for notification checkboxes)
+│   ├── index.html           # Frontend HTML (login, dashboard, search input, sort dropdown, add/edit/delete/rotate-confirm/rotate modals, notification channel checkboxes)
+│   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, sort with localStorage persistence, search with debounce, keyboard shortcuts, channel selector)
+│   └── style.css            # Dark theme styles (includes .search-input, .sort-select, .channel-group/.channel-option for notification checkboxes)
 ├── Dockerfile               # Multi-stage Go build (stripped binary) → Alpine runtime
 ├── go.mod / go.sum
 ├── .golangci.yml            # golangci-lint config (revive only, mirrors revive.toml rules)
@@ -86,9 +86,8 @@ docker compose up -d postgres
 DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" \
   SESSION_SECRET=test go test -v -race ./db/sqlc/
 
-# Lint (CI uses golangci-lint; either works locally)
-golangci-lint run ./...
-# or: revive -config revive.toml -set_exit_status ./...
+# Lint (install once: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest)
+~/go/bin/golangci-lint run ./...
 
 # Docker compose (local)
 docker compose up --build
@@ -106,6 +105,7 @@ docker compose up --build
 - **Per-monitor stale timers:** `StaleTimerManager` in `handlers/timers.go` replaces the old global polling loop. Each active monitor gets a `time.AfterFunc` timer set to fire at `last_ping_at + interval_sec * (grace_period + 1)`. The first interval is the normal heartbeat window; `grace_period` is the number of *additional* missed intervals tolerated. Timers are scheduled/reset on heartbeat (`Ping`), rescheduled on update (`Update`), and cancelled on delete (`Delete`). On startup, `LoadExisting` queries `GetActiveMonitorsWithPing` and hydrates timers for all active monitors — already-stale ones fire immediately. On timer expiry, `UpdateMonitorStatus` marks the monitor `"down"` with the TOCTOU race guard (`LastPingAt`). If the DB call fails, the timer retries up to 3 times with 30s backoff; a heartbeat arriving between retries cancels the retry.
 - **Graceful shutdown:** On SIGINT/SIGTERM, `timerMgr.StopAll()` cancels all per-monitor timers, prevents new ones from being scheduled, and blocks (via `sync.WaitGroup`) until all in-flight timer callbacks complete — ensuring no goroutines are mid-DB-call when the pool closes. Then `srv.Shutdown()` drains HTTP requests, then `pool.Close()` closes the DB connection.
 - **API key one-time view:** `api_key` is only returned on Create (full `sqlc.Monitor`) and Rotate (explicit `api_key` field). List, Get, and Update return `monitorResponse` which deliberately omits `api_key`. Defense in depth — even if the frontend is compromised, the API won't leak keys on read operations.
+- **Sort and search options:** `GET /api/servers` supports `?sort=` with values: `created` (default, newest first), `name` (A-Z), `status` (down first). Invalid values silently default to `created`. Supports `?search=` for case-insensitive substring matching on monitor name via SQL `ILIKE` (empty string returns all; trimmed of whitespace). Implemented as 3 separate sqlc queries (`ListMonitorsByUserIDByCreated`, `ListMonitorsByUserIDByName`, `ListMonitorsByUserIDByStatus`) dispatched by `listMonitors()` in the handler. Each sort includes `created_at DESC` as a tiebreaker. The frontend persists the user's sort preference in `localStorage` and restores it on page load. Search is session-only (not persisted) with 300ms debounce.
 - **CI/CD:** Pipeline: `build` (lint + test) → `build-images` (app + nginx in parallel via matrix) → `deploy-canary` → `deploy-remaining` (matrix over team members). All GitHub Actions are SHA-pinned for supply chain security. Docker builds use GHA layer cache (`cache-from: type=gha`). Images are tagged `:latest` + `:sha-<commit>` for rollback. A `concurrency` group prevents overlapping deploys. Secrets accessed dynamically via `secrets[format('{0}_VM_IP', matrix.env)]`.
 - **Migrations:** Schema is managed by embedded SQL migrations (`golang-migrate`), applied automatically on app startup via `db.RunMigrations()`. No manual `init.sql` needed on deploy — the legacy SCP + `psql` step has been removed from the deploy workflow. Note: prod originally used a manual `init.sql`, so 000001 is idempotent (`IF NOT EXISTS`) and 000002+ carry incremental changes.
 - **Query-level ownership:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = $N` in the WHERE clause. This enforces ownership at the data layer as defense in depth — even a handler bug can't allow cross-user mutation. `DeleteMonitor` uses `:execresult` so handlers can check `RowsAffected()` to distinguish "not found" from "deleted." `UpdateMonitorStatus` is intentionally unscoped — it's called by the per-monitor stale timer (a system action, not a user action). It includes a TOCTOU race guard (`AND (last_ping_at IS NULL OR last_ping_at <= $3)`) to prevent a stale check from overwriting a heartbeat that arrived between the staleness query and the status update.

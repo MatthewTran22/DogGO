@@ -42,7 +42,7 @@ func (s *SMTPAlerter) SendDownAlert(ctx context.Context, monitorName, toEmail st
 		fmt.Sprintf(
 			"Monitor \"%s\" has stopped sending heartbeats and has been marked as DOWN.\r\n\r\n"+
 				"Detected at: %s\r\n\r\n"+
-				"Please check the status of your server.\r\n",
+				"Please check the status of your service.\r\n",
 			sanitizeHeader(monitorName),
 			time.Now().UTC().Format("Mon, Jan 2 2006 at 3:04 PM UTC"),
 		),

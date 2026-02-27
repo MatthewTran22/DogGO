@@ -179,6 +179,62 @@ body {
   gap: 8px;
 }
 
+.search-input {
+  padding: 10px 14px 10px 34px;
+  border: 1px solid #333;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  outline: none;
+  transition: all 0.2s ease;
+  width: 180px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='%23888' viewBox='0 0 24 24'%3E%3Cpath d='M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: 10px center;
+}
+
+.search-input::placeholder {
+  color: var(--text-dim);
+}
+
+.search-input:hover {
+  background-color: #252525;
+  border-color: var(--accent-green);
+}
+
+.search-input:focus {
+  border-color: var(--accent-green);
+}
+
+.sort-select {
+  padding: 10px 32px 10px 14px;
+  border: 1px solid #333;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%23888' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  outline: none;
+}
+
+.sort-select:hover {
+  background-color: #252525;
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+
+.sort-select:focus {
+  border-color: var(--accent-green);
+}
+
 /* Server list */
 .server-list {
   display: flex;
@@ -793,7 +849,9 @@ body {
   .server-url-row { padding-left: 0; }
   .server-url { max-width: 100%; font-size: 11px; }
 
-  .section-header-actions { width: 100%; justify-content: flex-end; }
+  .section-header-actions { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .search-input { width: 100%; }
+  .sort-select { width: 100%; }
 
   .quickstart-modal { width: 95vw; padding: 24px 16px; }
   .quickstart-tabs { flex-wrap: wrap; gap: 0; }
