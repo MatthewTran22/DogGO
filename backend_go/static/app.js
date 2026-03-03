@@ -120,6 +120,7 @@ async function pollAndDiff() {
     if (!res.ok) return;
 
     const data = await res.json();
+    updateMonitorUsage(data);
     const servers = data.servers || [];
     const listEl = document.getElementById('server-list');
 
@@ -269,6 +270,7 @@ async function fetchServers(page) {
 
     const data = await res.json();
     totalServers = data.total;
+    updateMonitorUsage(data);
     const servers = data.servers;
 
     if (!servers || servers.length === 0) {
@@ -895,6 +897,33 @@ function timeAgo(timestamp) {
   const d = Math.floor(diff / 86400);
   const h = Math.floor((diff % 86400) / 3600);
   return h > 0 ? d + 'd ' + h + 'h ago' : d + 'd ago';
+}
+
+function updateMonitorUsage(data) {
+  const el = document.getElementById('monitor-usage');
+  const addBtn = document.getElementById('btn-add-service');
+  const count = data.monitor_count;
+  el.classList.remove('warn', 'full');
+  if (data.monitor_limit == null) {
+    el.textContent = count + (count === 1 ? ' monitor' : ' monitors');
+    addBtn.disabled = false;
+    addBtn.title = '';
+  } else {
+    const limit = data.monitor_limit;
+    el.textContent = count + ' / ' + limit + ' monitors';
+    if (count >= limit) {
+      el.classList.add('full');
+      addBtn.disabled = true;
+      addBtn.title = 'Monitor limit reached (' + limit + '/' + limit + ')';
+    } else {
+      addBtn.disabled = false;
+      addBtn.title = '';
+      if (count >= limit * 0.8) {
+        el.classList.add('warn');
+      }
+    }
+  }
+  el.classList.add('show');
 }
 
 function copyText(elementId) {

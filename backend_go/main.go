@@ -109,7 +109,7 @@ func main() {
 	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
 
 	// Server management routes (authenticated)
-	servers := &handlers.ServerHandler{Queries: queries, Timers: timerMgr}
+	servers := &handlers.ServerHandler{Queries: queries, Timers: timerMgr, Pool: pool}
 	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
 	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
 	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))

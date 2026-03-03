@@ -75,3 +75,16 @@ UPDATE monitors
 SET status = $2
 WHERE id = $1
   AND (last_ping_at IS NULL OR last_ping_at <= $3);
+
+-- name: CheckMonitorLimit :one
+SELECT u.monitor_limit,
+       (SELECT count(*) FROM monitors WHERE user_id = u.id)::int AS monitor_count
+FROM users u
+WHERE u.id = $1
+FOR UPDATE OF u;
+
+-- name: GetMonitorUsage :one
+SELECT u.monitor_limit,
+       (SELECT count(*) FROM monitors WHERE user_id = u.id)::int AS monitor_count
+FROM users u
+WHERE u.id = $1;

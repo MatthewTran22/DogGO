@@ -26,6 +26,8 @@ import (
 // --- mock ---
 
 type mockQuerier struct {
+	checkMonitorLimitFn      func(ctx context.Context, userID uuid.UUID) (sqlc.CheckMonitorLimitRow, error)
+	getMonitorUsageFn        func(ctx context.Context, userID uuid.UUID) (sqlc.GetMonitorUsageRow, error)
 	createMonitorFn          func(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
 	listByCreatedFn          func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error)
 	listByNameFn             func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error)
@@ -34,6 +36,20 @@ type mockQuerier struct {
 	updateMonitorFn          func(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
 	deleteMonitorFn          func(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
 	rotateAPIKeyFn           func(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
+}
+
+func (m *mockQuerier) CheckMonitorLimit(ctx context.Context, userID uuid.UUID) (sqlc.CheckMonitorLimitRow, error) {
+	if m.checkMonitorLimitFn != nil {
+		return m.checkMonitorLimitFn(ctx, userID)
+	}
+	return sqlc.CheckMonitorLimitRow{MonitorCount: 0}, nil
+}
+
+func (m *mockQuerier) GetMonitorUsage(ctx context.Context, userID uuid.UUID) (sqlc.GetMonitorUsageRow, error) {
+	if m.getMonitorUsageFn != nil {
+		return m.getMonitorUsageFn(ctx, userID)
+	}
+	return sqlc.GetMonitorUsageRow{MonitorCount: 1}, nil
 }
 
 func (m *mockQuerier) CreateMonitor(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
@@ -137,11 +153,29 @@ func validBody() serverRequest {
 	}
 }
 
+// unlimitedUser returns a CheckMonitorLimitFn that allows unlimited monitors (NULL limit).
+func unlimitedUser(count int32) func(context.Context, uuid.UUID) (sqlc.CheckMonitorLimitRow, error) {
+	return func(context.Context, uuid.UUID) (sqlc.CheckMonitorLimitRow, error) {
+		return sqlc.CheckMonitorLimitRow{MonitorCount: count}, nil
+	}
+}
+
+// limitedUser returns a CheckMonitorLimitFn with a specific limit and count.
+func limitedUser(limit, count int32) func(context.Context, uuid.UUID) (sqlc.CheckMonitorLimitRow, error) {
+	return func(context.Context, uuid.UUID) (sqlc.CheckMonitorLimitRow, error) {
+		return sqlc.CheckMonitorLimitRow{
+			MonitorLimit: pgtype.Int4{Int32: limit, Valid: true},
+			MonitorCount: count,
+		}, nil
+	}
+}
+
 // --- Create tests ---
 
 func TestCreate_Success(t *testing.T) {
 	want := sampleMonitor(testUserID)
 	mock := &mockQuerier{
+		checkMonitorLimitFn: unlimitedUser(0),
 		createMonitorFn: func(_ context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
 			assert.Equal(t, testUserID, arg.UserID)
 			assert.Equal(t, "prod-api", arg.Name)
@@ -167,7 +201,9 @@ func TestCreate_Success(t *testing.T) {
 }
 
 func TestCreate_InvalidJSON(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
+	h := &ServerHandler{Queries: &mockQuerier{
+		checkMonitorLimitFn: unlimitedUser(0),
+	}}
 
 	req := authReq(http.MethodPost, "/api/servers", nil)
 	req.Body = http.NoBody
@@ -192,7 +228,7 @@ func TestCreate_ValidationErrors(t *testing.T) {
 		{"negative grace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: -1}, "grace_period must be positive"},
 	}
 
-	h := &ServerHandler{Queries: &mockQuerier{}}
+	h := &ServerHandler{Queries: &mockQuerier{checkMonitorLimitFn: unlimitedUser(0)}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			req := authReq(http.MethodPost, "/api/servers", tt.body)
@@ -208,6 +244,7 @@ func TestCreate_ValidationErrors(t *testing.T) {
 func TestCreate_TrimsWhitespace(t *testing.T) {
 	want := sampleMonitor(testUserID)
 	mock := &mockQuerier{
+		checkMonitorLimitFn: unlimitedUser(0),
 		createMonitorFn: func(_ context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
 			assert.Equal(t, "prod-api", arg.Name, "name should be trimmed before reaching DB")
 			return want, nil
@@ -225,6 +262,7 @@ func TestCreate_TrimsWhitespace(t *testing.T) {
 
 func TestCreate_DBError(t *testing.T) {
 	mock := &mockQuerier{
+		checkMonitorLimitFn: unlimitedUser(0),
 		createMonitorFn: func(context.Context, sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
 			return sqlc.Monitor{}, fmt.Errorf("connection refused")
 		},
@@ -246,6 +284,278 @@ func TestCreate_NoAuth(t *testing.T) {
 	h.Create(rec, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+// --- mockTxBeginner ---
+
+// mockRow satisfies pgx.Row for test purposes.
+type mockRow struct {
+	scanFn func(dest ...any) error
+}
+
+func (r *mockRow) Scan(dest ...any) error { return r.scanFn(dest...) }
+
+// limitCheckRow returns a mockRow that scans CheckMonitorLimit results.
+func limitCheckRow(limit int32, limitValid bool, count int32) *mockRow {
+	return &mockRow{scanFn: func(dest ...any) error {
+		*dest[0].(*pgtype.Int4) = pgtype.Int4{Int32: limit, Valid: limitValid}
+		*dest[1].(*int32) = count
+		return nil
+	}}
+}
+
+// createMonitorRow returns a mockRow that scans CreateMonitor results.
+func createMonitorRow() *mockRow {
+	return &mockRow{scanFn: func(dest ...any) error {
+		*dest[0].(*uuid.UUID) = uuid.New()  // id
+		*dest[1].(*uuid.UUID) = uuid.New()  // api_key
+		*dest[2].(*uuid.UUID) = testUserID  // user_id
+		*dest[3].(*string) = "prod-api"     // name
+		*dest[4].(*int32) = 60              // interval_sec
+		*dest[5].(*int32) = 3               // grace_period
+		*dest[6].(*string) = "pending"      // status
+		*dest[7].(*pgtype.Timestamptz) = pgtype.Timestamptz{} // last_ping_at
+		*dest[8].(*time.Time) = time.Now()  // created_at
+		*dest[9].(*bool) = true             // notify_email
+		return nil
+	}}
+}
+
+// mockTx satisfies pgx.Tx for test purposes. Only Commit, Rollback, and
+// QueryRow are implemented; other promoted methods panic if called (test bug).
+type mockTx struct {
+	pgx.Tx // embed to satisfy interface; unused methods panic
+	calls      int
+	queryRowFn func(call int) pgx.Row
+	commitFn   func() error // nil = success
+}
+
+func (m *mockTx) Commit(_ context.Context) error {
+	if m.commitFn != nil {
+		return m.commitFn()
+	}
+	return nil
+}
+func (m *mockTx) Rollback(_ context.Context) error { return nil }
+func (m *mockTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
+	m.calls++
+	return m.queryRowFn(m.calls)
+}
+
+type mockTxBeginner struct {
+	beginFn func(ctx context.Context) (pgx.Tx, error)
+}
+
+func (m *mockTxBeginner) Begin(ctx context.Context) (pgx.Tx, error) {
+	return m.beginFn(ctx)
+}
+
+// --- Monitor limit tests ---
+
+func TestCreate_UnderLimit(t *testing.T) {
+	want := sampleMonitor(testUserID)
+	mock := &mockQuerier{
+		checkMonitorLimitFn: limitedUser(5, 3),
+		createMonitorFn: func(_ context.Context, _ sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
+			return want, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusCreated, rec.Code)
+}
+
+func TestCreate_AtLimit(t *testing.T) {
+	mock := &mockQuerier{
+		checkMonitorLimitFn: limitedUser(5, 5),
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "monitor limit reached")
+}
+
+func TestCreate_OverLimit(t *testing.T) {
+	mock := &mockQuerier{
+		checkMonitorLimitFn: limitedUser(5, 7),
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "monitor limit reached")
+}
+
+func TestCreate_UnlimitedUser(t *testing.T) {
+	want := sampleMonitor(testUserID)
+	mock := &mockQuerier{
+		checkMonitorLimitFn: unlimitedUser(10),
+		createMonitorFn: func(_ context.Context, _ sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
+			return want, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusCreated, rec.Code)
+}
+
+func TestCreate_LimitCheckDBError(t *testing.T) {
+	mock := &mockQuerier{
+		checkMonitorLimitFn: func(context.Context, uuid.UUID) (sqlc.CheckMonitorLimitRow, error) {
+			return sqlc.CheckMonitorLimitRow{}, fmt.Errorf("connection refused")
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Contains(t, rec.Body.String(), "failed to create monitor")
+}
+
+func TestCreate_ZeroLimit(t *testing.T) {
+	mock := &mockQuerier{
+		checkMonitorLimitFn: limitedUser(0, 0),
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "monitor limit reached")
+}
+
+// --- Transactional create tests ---
+
+func TestCreate_TxPath_Success(t *testing.T) {
+	tx := &mockTx{queryRowFn: func(call int) pgx.Row {
+		switch call {
+		case 1:
+			return limitCheckRow(5, true, 2)
+		case 2:
+			return createMonitorRow()
+		default:
+			t.Fatalf("unexpected QueryRow call %d", call)
+			return nil
+		}
+	}}
+	pool := &mockTxBeginner{
+		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
+	}
+	h := &ServerHandler{Pool: pool}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusCreated, rec.Code)
+}
+
+func TestCreate_TxPath_LimitHit(t *testing.T) {
+	tx := &mockTx{queryRowFn: func(call int) pgx.Row {
+		return limitCheckRow(5, true, 5) // at limit
+	}}
+	pool := &mockTxBeginner{
+		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
+	}
+	h := &ServerHandler{Pool: pool}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "monitor limit reached")
+}
+
+func TestCreate_TxPath_BeginError(t *testing.T) {
+	pool := &mockTxBeginner{
+		beginFn: func(_ context.Context) (pgx.Tx, error) {
+			return nil, fmt.Errorf("pool exhausted")
+		},
+	}
+	h := &ServerHandler{Pool: pool}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Contains(t, rec.Body.String(), "failed to create monitor")
+}
+
+func TestCreate_TxPath_CommitError(t *testing.T) {
+	tx := &mockTx{
+		queryRowFn: func(call int) pgx.Row {
+			switch call {
+			case 1:
+				return limitCheckRow(5, true, 2)
+			case 2:
+				return createMonitorRow()
+			default:
+				t.Fatalf("unexpected QueryRow call %d", call)
+				return nil
+			}
+		},
+		commitFn: func() error { return fmt.Errorf("serialization failure") },
+	}
+	pool := &mockTxBeginner{
+		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
+	}
+	h := &ServerHandler{Pool: pool}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Contains(t, rec.Body.String(), "failed to create monitor")
+}
+
+func TestCreate_TxPath_CreateDBError(t *testing.T) {
+	tx := &mockTx{queryRowFn: func(call int) pgx.Row {
+		switch call {
+		case 1:
+			return limitCheckRow(5, true, 2) // under limit, proceed to create
+		case 2:
+			return &mockRow{scanFn: func(_ ...any) error {
+				return fmt.Errorf("unique_violation")
+			}}
+		default:
+			t.Fatalf("unexpected QueryRow call %d", call)
+			return nil
+		}
+	}}
+	pool := &mockTxBeginner{
+		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
+	}
+	h := &ServerHandler{Pool: pool}
+
+	req := authReq(http.MethodPost, "/api/servers", validBody())
+	rec := httptest.NewRecorder()
+	h.Create(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Contains(t, rec.Body.String(), "failed to create monitor")
 }
 
 // --- List tests ---
@@ -431,6 +741,78 @@ func TestList_SortWithPagination(t *testing.T) {
 	assert.Equal(t, 3, got.Page)
 	assert.Equal(t, int64(15), got.Total)
 	assert.Len(t, got.Servers, 1)
+}
+
+// --- List usage tests ---
+
+func TestList_UsageLimited(t *testing.T) {
+	mock := &mockQuerier{
+		listByCreatedFn: func(context.Context, sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+			return []sqlc.ListMonitorsByUserIDByCreatedRow{sampleCreatedRow(testUserID, 1)}, nil
+		},
+		getMonitorUsageFn: func(_ context.Context, uid uuid.UUID) (sqlc.GetMonitorUsageRow, error) {
+			assert.Equal(t, testUserID, uid)
+			return sqlc.GetMonitorUsageRow{
+				MonitorCount: 3,
+				MonitorLimit: pgtype.Int4{Int32: 5, Valid: true},
+			}, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got listResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Equal(t, int32(3), got.MonitorCount)
+	require.NotNil(t, got.MonitorLimit)
+	assert.Equal(t, int32(5), *got.MonitorLimit)
+}
+
+func TestList_UsageUnlimited(t *testing.T) {
+	mock := &mockQuerier{
+		listByCreatedFn: func(context.Context, sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+			return []sqlc.ListMonitorsByUserIDByCreatedRow{sampleCreatedRow(testUserID, 1)}, nil
+		},
+		getMonitorUsageFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetMonitorUsageRow, error) {
+			return sqlc.GetMonitorUsageRow{MonitorCount: 7}, nil
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	var got listResponse
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	assert.Equal(t, int32(7), got.MonitorCount)
+	assert.Nil(t, got.MonitorLimit)
+}
+
+func TestList_UsageDBError(t *testing.T) {
+	mock := &mockQuerier{
+		listByCreatedFn: func(context.Context, sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
+			return []sqlc.ListMonitorsByUserIDByCreatedRow{sampleCreatedRow(testUserID, 1)}, nil
+		},
+		getMonitorUsageFn: func(context.Context, uuid.UUID) (sqlc.GetMonitorUsageRow, error) {
+			return sqlc.GetMonitorUsageRow{}, fmt.Errorf("connection refused")
+		},
+	}
+	h := &ServerHandler{Queries: mock}
+
+	req := authReq(http.MethodGet, "/api/servers", nil)
+	rec := httptest.NewRecorder()
+	h.List(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Contains(t, rec.Body.String(), "failed to list monitors")
 }
 
 // --- Get tests ---
@@ -746,7 +1128,7 @@ func TestRotateKey_InvalidID(t *testing.T) {
 // --- Cross-cutting: body size / malformed input ---
 
 func TestCreate_HugeBody_Rejected(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
+	h := &ServerHandler{Queries: &mockQuerier{checkMonitorLimitFn: unlimitedUser(0)}}
 
 	// Body exceeds maxBodySize (1 MB) — should be rejected by MaxBytesReader.
 	huge := `{"name":"` + strings.Repeat("x", 1<<20+1) + `","interval_sec":60,"grace_period":3}`
@@ -1170,6 +1552,7 @@ func TestCreate_NotifyEmail_FromChannels(t *testing.T) {
 			want.NotifyEmail = tt.want
 
 			mock := &mockQuerier{
+				checkMonitorLimitFn: unlimitedUser(0),
 				createMonitorFn: func(_ context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error) {
 					assert.Equal(t, tt.want, arg.NotifyEmail)
 					return want, nil

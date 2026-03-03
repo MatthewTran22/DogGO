@@ -12,7 +12,7 @@ import (
 )
 
 const findUserByProvider = `-- name: FindUserByProvider :one
-SELECT users.id, users.email, users.name, users.avatar_url, users.created_at FROM users
+SELECT users.id, users.email, users.name, users.avatar_url, users.created_at, users.monitor_limit FROM users
 JOIN user_providers ON users.id = user_providers.user_id
 WHERE user_providers.provider = $1
   AND user_providers.provider_id = $2
@@ -32,6 +32,7 @@ func (q *Queries) FindUserByProvider(ctx context.Context, arg FindUserByProvider
 		&i.Name,
 		&i.AvatarUrl,
 		&i.CreatedAt,
+		&i.MonitorLimit,
 	)
 	return i, err
 }

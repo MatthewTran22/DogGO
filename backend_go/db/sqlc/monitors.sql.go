@@ -14,6 +14,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const checkMonitorLimit = `-- name: CheckMonitorLimit :one
+SELECT u.monitor_limit,
+       (SELECT count(*) FROM monitors WHERE user_id = u.id)::int AS monitor_count
+FROM users u
+WHERE u.id = $1
+FOR UPDATE OF u
+`
+
+type CheckMonitorLimitRow struct {
+	MonitorLimit pgtype.Int4 `json:"monitor_limit"`
+	MonitorCount int32       `json:"monitor_count"`
+}
+
+func (q *Queries) CheckMonitorLimit(ctx context.Context, id uuid.UUID) (CheckMonitorLimitRow, error) {
+	row := q.db.QueryRow(ctx, checkMonitorLimit, id)
+	var i CheckMonitorLimitRow
+	err := row.Scan(&i.MonitorLimit, &i.MonitorCount)
+	return i, err
+}
+
 const createMonitor = `-- name: CreateMonitor :one
 INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email)
 VALUES ($1, $2, $3, $4, $5)
@@ -174,6 +194,25 @@ func (q *Queries) GetMonitorByID(ctx context.Context, id uuid.UUID) (Monitor, er
 		&i.CreatedAt,
 		&i.NotifyEmail,
 	)
+	return i, err
+}
+
+const getMonitorUsage = `-- name: GetMonitorUsage :one
+SELECT u.monitor_limit,
+       (SELECT count(*) FROM monitors WHERE user_id = u.id)::int AS monitor_count
+FROM users u
+WHERE u.id = $1
+`
+
+type GetMonitorUsageRow struct {
+	MonitorLimit pgtype.Int4 `json:"monitor_limit"`
+	MonitorCount int32       `json:"monitor_count"`
+}
+
+func (q *Queries) GetMonitorUsage(ctx context.Context, id uuid.UUID) (GetMonitorUsageRow, error) {
+	row := q.db.QueryRow(ctx, getMonitorUsage, id)
+	var i GetMonitorUsageRow
+	err := row.Scan(&i.MonitorLimit, &i.MonitorCount)
 	return i, err
 }
 

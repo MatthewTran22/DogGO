@@ -149,10 +149,39 @@ body {
   margin-bottom: 16px;
 }
 
+.section-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 .section-title {
   font-size: 20px;
   font-weight: 600;
   color: var(--white);
+}
+
+.monitor-usage {
+  display: none;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: rgba(74, 222, 128, 0.12);
+  color: var(--accent-green);
+  letter-spacing: 0.3px;
+}
+
+.monitor-usage.show { display: inline-block; }
+
+.monitor-usage.warn {
+  background: rgba(250, 204, 21, 0.12);
+  color: var(--accent-yellow);
+}
+
+.monitor-usage.full {
+  background: rgba(255, 68, 68, 0.12);
+  color: var(--accent-red);
 }
 
 .btn-add {
@@ -167,10 +196,15 @@ body {
   transition: all 0.2s ease;
 }
 
-.btn-add:hover {
+.btn-add:hover:not(:disabled) {
   background: #252525;
   border-color: var(--accent-green);
   color: var(--accent-green);
+}
+
+.btn-add:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .section-header-actions {

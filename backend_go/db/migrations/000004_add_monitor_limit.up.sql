@@ -1,0 +1,2 @@
+ALTER TABLE users ADD COLUMN monitor_limit INTEGER;
+ALTER TABLE users ALTER COLUMN monitor_limit SET DEFAULT 5;

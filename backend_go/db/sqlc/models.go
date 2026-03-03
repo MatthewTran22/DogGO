@@ -25,11 +25,12 @@ type Monitor struct {
 }
 
 type User struct {
-	ID        uuid.UUID   `json:"id"`
-	Email     string      `json:"email"`
-	Name      pgtype.Text `json:"name"`
-	AvatarUrl pgtype.Text `json:"avatar_url"`
-	CreatedAt time.Time   `json:"created_at"`
+	ID           uuid.UUID   `json:"id"`
+	Email        string      `json:"email"`
+	Name         pgtype.Text `json:"name"`
+	AvatarUrl    pgtype.Text `json:"avatar_url"`
+	CreatedAt    time.Time   `json:"created_at"`
+	MonitorLimit pgtype.Int4 `json:"monitor_limit"`
 }
 
 type UserProvider struct {

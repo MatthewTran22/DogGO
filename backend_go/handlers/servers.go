@@ -19,9 +19,16 @@ import (
 	"watchemgo/db/sqlc"
 )
 
+// TxBeginner abstracts transaction creation. *pgxpool.Pool satisfies this.
+type TxBeginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
+
 // Querier defines the database methods used by ServerHandler.
 // *sqlc.Queries satisfies this interface.
 type Querier interface {
+	CheckMonitorLimit(ctx context.Context, userID uuid.UUID) (sqlc.CheckMonitorLimitRow, error)
+	GetMonitorUsage(ctx context.Context, userID uuid.UUID) (sqlc.GetMonitorUsageRow, error)
 	CreateMonitor(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
 	ListMonitorsByUserIDByCreated(ctx context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error)
 	ListMonitorsByUserIDByName(ctx context.Context, arg sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error)
@@ -36,6 +43,7 @@ type Querier interface {
 type ServerHandler struct {
 	Queries Querier
 	Timers  *StaleTimerManager // nil-safe: if nil, no timers are managed.
+	Pool    TxBeginner         // nil-safe: if nil, Create runs without a transaction (tests).
 }
 
 // monitorResponse is the public representation of a monitor.
@@ -313,7 +321,62 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	monitor, err := h.Queries.CreateMonitor(r.Context(), sqlc.CreateMonitorParams{
+	var (
+		monitor  sqlc.Monitor
+		limitHit bool
+		err      error
+	)
+	if h.Pool != nil {
+		monitor, limitHit, err = h.createInTx(r.Context(), uid, req)
+	} else {
+		monitor, limitHit, err = h.createMonitor(r.Context(), h.Queries, uid, req)
+	}
+
+	if err != nil {
+		log.Printf("failed to create monitor: %v", err)
+		http.Error(w, "failed to create monitor", http.StatusInternalServerError)
+		return
+	}
+	if limitHit {
+		http.Error(w, "monitor limit reached", http.StatusForbidden)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, monitor)
+}
+
+// createInTx wraps the limit check and monitor insert in a single transaction.
+// The FOR UPDATE on the user row serializes concurrent creates for the same user.
+func (h *ServerHandler) createInTx(ctx context.Context, uid uuid.UUID, req serverRequest) (sqlc.Monitor, bool, error) {
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		return sqlc.Monitor{}, false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	monitor, limitHit, err := h.createMonitor(ctx, sqlc.New(tx), uid, req)
+	if err != nil || limitHit {
+		return monitor, limitHit, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return sqlc.Monitor{}, false, err
+	}
+	return monitor, false, nil
+}
+
+// createMonitor checks the monitor limit and inserts a new monitor.
+// It works with any Querier (real *sqlc.Queries or a mock).
+func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.UUID, req serverRequest) (sqlc.Monitor, bool, error) {
+	limit, err := q.CheckMonitorLimit(ctx, uid)
+	if err != nil {
+		return sqlc.Monitor{}, false, err
+	}
+	if limit.MonitorLimit.Valid && limit.MonitorCount >= limit.MonitorLimit.Int32 {
+		return sqlc.Monitor{}, true, nil
+	}
+
+	monitor, err := q.CreateMonitor(ctx, sqlc.CreateMonitorParams{
 		UserID:      uid,
 		Name:        req.Name,
 		IntervalSec: req.IntervalSec,
@@ -321,19 +384,19 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 		NotifyEmail: req.notifyEmail(),
 	})
 	if err != nil {
-		http.Error(w, "failed to create monitor", http.StatusInternalServerError)
-		return
+		return sqlc.Monitor{}, false, err
 	}
-
-	writeJSON(w, http.StatusCreated, monitor)
+	return monitor, false, nil
 }
 
-// listResponse wraps the monitor list with pagination metadata.
+// listResponse wraps the monitor list with pagination and usage metadata.
 type listResponse struct {
-	Servers []monitorResponse `json:"servers"`
-	Total   int64             `json:"total"`
-	Page    int               `json:"page"`
-	PerPage int               `json:"per_page"`
+	Servers      []monitorResponse `json:"servers"`
+	Total        int64             `json:"total"`
+	Page         int               `json:"page"`
+	PerPage      int               `json:"per_page"`
+	MonitorCount int32             `json:"monitor_count"`
+	MonitorLimit *int32            `json:"monitor_limit"` // nil = unlimited
 }
 
 func (h *ServerHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -368,11 +431,25 @@ func (h *ServerHandler) List(w http.ResponseWriter, r *http.Request) {
 		total = rows[0].TotalCount
 	}
 
+	usage, err := h.Queries.GetMonitorUsage(r.Context(), uid)
+	if err != nil {
+		log.Printf("failed to get monitor usage: %v", err)
+		http.Error(w, "failed to list monitors", http.StatusInternalServerError)
+		return
+	}
+
+	var monitorLimit *int32
+	if usage.MonitorLimit.Valid {
+		monitorLimit = &usage.MonitorLimit.Int32
+	}
+
 	writeJSON(w, http.StatusOK, listResponse{
-		Servers: listRowsToResponses(rows),
-		Total:   total,
-		Page:    page,
-		PerPage: perPage,
+		Servers:      listRowsToResponses(rows),
+		Total:        total,
+		Page:         page,
+		PerPage:      perPage,
+		MonitorCount: usage.MonitorCount,
+		MonitorLimit: monitorLimit,
 	})
 }
 

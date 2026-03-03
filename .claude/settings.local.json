@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(sqlc generate:*)",
+      "Bash(SESSION_SECRET=test go test:*)"
+    ]
+  }
+}

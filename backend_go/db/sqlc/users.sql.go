@@ -15,7 +15,7 @@ import (
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (email, name, avatar_url)
 VALUES ($1, $2, $3)
-RETURNING id, email, name, avatar_url, created_at
+RETURNING id, email, name, avatar_url, created_at, monitor_limit
 `
 
 type CreateUserParams struct {
@@ -33,6 +33,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.Name,
 		&i.AvatarUrl,
 		&i.CreatedAt,
+		&i.MonitorLimit,
 	)
 	return i, err
 }
@@ -48,7 +49,7 @@ func (q *Queries) DeleteUser(ctx context.Context, id uuid.UUID) error {
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, name, avatar_url, created_at FROM users
+SELECT id, email, name, avatar_url, created_at, monitor_limit FROM users
 WHERE id = $1
 `
 
@@ -61,6 +62,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.Name,
 		&i.AvatarUrl,
 		&i.CreatedAt,
+		&i.MonitorLimit,
 	)
 	return i, err
 }
