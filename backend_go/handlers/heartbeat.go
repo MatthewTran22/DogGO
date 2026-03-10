@@ -30,7 +30,7 @@ const (
 // *sqlc.Queries satisfies this interface.
 type HeartbeatQuerier interface {
 	RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
-	GetUserEmailByMonitorID(ctx context.Context, id uuid.UUID) (string, error)
+	GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error)
 }
 
 // limiterEntry pairs a rate limiter with the last time it was used.
@@ -43,9 +43,9 @@ type limiterEntry struct {
 
 type HeartbeatHandler struct {
 	Queries   HeartbeatQuerier
-	Timers    *StaleTimerManager // nil-safe: if nil, no timers are scheduled.
-	Alerter   notify.Alerter     // nil-safe: if nil, no recovery alerts are sent.
-	MaxJitter time.Duration      // Maximum random delay before DB write to spread thundering-herd bursts. Zero disables jitter.
+	Timers    *StaleTimerManager          // nil-safe: if nil, no timers are scheduled.
+	Notifier  *notify.NotificationService // nil-safe: if nil, no recovery alerts are sent.
+	MaxJitter time.Duration               // Maximum random delay before DB write to spread thundering-herd bursts. Zero disables jitter.
 	limiters  sync.Map
 }
 
@@ -158,7 +158,7 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		h.Timers.ScheduleFromMonitor(mon)
 	}
 
-	if row.PreviousStatus == "down" && mon.NotifyEmail {
+	if row.PreviousStatus == "down" {
 		h.sendRecoveryAlert(mon)
 	}
 
@@ -172,46 +172,45 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 // ScheduleFromMonitor and other code that expects sqlc.Monitor.
 func rowToMonitor(r sqlc.RecordHeartbeatRow) sqlc.Monitor {
 	return sqlc.Monitor{
-		ID:          r.ID,
-		ApiKey:      r.ApiKey,
-		UserID:      r.UserID,
-		Name:        r.Name,
-		IntervalSec: r.IntervalSec,
-		GracePeriod: r.GracePeriod,
-		Status:      r.Status,
-		LastPingAt:  r.LastPingAt,
-		CreatedAt:   r.CreatedAt,
-		NotifyEmail: r.NotifyEmail,
+		ID:               r.ID,
+		ApiKey:           r.ApiKey,
+		UserID:           r.UserID,
+		Name:             r.Name,
+		IntervalSec:      r.IntervalSec,
+		GracePeriod:      r.GracePeriod,
+		Status:           r.Status,
+		LastPingAt:       r.LastPingAt,
+		CreatedAt:        r.CreatedAt,
+		NotifyEmail:      r.NotifyEmail,
+		NotifyDiscord:    r.NotifyDiscord,
+		DiscordChannelID: r.DiscordChannelID,
 	}
 }
 
-// sendRecoveryAlert looks up the monitor owner's email and sends a recovery
-// notification. Errors are logged but not retried — best-effort delivery.
+// sendRecoveryAlert looks up the monitor owner's notification info and sends
+// a recovery notification to all enabled channels. Errors are logged but not
+// retried — best-effort delivery.
 // The FROM subquery in RecordHeartbeat uses SELECT ... FOR UPDATE to lock the row,
 // preventing concurrent heartbeats from both reading previous_status="down"
 // and sending duplicate recovery alerts.
 //
 // Uses a detached context (not the request context) so that the DB lookup
-// and SMTP send are not cancelled when the HTTP client disconnects.
+// and alert sends are not cancelled when the HTTP client disconnects.
 func (h *HeartbeatHandler) sendRecoveryAlert(mon sqlc.Monitor) {
-	if h.Alerter == nil {
+	if h.Notifier == nil {
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	email, err := h.Queries.GetUserEmailByMonitorID(ctx, mon.ID)
+	info, err := h.Queries.GetUserNotificationInfo(ctx, mon.ID)
 	if err != nil {
-		log.Printf("heartbeat: recovery alert: failed to get user email for monitor %s: %v", mon.ID, err)
+		log.Printf("heartbeat: recovery alert: failed to get notification info for monitor %s: %v", mon.ID, err)
 		return
 	}
 
-	if err := h.Alerter.SendRecoveryAlert(ctx, mon.Name, email); err != nil {
-		log.Printf("heartbeat: recovery alert: failed to send email for monitor %s: %v", mon.ID, err)
-	} else {
-		log.Printf("heartbeat: recovery alert: sent for monitor %s", mon.ID)
-	}
+	h.Notifier.SendRecoveryAlert(ctx, notify.NewAlertContext(mon.Name, info))
 }
 
 // parseBearer extracts a UUID from the "Authorization: Bearer <uuid>" header.

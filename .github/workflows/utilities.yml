@@ -44,6 +44,8 @@ on:
         required: false
       SMTP_FROM:
         required: false
+      DISCORD_BOT_TOKEN:
+        required: false
 
 jobs:
   deploy:
@@ -114,6 +116,7 @@ jobs:
               -e "SMTP_USER=${{ secrets.SMTP_USER }}" \
               -e "SMTP_PASS=${{ secrets.SMTP_PASS }}" \
               -e "SMTP_FROM=${{ secrets.SMTP_FROM }}" \
+              -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
               ${{ env.APP_IMAGE }}
 
             # Run nginx container

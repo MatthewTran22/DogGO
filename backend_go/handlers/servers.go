@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,9 @@ import (
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
 )
+
+// discordSnowflakeRe matches a valid Discord snowflake ID (17-21 digits).
+var discordSnowflakeRe = regexp.MustCompile(`^\d{17,21}$`)
 
 // TxBeginner abstracts transaction creation. *pgxpool.Pool satisfies this.
 type TxBeginner interface {
@@ -49,15 +53,17 @@ type ServerHandler struct {
 // monitorResponse is the public representation of a monitor.
 // api_key is deliberately omitted — it's only returned on Create and Rotate.
 type monitorResponse struct {
-	ID          uuid.UUID  `json:"id"`
-	UserID      uuid.UUID  `json:"user_id"`
-	Name        string     `json:"name"`
-	IntervalSec int32      `json:"interval_sec"`
-	GracePeriod int32      `json:"grace_period"`
-	Status      string     `json:"status"`
-	LastPingAt  *time.Time `json:"last_ping_at"`
-	CreatedAt   time.Time  `json:"created_at"`
-	NotifyEmail bool       `json:"notify_email"`
+	ID               uuid.UUID  `json:"id"`
+	UserID           uuid.UUID  `json:"user_id"`
+	Name             string     `json:"name"`
+	IntervalSec      int32      `json:"interval_sec"`
+	GracePeriod      int32      `json:"grace_period"`
+	Status           string     `json:"status"`
+	LastPingAt       *time.Time `json:"last_ping_at"`
+	CreatedAt        time.Time  `json:"created_at"`
+	NotifyEmail      bool       `json:"notify_email"`
+	NotifyDiscord    bool       `json:"notify_discord"`
+	DiscordChannelID *string    `json:"discord_channel_id"`
 }
 
 func toMonitorResponse(m sqlc.Monitor) monitorResponse {
@@ -65,31 +71,105 @@ func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 	if m.LastPingAt.Valid {
 		lastPing = &m.LastPingAt.Time
 	}
+	var discordChannelID *string
+	if m.DiscordChannelID.Valid {
+		discordChannelID = &m.DiscordChannelID.String
+	}
 	return monitorResponse{
-		ID:          m.ID,
-		UserID:      m.UserID,
-		Name:        m.Name,
-		IntervalSec: m.IntervalSec,
-		GracePeriod: m.GracePeriod,
-		Status:      m.Status,
-		LastPingAt:  lastPing,
-		CreatedAt:   m.CreatedAt,
-		NotifyEmail: m.NotifyEmail,
+		ID:               m.ID,
+		UserID:           m.UserID,
+		Name:             m.Name,
+		IntervalSec:      m.IntervalSec,
+		GracePeriod:      m.GracePeriod,
+		Status:           m.Status,
+		LastPingAt:       lastPing,
+		CreatedAt:        m.CreatedAt,
+		NotifyEmail:      m.NotifyEmail,
+		NotifyDiscord:    m.NotifyDiscord,
+		DiscordChannelID: discordChannelID,
+	}
+}
+
+// listRowLike is satisfied by all three sqlc-generated ListMonitorsByUserIDBy*Row
+// types. Since sqlc generates separate types with identical fields, this
+// interface lets us write a single conversion function instead of three.
+type listRowLike interface {
+	~struct {
+		ID               uuid.UUID          `json:"id"`
+		ApiKey           uuid.UUID          `json:"api_key"`
+		UserID           uuid.UUID          `json:"user_id"`
+		Name             string             `json:"name"`
+		IntervalSec      int32              `json:"interval_sec"`
+		GracePeriod      int32              `json:"grace_period"`
+		Status           string             `json:"status"`
+		LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
+		CreatedAt        time.Time          `json:"created_at"`
+		NotifyEmail      bool               `json:"notify_email"`
+		NotifyDiscord    bool               `json:"notify_discord"`
+		DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
+		TotalCount       int64              `json:"total_count"`
 	}
 }
 
 // listRow holds the fields common to all ListMonitorsByUserIDBy* row types.
 type listRow struct {
-	ID          uuid.UUID
-	UserID      uuid.UUID
-	Name        string
-	IntervalSec int32
-	GracePeriod int32
-	Status      string
-	LastPingAt  pgtype.Timestamptz
-	CreatedAt   time.Time
-	NotifyEmail bool
-	TotalCount  int64
+	ID               uuid.UUID
+	UserID           uuid.UUID
+	Name             string
+	IntervalSec      int32
+	GracePeriod      int32
+	Status           string
+	LastPingAt       pgtype.Timestamptz
+	CreatedAt        time.Time
+	NotifyEmail      bool
+	NotifyDiscord    bool
+	DiscordChannelID pgtype.Text
+	TotalCount       int64
+}
+
+// toListRow converts any sqlc-generated list row type to the unified listRow.
+func toListRow[T listRowLike](r T) listRow {
+	// The type constraint guarantees identical field layout, so we convert
+	// via the underlying struct type.
+	type raw struct {
+		ID               uuid.UUID          `json:"id"`
+		ApiKey           uuid.UUID          `json:"api_key"`
+		UserID           uuid.UUID          `json:"user_id"`
+		Name             string             `json:"name"`
+		IntervalSec      int32              `json:"interval_sec"`
+		GracePeriod      int32              `json:"grace_period"`
+		Status           string             `json:"status"`
+		LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
+		CreatedAt        time.Time          `json:"created_at"`
+		NotifyEmail      bool               `json:"notify_email"`
+		NotifyDiscord    bool               `json:"notify_discord"`
+		DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
+		TotalCount       int64              `json:"total_count"`
+	}
+	v := raw(r)
+	return listRow{
+		ID:               v.ID,
+		UserID:           v.UserID,
+		Name:             v.Name,
+		IntervalSec:      v.IntervalSec,
+		GracePeriod:      v.GracePeriod,
+		Status:           v.Status,
+		LastPingAt:       v.LastPingAt,
+		CreatedAt:        v.CreatedAt,
+		NotifyEmail:      v.NotifyEmail,
+		NotifyDiscord:    v.NotifyDiscord,
+		DiscordChannelID: v.DiscordChannelID,
+		TotalCount:       v.TotalCount,
+	}
+}
+
+// toListRows converts a slice of any sqlc-generated list row type to []listRow.
+func toListRows[T listRowLike](rows []T) []listRow {
+	out := make([]listRow, len(rows))
+	for i, r := range rows {
+		out[i] = toListRow(r)
+	}
+	return out
 }
 
 func listRowToResponse(r listRow) monitorResponse {
@@ -97,16 +177,22 @@ func listRowToResponse(r listRow) monitorResponse {
 	if r.LastPingAt.Valid {
 		lastPing = &r.LastPingAt.Time
 	}
+	var discordChannelID *string
+	if r.DiscordChannelID.Valid {
+		discordChannelID = &r.DiscordChannelID.String
+	}
 	return monitorResponse{
-		ID:          r.ID,
-		UserID:      r.UserID,
-		Name:        r.Name,
-		IntervalSec: r.IntervalSec,
-		GracePeriod: r.GracePeriod,
-		Status:      r.Status,
-		LastPingAt:  lastPing,
-		CreatedAt:   r.CreatedAt,
-		NotifyEmail: r.NotifyEmail,
+		ID:               r.ID,
+		UserID:           r.UserID,
+		Name:             r.Name,
+		IntervalSec:      r.IntervalSec,
+		GracePeriod:      r.GracePeriod,
+		Status:           r.Status,
+		LastPingAt:       lastPing,
+		CreatedAt:        r.CreatedAt,
+		NotifyEmail:      r.NotifyEmail,
+		NotifyDiscord:    r.NotifyDiscord,
+		DiscordChannelID: discordChannelID,
 	}
 }
 
@@ -145,22 +231,7 @@ func (h *ServerHandler) listMonitors(ctx context.Context, uid uuid.UUID, sort, s
 		if err != nil {
 			return nil, err
 		}
-		out := make([]listRow, len(rows))
-		for i, r := range rows {
-			out[i] = listRow{
-				ID:          r.ID,
-				UserID:      r.UserID,
-				Name:        r.Name,
-				IntervalSec: r.IntervalSec,
-				GracePeriod: r.GracePeriod,
-				Status:      r.Status,
-				LastPingAt:  r.LastPingAt,
-				CreatedAt:   r.CreatedAt,
-				NotifyEmail: r.NotifyEmail,
-				TotalCount:  r.TotalCount,
-			}
-		}
-		return out, nil
+		return toListRows(rows), nil
 
 	case "status":
 		rows, err := h.Queries.ListMonitorsByUserIDByStatus(ctx, sqlc.ListMonitorsByUserIDByStatusParams{
@@ -169,22 +240,7 @@ func (h *ServerHandler) listMonitors(ctx context.Context, uid uuid.UUID, sort, s
 		if err != nil {
 			return nil, err
 		}
-		out := make([]listRow, len(rows))
-		for i, r := range rows {
-			out[i] = listRow{
-				ID:          r.ID,
-				UserID:      r.UserID,
-				Name:        r.Name,
-				IntervalSec: r.IntervalSec,
-				GracePeriod: r.GracePeriod,
-				Status:      r.Status,
-				LastPingAt:  r.LastPingAt,
-				CreatedAt:   r.CreatedAt,
-				NotifyEmail: r.NotifyEmail,
-				TotalCount:  r.TotalCount,
-			}
-		}
-		return out, nil
+		return toListRows(rows), nil
 
 	default: // "created"
 		rows, err := h.Queries.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
@@ -193,40 +249,34 @@ func (h *ServerHandler) listMonitors(ctx context.Context, uid uuid.UUID, sort, s
 		if err != nil {
 			return nil, err
 		}
-		out := make([]listRow, len(rows))
-		for i, r := range rows {
-			out[i] = listRow{
-				ID:          r.ID,
-				UserID:      r.UserID,
-				Name:        r.Name,
-				IntervalSec: r.IntervalSec,
-				GracePeriod: r.GracePeriod,
-				Status:      r.Status,
-				LastPingAt:  r.LastPingAt,
-				CreatedAt:   r.CreatedAt,
-				NotifyEmail: r.NotifyEmail,
-				TotalCount:  r.TotalCount,
-			}
-		}
-		return out, nil
+		return toListRows(rows), nil
 	}
 }
 
 type serverRequest struct {
-	Name           string   `json:"name"`
-	IntervalSec    int32    `json:"interval_sec"`
-	GracePeriod    int32    `json:"grace_period"`
-	NotifyChannels []string `json:"notify_channels"`
+	Name             string   `json:"name"`
+	IntervalSec      int32    `json:"interval_sec"`
+	GracePeriod      int32    `json:"grace_period"`
+	NotifyChannels   []string `json:"notify_channels"`
+	DiscordChannelID *string  `json:"discord_channel_id"`
 }
 
-// notifyEmail returns true if "email" is in NotifyChannels.
-func (req *serverRequest) notifyEmail() bool {
+// hasChannel returns true if the given channel name is in NotifyChannels.
+func (req *serverRequest) hasChannel(name string) bool {
 	for _, ch := range req.NotifyChannels {
-		if ch == "email" {
+		if ch == name {
 			return true
 		}
 	}
 	return false
+}
+
+// discordChannelID returns a pgtype.Text for the discord_channel_id column.
+func (req *serverRequest) discordChannelPG() pgtype.Text {
+	if req.DiscordChannelID != nil && *req.DiscordChannelID != "" {
+		return pgtype.Text{String: *req.DiscordChannelID, Valid: true}
+	}
+	return pgtype.Text{}
 }
 
 // validate returns an error message if the request is invalid, or "" if valid.
@@ -246,6 +296,9 @@ func (req *serverRequest) validate() string {
 	}
 	if req.GracePeriod <= 0 {
 		return "grace_period must be positive"
+	}
+	if req.DiscordChannelID != nil && *req.DiscordChannelID != "" && !discordSnowflakeRe.MatchString(*req.DiscordChannelID) {
+		return "discord_channel_id must be a valid snowflake ID (17-21 digits)"
 	}
 	return ""
 }
@@ -377,11 +430,13 @@ func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.U
 	}
 
 	monitor, err := q.CreateMonitor(ctx, sqlc.CreateMonitorParams{
-		UserID:      uid,
-		Name:        req.Name,
-		IntervalSec: req.IntervalSec,
-		GracePeriod: req.GracePeriod,
-		NotifyEmail: req.notifyEmail(),
+		UserID:           uid,
+		Name:             req.Name,
+		IntervalSec:      req.IntervalSec,
+		GracePeriod:      req.GracePeriod,
+		NotifyEmail:      req.hasChannel("email"),
+		NotifyDiscord:    req.hasChannel("discord"),
+		DiscordChannelID: req.discordChannelPG(),
 	})
 	if err != nil {
 		return sqlc.Monitor{}, false, err
@@ -495,14 +550,16 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// UpdateMonitor has AND user_id = $6 — ownership enforced at query level.
+	// UpdateMonitor has AND user_id = $8 — ownership enforced at query level.
 	monitor, err := h.Queries.UpdateMonitor(r.Context(), sqlc.UpdateMonitorParams{
-		ID:          mid,
-		Name:        req.Name,
-		IntervalSec: req.IntervalSec,
-		GracePeriod: req.GracePeriod,
-		NotifyEmail: req.notifyEmail(),
-		UserID:      uid,
+		ID:               mid,
+		Name:             req.Name,
+		IntervalSec:      req.IntervalSec,
+		GracePeriod:      req.GracePeriod,
+		NotifyEmail:      req.hasChannel("email"),
+		NotifyDiscord:    req.hasChannel("discord"),
+		DiscordChannelID: req.discordChannelPG(),
+		UserID:           uid,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "monitor not found", http.StatusNotFound)

@@ -18,7 +18,7 @@ type TimerQuerier interface {
 	UpdateMonitorStatus(ctx context.Context, arg sqlc.UpdateMonitorStatusParams) error
 	GetActiveMonitorsWithPing(ctx context.Context) ([]sqlc.Monitor, error)
 	GetMonitorByID(ctx context.Context, id uuid.UUID) (sqlc.Monitor, error)
-	GetUserEmailByMonitorID(ctx context.Context, id uuid.UUID) (string, error)
+	GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error)
 }
 
 // maxRetries is the number of times onExpired will retry a failed
@@ -36,12 +36,12 @@ const recheckDelay = 5 * time.Minute
 // StaleTimerManager maintains per-monitor timers that fire when a monitor's
 // heartbeat window expires (interval_sec * (grace_period + 1) after last_ping_at).
 type StaleTimerManager struct {
-	mu      sync.Mutex
-	wg      sync.WaitGroup
-	timers  map[uuid.UUID]*time.Timer
-	queries TimerQuerier
-	alerter notify.Alerter // nil-safe: if nil, no alerts are sent.
-	stopped bool
+	mu       sync.Mutex
+	wg       sync.WaitGroup
+	timers   map[uuid.UUID]*time.Timer
+	queries  TimerQuerier
+	notifier *notify.NotificationService // nil-safe: if nil, no alerts are sent.
+	stopped  bool
 }
 
 // monitorDeadline returns the total heartbeat window duration for a monitor:
@@ -53,12 +53,12 @@ func monitorDeadline(intervalSec, gracePeriod int32) time.Duration {
 
 // NewStaleTimerManager creates a new manager. Call LoadExisting to hydrate
 // timers from the database on startup, then wire into handlers.
-// The alerter is optional — if nil, no email alerts are sent on monitor down.
-func NewStaleTimerManager(q TimerQuerier, alerter notify.Alerter) *StaleTimerManager {
+// The notifier is optional — if nil, no alerts are sent on monitor down.
+func NewStaleTimerManager(q TimerQuerier, notifier *notify.NotificationService) *StaleTimerManager {
 	return &StaleTimerManager{
-		timers:  make(map[uuid.UUID]*time.Timer),
-		queries: q,
-		alerter: alerter,
+		timers:   make(map[uuid.UUID]*time.Timer),
+		queries:  q,
+		notifier: notifier,
 	}
 }
 
@@ -127,12 +127,13 @@ func (m *StaleTimerManager) onExpiredWithRetry(monitorID uuid.UUID, lastPingAt p
 	}
 }
 
-// sendAlert looks up the monitor and its owner, then sends an email alert
-// if notify_email is enabled. Uses its own detached context so the DB lookups
-// and SMTP send are not constrained by the UpdateMonitorStatus timeout budget.
-// Errors are logged but not retried — email delivery is best-effort.
+// sendAlert looks up the monitor and its owner's notification info, then
+// dispatches a down alert to all enabled channels. Uses its own detached
+// context so the DB lookups and alert sends are not constrained by the
+// UpdateMonitorStatus timeout budget.
+// Errors are logged but not retried — delivery is best-effort.
 func (m *StaleTimerManager) sendAlert(monitorID uuid.UUID) {
-	if m.alerter == nil {
+	if m.notifier == nil {
 		return
 	}
 
@@ -144,21 +145,14 @@ func (m *StaleTimerManager) sendAlert(monitorID uuid.UUID) {
 		log.Printf("timer: alert: failed to get monitor %s: %v", monitorID, err)
 		return
 	}
-	if !mon.NotifyEmail {
-		return
-	}
 
-	email, err := m.queries.GetUserEmailByMonitorID(ctx, monitorID)
+	info, err := m.queries.GetUserNotificationInfo(ctx, monitorID)
 	if err != nil {
-		log.Printf("timer: alert: failed to get user email for monitor %s: %v", monitorID, err)
+		log.Printf("timer: alert: failed to get notification info for monitor %s: %v", monitorID, err)
 		return
 	}
 
-	if err := m.alerter.SendDownAlert(ctx, mon.Name, email); err != nil {
-		log.Printf("timer: alert: failed to send email for monitor %s: %v", monitorID, err)
-	} else {
-		log.Printf("timer: alert: sent down alert for monitor %s", monitorID)
-	}
+	m.notifier.SendDownAlert(ctx, notify.NewAlertContext(mon.Name, info))
 }
 
 // scheduleRetry re-inserts a timer that fires after delay for a failed

@@ -22,18 +22,18 @@ import (
 
 type mockHeartbeatQuerier struct {
 	recordHeartbeatFn         func(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
-	getUserEmailByMonitorIDFn func(ctx context.Context, id uuid.UUID) (string, error)
+	getUserNotificationInfoFn func(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error)
 }
 
 func (m *mockHeartbeatQuerier) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 	return m.recordHeartbeatFn(ctx, apiKey)
 }
 
-func (m *mockHeartbeatQuerier) GetUserEmailByMonitorID(ctx context.Context, id uuid.UUID) (string, error) {
-	if m.getUserEmailByMonitorIDFn != nil {
-		return m.getUserEmailByMonitorIDFn(ctx, id)
+func (m *mockHeartbeatQuerier) GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
+	if m.getUserNotificationInfoFn != nil {
+		return m.getUserNotificationInfoFn(ctx, id)
 	}
-	return "", nil
+	return sqlc.GetUserNotificationInfoRow{}, nil
 }
 
 // --- helpers ---
@@ -410,11 +410,14 @@ func TestPing_SendsRecoveryAlert_WhenDownToActive(t *testing.T) {
 			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
-			getUserEmailByMonitorIDFn: func(_ context.Context, _ uuid.UUID) (string, error) {
-				return "user@example.com", nil
+			getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
+				return sqlc.GetUserNotificationInfoRow{
+					Email:       "user@example.com",
+					NotifyEmail: true,
+				}, nil
 			},
 		},
-		Alerter: &mockAlerter{
+		Notifier: newTestNotifier(&mockAlerter{
 			sendRecoveryAlertFn: func(_ context.Context, monitorName, toEmail string) error {
 				alertCalled <- struct {
 					name  string
@@ -422,7 +425,7 @@ func TestPing_SendsRecoveryAlert_WhenDownToActive(t *testing.T) {
 				}{monitorName, toEmail}
 				return nil
 			},
-		},
+		}),
 	}
 
 	w := httptest.NewRecorder()
@@ -449,12 +452,12 @@ func TestPing_NoRecoveryAlert_WhenActiveToActive(t *testing.T) {
 				return monitor, nil
 			},
 		},
-		Alerter: &mockAlerter{
+		Notifier: newTestNotifier(&mockAlerter{
 			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
 				t.Fatal("recovery alert should not be sent for active→active")
 				return nil
 			},
-		},
+		}),
 	}
 
 	w := httptest.NewRecorder()
@@ -463,7 +466,7 @@ func TestPing_NoRecoveryAlert_WhenActiveToActive(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
-func TestPing_NoRecoveryAlert_WhenNotifyEmailFalse(t *testing.T) {
+func TestPing_NoRecoveryAlert_WhenNoChannelsEnabled(t *testing.T) {
 	apiKey := uuid.New()
 	monitor := activeHeartbeatRow(apiKey, "down")
 	monitor.NotifyEmail = false
@@ -473,13 +476,19 @@ func TestPing_NoRecoveryAlert_WhenNotifyEmailFalse(t *testing.T) {
 			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
-		},
-		Alerter: &mockAlerter{
-			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
-				t.Fatal("recovery alert should not be sent when notify_email is false")
-				return nil
+			getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
+				return sqlc.GetUserNotificationInfoRow{
+					Email:       "user@example.com",
+					NotifyEmail: false,
+				}, nil
 			},
 		},
+		Notifier: newTestNotifier(&mockAlerter{
+			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
+				t.Fatal("recovery alert should not be sent when no channels are enabled")
+				return nil
+			},
+		}),
 	}
 
 	w := httptest.NewRecorder()
@@ -488,7 +497,7 @@ func TestPing_NoRecoveryAlert_WhenNotifyEmailFalse(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
-func TestPing_RecoveryAlert_EmailLookupError_StillReturnsOK(t *testing.T) {
+func TestPing_RecoveryAlert_NotificationInfoError_StillReturnsOK(t *testing.T) {
 	apiKey := uuid.New()
 	monitor := activeHeartbeatRow(apiKey, "down")
 
@@ -497,16 +506,16 @@ func TestPing_RecoveryAlert_EmailLookupError_StillReturnsOK(t *testing.T) {
 			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
-			getUserEmailByMonitorIDFn: func(_ context.Context, _ uuid.UUID) (string, error) {
-				return "", fmt.Errorf("user not found")
+			getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
+				return sqlc.GetUserNotificationInfoRow{}, fmt.Errorf("user not found")
 			},
 		},
-		Alerter: &mockAlerter{
+		Notifier: newTestNotifier(&mockAlerter{
 			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
-				t.Fatal("recovery alert should not be sent when email lookup fails")
+				t.Fatal("recovery alert should not be sent when notification info lookup fails")
 				return nil
 			},
-		},
+		}),
 	}
 
 	w := httptest.NewRecorder()
@@ -526,16 +535,19 @@ func TestPing_RecoveryAlert_SMTPError_StillReturnsOK(t *testing.T) {
 			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
-			getUserEmailByMonitorIDFn: func(_ context.Context, _ uuid.UUID) (string, error) {
-				return "user@example.com", nil
+			getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
+				return sqlc.GetUserNotificationInfoRow{
+					Email:       "user@example.com",
+					NotifyEmail: true,
+				}, nil
 			},
 		},
-		Alerter: &mockAlerter{
+		Notifier: newTestNotifier(&mockAlerter{
 			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
 				alertCalled <- struct{}{}
 				return fmt.Errorf("SMTP connection refused")
 			},
-		},
+		}),
 	}
 
 	w := httptest.NewRecorder()
@@ -561,12 +573,12 @@ func TestPing_NoRecoveryAlert_WhenPendingToActive(t *testing.T) {
 				return monitor, nil
 			},
 		},
-		Alerter: &mockAlerter{
+		Notifier: newTestNotifier(&mockAlerter{
 			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
 				t.Fatal("recovery alert should not be sent for pending→active")
 				return nil
 			},
-		},
+		}),
 	}
 
 	w := httptest.NewRecorder()
@@ -575,7 +587,7 @@ func TestPing_NoRecoveryAlert_WhenPendingToActive(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
-func TestPing_RecoveryAlert_NilAlerter_NoPanic(t *testing.T) {
+func TestPing_RecoveryAlert_NilNotifier_NoPanic(t *testing.T) {
 	apiKey := uuid.New()
 	monitor := activeHeartbeatRow(apiKey, "down")
 
@@ -585,7 +597,7 @@ func TestPing_RecoveryAlert_NilAlerter_NoPanic(t *testing.T) {
 				return monitor, nil
 			},
 		},
-		Alerter: nil,
+		Notifier: nil,
 	}
 
 	w := httptest.NewRecorder()

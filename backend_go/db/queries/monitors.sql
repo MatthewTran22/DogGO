@@ -1,6 +1,6 @@
 -- name: CreateMonitor :one
-INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING *;
 
 -- name: GetMonitorByID :one
@@ -38,8 +38,8 @@ LIMIT $2 OFFSET $3;
 
 -- name: UpdateMonitor :one
 UPDATE monitors
-SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5
-WHERE id = $1 AND user_id = $6
+SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7
+WHERE id = $1 AND user_id = $8
 RETURNING *;
 
 -- name: DeleteMonitor :execresult
@@ -58,16 +58,25 @@ SET last_ping_at = now(),
     status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END
 FROM (SELECT id, status AS previous_status FROM monitors WHERE api_key = @api_key FOR UPDATE) prev
 WHERE m.api_key = @api_key AND m.id = prev.id
-RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, prev.previous_status;
+RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, prev.previous_status;
 
 -- name: GetActiveMonitorsWithPing :many
 SELECT * FROM monitors
 WHERE status = 'active'
   AND last_ping_at IS NOT NULL;
 
--- name: GetUserEmailByMonitorID :one
-SELECT u.email FROM users u
+-- name: GetUserNotificationInfo :one
+-- SYSTEM-ONLY: Called by heartbeat/timer handlers after the monitor has already
+-- been authenticated or resolved internally. Do NOT call with user-supplied
+-- monitor IDs in user-facing handlers without an ownership check.
+SELECT u.email,
+       m.notify_email,
+       m.notify_discord,
+       m.discord_channel_id,
+       up.provider_id AS discord_user_id
+FROM users u
 JOIN monitors m ON m.user_id = u.id
+LEFT JOIN user_providers up ON up.user_id = u.id AND up.provider = 'discord'
 WHERE m.id = $1;
 
 -- name: UpdateMonitorStatus :exec

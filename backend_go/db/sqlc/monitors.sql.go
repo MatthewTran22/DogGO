@@ -35,17 +35,19 @@ func (q *Queries) CheckMonitorLimit(ctx context.Context, id uuid.UUID) (CheckMon
 }
 
 const createMonitor = `-- name: CreateMonitor :one
-INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email
+INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id
 `
 
 type CreateMonitorParams struct {
-	UserID      uuid.UUID `json:"user_id"`
-	Name        string    `json:"name"`
-	IntervalSec int32     `json:"interval_sec"`
-	GracePeriod int32     `json:"grace_period"`
-	NotifyEmail bool      `json:"notify_email"`
+	UserID           uuid.UUID   `json:"user_id"`
+	Name             string      `json:"name"`
+	IntervalSec      int32       `json:"interval_sec"`
+	GracePeriod      int32       `json:"grace_period"`
+	NotifyEmail      bool        `json:"notify_email"`
+	NotifyDiscord    bool        `json:"notify_discord"`
+	DiscordChannelID pgtype.Text `json:"discord_channel_id"`
 }
 
 func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (Monitor, error) {
@@ -55,6 +57,8 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		arg.IntervalSec,
 		arg.GracePeriod,
 		arg.NotifyEmail,
+		arg.NotifyDiscord,
+		arg.DiscordChannelID,
 	)
 	var i Monitor
 	err := row.Scan(
@@ -68,6 +72,8 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		&i.LastPingAt,
 		&i.CreatedAt,
 		&i.NotifyEmail,
+		&i.NotifyDiscord,
+		&i.DiscordChannelID,
 	)
 	return i, err
 }
@@ -87,7 +93,7 @@ func (q *Queries) DeleteMonitor(ctx context.Context, arg DeleteMonitorParams) (p
 }
 
 const getActiveMonitorsWithPing = `-- name: GetActiveMonitorsWithPing :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id FROM monitors
 WHERE status = 'active'
   AND last_ping_at IS NOT NULL
 `
@@ -112,6 +118,8 @@ func (q *Queries) GetActiveMonitorsWithPing(ctx context.Context) ([]Monitor, err
 			&i.LastPingAt,
 			&i.CreatedAt,
 			&i.NotifyEmail,
+			&i.NotifyDiscord,
+			&i.DiscordChannelID,
 		); err != nil {
 			return nil, err
 		}
@@ -124,7 +132,7 @@ func (q *Queries) GetActiveMonitorsWithPing(ctx context.Context) ([]Monitor, err
 }
 
 const getMonitor = `-- name: GetMonitor :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id FROM monitors
 WHERE id = $1 AND user_id = $2
 `
 
@@ -147,12 +155,14 @@ func (q *Queries) GetMonitor(ctx context.Context, arg GetMonitorParams) (Monitor
 		&i.LastPingAt,
 		&i.CreatedAt,
 		&i.NotifyEmail,
+		&i.NotifyDiscord,
+		&i.DiscordChannelID,
 	)
 	return i, err
 }
 
 const getMonitorByAPIKey = `-- name: GetMonitorByAPIKey :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id FROM monitors
 WHERE api_key = $1
 `
 
@@ -170,12 +180,14 @@ func (q *Queries) GetMonitorByAPIKey(ctx context.Context, apiKey uuid.UUID) (Mon
 		&i.LastPingAt,
 		&i.CreatedAt,
 		&i.NotifyEmail,
+		&i.NotifyDiscord,
+		&i.DiscordChannelID,
 	)
 	return i, err
 }
 
 const getMonitorByID = `-- name: GetMonitorByID :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id FROM monitors
 WHERE id = $1
 `
 
@@ -193,6 +205,8 @@ func (q *Queries) GetMonitorByID(ctx context.Context, id uuid.UUID) (Monitor, er
 		&i.LastPingAt,
 		&i.CreatedAt,
 		&i.NotifyEmail,
+		&i.NotifyDiscord,
+		&i.DiscordChannelID,
 	)
 	return i, err
 }
@@ -216,21 +230,41 @@ func (q *Queries) GetMonitorUsage(ctx context.Context, id uuid.UUID) (GetMonitor
 	return i, err
 }
 
-const getUserEmailByMonitorID = `-- name: GetUserEmailByMonitorID :one
-SELECT u.email FROM users u
+const getUserNotificationInfo = `-- name: GetUserNotificationInfo :one
+SELECT u.email,
+       m.notify_email,
+       m.notify_discord,
+       m.discord_channel_id,
+       up.provider_id AS discord_user_id
+FROM users u
 JOIN monitors m ON m.user_id = u.id
+LEFT JOIN user_providers up ON up.user_id = u.id AND up.provider = 'discord'
 WHERE m.id = $1
 `
 
-func (q *Queries) GetUserEmailByMonitorID(ctx context.Context, id uuid.UUID) (string, error) {
-	row := q.db.QueryRow(ctx, getUserEmailByMonitorID, id)
-	var email string
-	err := row.Scan(&email)
-	return email, err
+type GetUserNotificationInfoRow struct {
+	Email            string      `json:"email"`
+	NotifyEmail      bool        `json:"notify_email"`
+	NotifyDiscord    bool        `json:"notify_discord"`
+	DiscordChannelID pgtype.Text `json:"discord_channel_id"`
+	DiscordUserID    pgtype.Text `json:"discord_user_id"`
+}
+
+func (q *Queries) GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (GetUserNotificationInfoRow, error) {
+	row := q.db.QueryRow(ctx, getUserNotificationInfo, id)
+	var i GetUserNotificationInfoRow
+	err := row.Scan(
+		&i.Email,
+		&i.NotifyEmail,
+		&i.NotifyDiscord,
+		&i.DiscordChannelID,
+		&i.DiscordUserID,
+	)
+	return i, err
 }
 
 const listMonitorsByUserIDByCreated = `-- name: ListMonitorsByUserIDByCreated :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, count(*) OVER() AS total_count FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, count(*) OVER() AS total_count FROM monitors
 WHERE user_id = $1
   AND ($4::text = '' OR name ILIKE '%' || $4::text || '%')
 ORDER BY created_at DESC
@@ -245,17 +279,19 @@ type ListMonitorsByUserIDByCreatedParams struct {
 }
 
 type ListMonitorsByUserIDByCreatedRow struct {
-	ID          uuid.UUID          `json:"id"`
-	ApiKey      uuid.UUID          `json:"api_key"`
-	UserID      uuid.UUID          `json:"user_id"`
-	Name        string             `json:"name"`
-	IntervalSec int32              `json:"interval_sec"`
-	GracePeriod int32              `json:"grace_period"`
-	Status      string             `json:"status"`
-	LastPingAt  pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt   time.Time          `json:"created_at"`
-	NotifyEmail bool               `json:"notify_email"`
-	TotalCount  int64              `json:"total_count"`
+	ID               uuid.UUID          `json:"id"`
+	ApiKey           uuid.UUID          `json:"api_key"`
+	UserID           uuid.UUID          `json:"user_id"`
+	Name             string             `json:"name"`
+	IntervalSec      int32              `json:"interval_sec"`
+	GracePeriod      int32              `json:"grace_period"`
+	Status           string             `json:"status"`
+	LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt        time.Time          `json:"created_at"`
+	NotifyEmail      bool               `json:"notify_email"`
+	NotifyDiscord    bool               `json:"notify_discord"`
+	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
+	TotalCount       int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMonitorsByUserIDByCreatedParams) ([]ListMonitorsByUserIDByCreatedRow, error) {
@@ -283,6 +319,8 @@ func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMon
 			&i.LastPingAt,
 			&i.CreatedAt,
 			&i.NotifyEmail,
+			&i.NotifyDiscord,
+			&i.DiscordChannelID,
 			&i.TotalCount,
 		); err != nil {
 			return nil, err
@@ -296,7 +334,7 @@ func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMon
 }
 
 const listMonitorsByUserIDByName = `-- name: ListMonitorsByUserIDByName :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, count(*) OVER() AS total_count FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, count(*) OVER() AS total_count FROM monitors
 WHERE user_id = $1
   AND ($4::text = '' OR name ILIKE '%' || $4::text || '%')
 ORDER BY name ASC, created_at DESC
@@ -311,17 +349,19 @@ type ListMonitorsByUserIDByNameParams struct {
 }
 
 type ListMonitorsByUserIDByNameRow struct {
-	ID          uuid.UUID          `json:"id"`
-	ApiKey      uuid.UUID          `json:"api_key"`
-	UserID      uuid.UUID          `json:"user_id"`
-	Name        string             `json:"name"`
-	IntervalSec int32              `json:"interval_sec"`
-	GracePeriod int32              `json:"grace_period"`
-	Status      string             `json:"status"`
-	LastPingAt  pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt   time.Time          `json:"created_at"`
-	NotifyEmail bool               `json:"notify_email"`
-	TotalCount  int64              `json:"total_count"`
+	ID               uuid.UUID          `json:"id"`
+	ApiKey           uuid.UUID          `json:"api_key"`
+	UserID           uuid.UUID          `json:"user_id"`
+	Name             string             `json:"name"`
+	IntervalSec      int32              `json:"interval_sec"`
+	GracePeriod      int32              `json:"grace_period"`
+	Status           string             `json:"status"`
+	LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt        time.Time          `json:"created_at"`
+	NotifyEmail      bool               `json:"notify_email"`
+	NotifyDiscord    bool               `json:"notify_discord"`
+	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
+	TotalCount       int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonitorsByUserIDByNameParams) ([]ListMonitorsByUserIDByNameRow, error) {
@@ -349,6 +389,8 @@ func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonito
 			&i.LastPingAt,
 			&i.CreatedAt,
 			&i.NotifyEmail,
+			&i.NotifyDiscord,
+			&i.DiscordChannelID,
 			&i.TotalCount,
 		); err != nil {
 			return nil, err
@@ -362,7 +404,7 @@ func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonito
 }
 
 const listMonitorsByUserIDByStatus = `-- name: ListMonitorsByUserIDByStatus :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, count(*) OVER() AS total_count FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, count(*) OVER() AS total_count FROM monitors
 WHERE user_id = $1
   AND ($4::text = '' OR name ILIKE '%' || $4::text || '%')
 ORDER BY CASE status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at DESC
@@ -377,17 +419,19 @@ type ListMonitorsByUserIDByStatusParams struct {
 }
 
 type ListMonitorsByUserIDByStatusRow struct {
-	ID          uuid.UUID          `json:"id"`
-	ApiKey      uuid.UUID          `json:"api_key"`
-	UserID      uuid.UUID          `json:"user_id"`
-	Name        string             `json:"name"`
-	IntervalSec int32              `json:"interval_sec"`
-	GracePeriod int32              `json:"grace_period"`
-	Status      string             `json:"status"`
-	LastPingAt  pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt   time.Time          `json:"created_at"`
-	NotifyEmail bool               `json:"notify_email"`
-	TotalCount  int64              `json:"total_count"`
+	ID               uuid.UUID          `json:"id"`
+	ApiKey           uuid.UUID          `json:"api_key"`
+	UserID           uuid.UUID          `json:"user_id"`
+	Name             string             `json:"name"`
+	IntervalSec      int32              `json:"interval_sec"`
+	GracePeriod      int32              `json:"grace_period"`
+	Status           string             `json:"status"`
+	LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt        time.Time          `json:"created_at"`
+	NotifyEmail      bool               `json:"notify_email"`
+	NotifyDiscord    bool               `json:"notify_discord"`
+	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
+	TotalCount       int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMonitorsByUserIDByStatusParams) ([]ListMonitorsByUserIDByStatusRow, error) {
@@ -415,6 +459,8 @@ func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMoni
 			&i.LastPingAt,
 			&i.CreatedAt,
 			&i.NotifyEmail,
+			&i.NotifyDiscord,
+			&i.DiscordChannelID,
 			&i.TotalCount,
 		); err != nil {
 			return nil, err
@@ -433,21 +479,23 @@ SET last_ping_at = now(),
     status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END
 FROM (SELECT id, status AS previous_status FROM monitors WHERE api_key = $1 FOR UPDATE) prev
 WHERE m.api_key = $1 AND m.id = prev.id
-RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, prev.previous_status
+RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, prev.previous_status
 `
 
 type RecordHeartbeatRow struct {
-	ID             uuid.UUID          `json:"id"`
-	ApiKey         uuid.UUID          `json:"api_key"`
-	UserID         uuid.UUID          `json:"user_id"`
-	Name           string             `json:"name"`
-	IntervalSec    int32              `json:"interval_sec"`
-	GracePeriod    int32              `json:"grace_period"`
-	Status         string             `json:"status"`
-	LastPingAt     pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt      time.Time          `json:"created_at"`
-	NotifyEmail    bool               `json:"notify_email"`
-	PreviousStatus string             `json:"previous_status"`
+	ID               uuid.UUID          `json:"id"`
+	ApiKey           uuid.UUID          `json:"api_key"`
+	UserID           uuid.UUID          `json:"user_id"`
+	Name             string             `json:"name"`
+	IntervalSec      int32              `json:"interval_sec"`
+	GracePeriod      int32              `json:"grace_period"`
+	Status           string             `json:"status"`
+	LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt        time.Time          `json:"created_at"`
+	NotifyEmail      bool               `json:"notify_email"`
+	NotifyDiscord    bool               `json:"notify_discord"`
+	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
+	PreviousStatus   string             `json:"previous_status"`
 }
 
 func (q *Queries) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (RecordHeartbeatRow, error) {
@@ -464,6 +512,8 @@ func (q *Queries) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (Record
 		&i.LastPingAt,
 		&i.CreatedAt,
 		&i.NotifyEmail,
+		&i.NotifyDiscord,
+		&i.DiscordChannelID,
 		&i.PreviousStatus,
 	)
 	return i, err
@@ -490,18 +540,20 @@ func (q *Queries) RotateAPIKey(ctx context.Context, arg RotateAPIKeyParams) (uui
 
 const updateMonitor = `-- name: UpdateMonitor :one
 UPDATE monitors
-SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5
-WHERE id = $1 AND user_id = $6
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email
+SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7
+WHERE id = $1 AND user_id = $8
+RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id
 `
 
 type UpdateMonitorParams struct {
-	ID          uuid.UUID `json:"id"`
-	Name        string    `json:"name"`
-	IntervalSec int32     `json:"interval_sec"`
-	GracePeriod int32     `json:"grace_period"`
-	NotifyEmail bool      `json:"notify_email"`
-	UserID      uuid.UUID `json:"user_id"`
+	ID               uuid.UUID   `json:"id"`
+	Name             string      `json:"name"`
+	IntervalSec      int32       `json:"interval_sec"`
+	GracePeriod      int32       `json:"grace_period"`
+	NotifyEmail      bool        `json:"notify_email"`
+	NotifyDiscord    bool        `json:"notify_discord"`
+	DiscordChannelID pgtype.Text `json:"discord_channel_id"`
+	UserID           uuid.UUID   `json:"user_id"`
 }
 
 func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (Monitor, error) {
@@ -511,6 +563,8 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 		arg.IntervalSec,
 		arg.GracePeriod,
 		arg.NotifyEmail,
+		arg.NotifyDiscord,
+		arg.DiscordChannelID,
 		arg.UserID,
 	)
 	var i Monitor
@@ -525,6 +579,8 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 		&i.LastPingAt,
 		&i.CreatedAt,
 		&i.NotifyEmail,
+		&i.NotifyDiscord,
+		&i.DiscordChannelID,
 	)
 	return i, err
 }

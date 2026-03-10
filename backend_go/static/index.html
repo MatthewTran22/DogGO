@@ -107,11 +107,15 @@
               <input type="checkbox" id="srv-ch-email" checked> Email
             </label>
             <label class="channel-option">
-              <input type="checkbox" id="srv-ch-discord"> Discord
+              <input type="checkbox" id="srv-ch-discord" onchange="toggleDiscordConfig('srv')"> Discord
             </label>
             <label class="channel-option">
               <input type="checkbox" id="srv-ch-slack"> Slack
             </label>
+          </div>
+          <div id="srv-discord-config" class="discord-config hidden">
+            <div class="hint">DMs you by default (requires Discord sign-in). To send to a channel instead, select a server and channel below.</div>
+            <div id="srv-discord-picker" class="discord-picker"></div>
           </div>
         </div>
 
@@ -227,11 +231,15 @@
             <input type="checkbox" id="edit-ch-email"> Email
           </label>
           <label class="channel-option">
-            <input type="checkbox" id="edit-ch-discord"> Discord
+            <input type="checkbox" id="edit-ch-discord" onchange="toggleDiscordConfig('edit')"> Discord
           </label>
           <label class="channel-option">
             <input type="checkbox" id="edit-ch-slack"> Slack
           </label>
+        </div>
+        <div id="edit-discord-config" class="discord-config hidden">
+          <div class="hint">DMs you by default (requires Discord sign-in). To send to a channel instead, select a server and channel below.</div>
+          <div id="edit-discord-picker" class="discord-picker"></div>
         </div>
       </div>
 

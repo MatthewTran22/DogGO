@@ -630,11 +630,14 @@ func TestTimer_SendsEmailAlert_WhenNotifyEmailTrue(t *testing.T) {
 				NotifyEmail: true,
 			}, nil
 		},
-		getUserEmailByMonitorIDFn: func(_ context.Context, _ uuid.UUID) (string, error) {
-			return userEmail, nil
+		getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
+			return sqlc.GetUserNotificationInfoRow{
+				Email:       userEmail,
+				NotifyEmail: true,
+			}, nil
 		},
 	}
-	a := &mockAlerter{
+	n := newTestNotifier(&mockAlerter{
 		sendDownAlertFn: func(_ context.Context, monitorName, toEmail string) error {
 			alertCalled <- struct {
 				name  string
@@ -642,8 +645,8 @@ func TestTimer_SendsEmailAlert_WhenNotifyEmailTrue(t *testing.T) {
 			}{monitorName, toEmail}
 			return nil
 		},
-	}
-	mgr := NewStaleTimerManager(q, a)
+	})
+	mgr := NewStaleTimerManager(q, n)
 	defer mgr.StopAll()
 
 	mgr.ScheduleOrReset(monID, 10*time.Millisecond, ts(pingTime))
@@ -663,7 +666,7 @@ func TestTimer_SendsEmailAlert_WhenNotifyEmailTrue(t *testing.T) {
 	}
 }
 
-func TestTimer_SkipsEmailAlert_WhenNotifyEmailFalse(t *testing.T) {
+func TestTimer_SkipsAlert_WhenNoChannelsEnabled(t *testing.T) {
 	monID := uuid.New()
 	pingTime := time.Now().UTC()
 
@@ -681,24 +684,26 @@ func TestTimer_SkipsEmailAlert_WhenNotifyEmailFalse(t *testing.T) {
 				NotifyEmail: false,
 			}, nil
 		},
-	}
-	a := &mockAlerter{
-		sendDownAlertFn: func(_ context.Context, _, _ string) error {
-			t.Fatal("alert should not be called when notify_email is false")
-			return nil
+		getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
+			return sqlc.GetUserNotificationInfoRow{
+				Email:       "user@example.com",
+				NotifyEmail: false,
+			}, nil
 		},
 	}
-	mgr := NewStaleTimerManager(q, a)
+	n := newTestNotifier(&mockAlerter{
+		sendDownAlertFn: func(_ context.Context, _, _ string) error {
+			t.Fatal("alert should not be called when no channels are enabled")
+			return nil
+		},
+	})
+	mgr := NewStaleTimerManager(q, n)
 	defer mgr.StopAll()
 
 	mgr.ScheduleOrReset(monID, 10*time.Millisecond, ts(pingTime))
 
 	select {
 	case <-fired:
-		// sendAlert runs synchronously after UpdateMonitorStatus in
-		// onExpiredWithRetry, so by the time fired receives, the alert
-		// path has already completed. The t.Fatal in the mock guards
-		// against erroneous calls.
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for timer to fire")
 	}
@@ -722,16 +727,19 @@ func TestTimer_AlertError_DoesNotAffectStatusUpdate(t *testing.T) {
 				NotifyEmail: true,
 			}, nil
 		},
-		getUserEmailByMonitorIDFn: func(_ context.Context, _ uuid.UUID) (string, error) {
-			return "user@example.com", nil
+		getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
+			return sqlc.GetUserNotificationInfoRow{
+				Email:       "user@example.com",
+				NotifyEmail: true,
+			}, nil
 		},
 	}
-	a := &mockAlerter{
+	n := newTestNotifier(&mockAlerter{
 		sendDownAlertFn: func(_ context.Context, _, _ string) error {
 			return fmt.Errorf("SMTP connection refused")
 		},
-	}
-	mgr := NewStaleTimerManager(q, a)
+	})
+	mgr := NewStaleTimerManager(q, n)
 	defer mgr.StopAll()
 
 	mgr.ScheduleOrReset(monID, 10*time.Millisecond, ts(pingTime))
@@ -759,23 +767,19 @@ func TestTimer_GetMonitorByIDError_DoesNotAffectStatusUpdate(t *testing.T) {
 			return sqlc.Monitor{}, fmt.Errorf("monitor not found")
 		},
 	}
-	a := &mockAlerter{
+	n := newTestNotifier(&mockAlerter{
 		sendDownAlertFn: func(_ context.Context, _, _ string) error {
 			t.Fatal("alert should not be called when GetMonitorByID fails")
 			return nil
 		},
-	}
-	mgr := NewStaleTimerManager(q, a)
+	})
+	mgr := NewStaleTimerManager(q, n)
 	defer mgr.StopAll()
 
 	mgr.ScheduleOrReset(monID, 10*time.Millisecond, ts(pingTime))
 
 	select {
 	case <-statusUpdated:
-		// Status update succeeded despite GetMonitorByID failure.
-		// sendAlert runs synchronously after UpdateMonitorStatus, so the
-		// alert path has already completed. The t.Fatal in the mock
-		// guards against erroneous calls.
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for status update")
 	}

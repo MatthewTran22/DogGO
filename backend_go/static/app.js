@@ -8,6 +8,7 @@ let pollTimer = null;
 let currentSort = localStorage.getItem('watchemgo_sort') || 'created';
 let currentSearch = '';
 let searchDebounce = null;
+let appConfig = {};
 const POLL_INTERVAL = 10000;
 
 // ── Initialization ──
@@ -30,9 +31,13 @@ async function init() {
   }
 
   try {
-    const res = await fetch('/api/me');
-    if (res.ok) {
-      currentUser = await res.json();
+    const [meRes, cfgRes] = await Promise.all([
+      fetch('/api/me'),
+      fetch('/api/config'),
+    ]);
+    if (cfgRes.ok) appConfig = await cfgRes.json();
+    if (meRes.ok) {
+      currentUser = await meRes.json();
       showDashboard();
     } else {
       showLogin();
@@ -350,7 +355,11 @@ function renderServerCard(server) {
   card.dataset.name = server.name;
   card.dataset.interval = server.interval_sec || 60;
   card.dataset.grace = server.grace_period || 3;
-  card.dataset.channels = JSON.stringify(server.notify_email ? ['email'] : []);
+  var channels = [];
+  if (server.notify_email) channels.push('email');
+  if (server.notify_discord) channels.push('discord');
+  card.dataset.channels = JSON.stringify(channels);
+  card.dataset.discordChannelId = server.discord_channel_id || '';
   card.dataset.lastPing = server.last_ping_at || '';
 
   const status = safeStatus(server.status || 'pending');
@@ -395,6 +404,9 @@ function openAddModal() {
   document.getElementById('srv-ch-email').checked = true;
   document.getElementById('srv-ch-discord').checked = false;
   document.getElementById('srv-ch-slack').checked = false;
+  discordGuilds = null; // Clear cache so fresh data is fetched.
+  setDiscordChannelID('srv', '');
+  toggleDiscordConfig('srv');
   document.getElementById('btn-create').disabled = false;
   document.getElementById('modal-overlay').classList.add('show');
 }
@@ -422,6 +434,7 @@ async function submitAddServer() {
   document.getElementById('btn-create').disabled = true;
 
   const notify_channels = readChannelCheckboxes('srv');
+  const discord_channel_id = readDiscordChannelID('srv');
 
   try {
     const res = await fetch('/api/servers', {
@@ -431,7 +444,8 @@ async function submitAddServer() {
         name: name,
         interval_sec: interval,
         grace_period: grace,
-        notify_channels: notify_channels
+        notify_channels: notify_channels,
+        discord_channel_id: discord_channel_id
       })
     });
 
@@ -493,7 +507,8 @@ function getCardData(el) {
     name: card.dataset.name,
     interval: parseInt(card.dataset.interval, 10),
     grace: parseInt(card.dataset.grace, 10),
-    channels: channels
+    channels: channels,
+    discordChannelId: card.dataset.discordChannelId || ''
   };
 }
 
@@ -635,6 +650,8 @@ function openEditModal(btn) {
   setIntervalInputs('edit-interval', data.interval);
   document.getElementById('edit-grace').value = data.grace;
   setChannelCheckboxes('edit', data.channels);
+  discordGuilds = null; // Clear cache so fresh data is fetched.
+  setDiscordChannelID('edit', data.discordChannelId);
   document.getElementById('edit-error').classList.remove('show');
   document.getElementById('btn-save-edit').disabled = false;
   document.getElementById('edit-overlay').classList.add('show');
@@ -666,6 +683,7 @@ async function submitEditServer() {
 
   try {
     const notify_channels = readChannelCheckboxes('edit');
+    const discord_channel_id = readDiscordChannelID('edit');
 
     const res = await fetch('/api/servers/' + pendingEdit.id, {
       method: 'PUT',
@@ -674,7 +692,8 @@ async function submitEditServer() {
         name: name,
         interval_sec: interval,
         grace_period: grace,
-        notify_channels: notify_channels
+        notify_channels: notify_channels,
+        discord_channel_id: discord_channel_id
       })
     });
 
@@ -744,6 +763,139 @@ function setChannelCheckboxes(prefix, channels) {
   document.getElementById(prefix + '-ch-email').checked = list.indexOf('email') !== -1;
   document.getElementById(prefix + '-ch-discord').checked = list.indexOf('discord') !== -1;
   document.getElementById(prefix + '-ch-slack').checked = list.indexOf('slack') !== -1;
+  toggleDiscordConfig(prefix);
+}
+
+let discordGuilds = null; // cached guild+channel data
+
+function toggleDiscordConfig(prefix) {
+  const checked = document.getElementById(prefix + '-ch-discord').checked;
+  const config = document.getElementById(prefix + '-discord-config');
+  if (checked) {
+    config.classList.remove('hidden');
+    loadDiscordPicker(prefix);
+  } else {
+    config.classList.add('hidden');
+  }
+}
+
+async function loadDiscordPicker(prefix) {
+  const picker = document.getElementById(prefix + '-discord-picker');
+  if (!picker) return;
+
+  // Show loading state.
+  picker.innerHTML = '<div class="hint">Loading servers...</div>';
+
+  try {
+    if (!discordGuilds) {
+      const res = await fetch('/api/discord/channels');
+      if (!res.ok) throw new Error('Failed to fetch');
+      discordGuilds = await res.json();
+    }
+    renderDiscordPicker(prefix, discordGuilds);
+  } catch {
+    picker.innerHTML = '<div class="hint" style="color: var(--accent-red)">Failed to load Discord servers.</div>';
+  }
+}
+
+function renderDiscordPicker(prefix, guilds) {
+  const picker = document.getElementById(prefix + '-discord-picker');
+  if (!guilds || guilds.length === 0) {
+    // No servers — show invite button.
+    picker.innerHTML = buildInviteButton() +
+      '<div class="hint">The bot is not in any servers yet. Add it to a server first, then re-open this dialog.</div>';
+    return;
+  }
+
+  // Build server select.
+  let html = '<select id="' + prefix + '-discord-guild" class="sort-select discord-select" onchange="onGuildChange(\'' + prefix + '\')">' +
+    '<option value="">DM me (no channel)</option>';
+  for (const gc of guilds) {
+    html += '<option value="' + escapeHtml(gc.guild.id) + '">' + escapeHtml(gc.guild.name) + '</option>';
+  }
+  html += '</select>';
+
+  // Channel select (hidden until guild is picked).
+  html += '<select id="' + prefix + '-discord-channel" class="sort-select discord-select hidden">' +
+    '<option value="">Select a channel</option></select>';
+
+  // Invite link for adding to more servers.
+  html += '<div class="discord-invite-row">' + buildInviteButton() + '</div>';
+
+  picker.innerHTML = html;
+
+  // If there's a pre-selected channel ID, try to select it.
+  const currentChannelId = picker.dataset.selectedChannelId || '';
+  if (currentChannelId) {
+    preselectChannel(prefix, guilds, currentChannelId);
+  }
+}
+
+function buildInviteButton() {
+  if (!appConfig.discord_client_id) return '';
+  const url = 'https://discord.com/oauth2/authorize?client_id='
+    + encodeURIComponent(appConfig.discord_client_id)
+    + '&permissions=2048&integration_type=0&scope=bot';
+  return '<a href="' + url + '" target="_blank" rel="noopener noreferrer" class="discord-invite-btn">' +
+    '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>' +
+    'Add Bot to Server</a>';
+}
+
+function onGuildChange(prefix) {
+  const guildSelect = document.getElementById(prefix + '-discord-guild');
+  const channelSelect = document.getElementById(prefix + '-discord-channel');
+  const guildId = guildSelect.value;
+
+  if (!guildId) {
+    channelSelect.classList.add('hidden');
+    channelSelect.value = '';
+    return;
+  }
+
+  // Find channels for this guild.
+  const guild = discordGuilds.find(function(g) { return g.guild.id === guildId; });
+  let options = '<option value="">Select a channel</option>';
+  if (guild && guild.channels) {
+    for (const ch of guild.channels) {
+      options += '<option value="' + escapeHtml(ch.id) + '"># ' + escapeHtml(ch.name) + '</option>';
+    }
+  }
+  channelSelect.innerHTML = options;
+  channelSelect.classList.remove('hidden');
+}
+
+function preselectChannel(prefix, guilds, channelId) {
+  // Find which guild owns this channel.
+  for (const gc of guilds) {
+    for (const ch of gc.channels) {
+      if (ch.id === channelId) {
+        document.getElementById(prefix + '-discord-guild').value = gc.guild.id;
+        onGuildChange(prefix);
+        document.getElementById(prefix + '-discord-channel').value = channelId;
+        return;
+      }
+    }
+  }
+}
+
+function readDiscordChannelID(prefix) {
+  const channelSelect = document.getElementById(prefix + '-discord-channel');
+  if (!channelSelect) return null;
+  const val = channelSelect.value;
+  return val || null;
+}
+
+function setDiscordChannelID(prefix, channelID) {
+  const picker = document.getElementById(prefix + '-discord-picker');
+  if (picker) {
+    picker.dataset.selectedChannelId = channelID || '';
+  }
+}
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str;
+  return div.innerHTML;
 }
 
 // ── Utilities ──

@@ -50,7 +50,8 @@ func main() {
 
 	queries := sqlc.New(pool)
 
-	var alerter notify.Alerter
+	notifier := &notify.NotificationService{}
+
 	if smtpHost := os.Getenv("SMTP_HOST"); smtpHost != "" {
 		smtpPort := os.Getenv("SMTP_PORT")
 		smtpUser := os.Getenv("SMTP_USER")
@@ -74,17 +75,25 @@ func main() {
 			log.Fatalf("SMTP_HOST is set but missing required SMTP vars: %v", missing)
 		}
 
-		alerter = notify.NewSMTPAlerter(smtpHost, smtpPort, smtpUser, smtpPass, smtpFrom)
+		notifier.SMTP = notify.NewSMTPAlerter(smtpHost, smtpPort, smtpUser, smtpPass, smtpFrom)
 		log.Println("SMTP alerter configured")
 	}
 
-	timerMgr := handlers.NewStaleTimerManager(queries, alerter)
+	var discordClient *notify.DiscordClient
+	if discordToken := os.Getenv("DISCORD_BOT_TOKEN"); discordToken != "" {
+		discordHTTP := notify.NewDiscordHTTP(discordToken)
+		notifier.Discord = notify.NewDiscordAlerter(discordHTTP)
+		discordClient = notify.NewDiscordClient(discordHTTP)
+		log.Println("Discord alerter configured")
+	}
+
+	timerMgr := handlers.NewStaleTimerManager(queries, notifier)
 	timerMgr.LoadExisting(context.Background())
 
 	hb := &handlers.HeartbeatHandler{
 		Queries:   queries,
 		Timers:    timerMgr,
-		Alerter:   alerter,
+		Notifier:  notifier,
 		MaxJitter: 5 * time.Second,
 	}
 	sweepCtx, sweepCancel := context.WithCancel(context.Background())
@@ -102,6 +111,7 @@ func main() {
 	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
 	mux.HandleFunc("GET /{$}", indexHandler)
 	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("GET /api/config", configHandler)
 
 	// API routes
 	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
@@ -116,6 +126,9 @@ func main() {
 	mux.HandleFunc("PUT /api/servers/{id}", auth.RequireUser(servers.Update))
 	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
 	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
+
+	discord := &handlers.DiscordHandler{Client: discordClient}
+	mux.HandleFunc("GET /api/discord/channels", auth.RequireUser(discord.ListChannels))
 
 	// Auth routes
 	mux.HandleFunc("GET /auth/verify", verifyHandler)
@@ -328,5 +341,16 @@ func meHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(user); err != nil {
 		log.Printf("meHandler: failed to write response: %v", err)
+	}
+}
+
+func configHandler(w http.ResponseWriter, _ *http.Request) {
+	cfg := map[string]string{}
+	if id := os.Getenv("DISCORD_CLIENT_ID"); id != "" {
+		cfg["discord_client_id"] = id
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(cfg); err != nil {
+		log.Printf("configHandler: failed to write response: %v", err)
 	}
 }

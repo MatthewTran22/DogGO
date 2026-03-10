@@ -15,7 +15,7 @@ type mockTimerQuerier struct {
 	updateMonitorStatusFn       func(ctx context.Context, arg sqlc.UpdateMonitorStatusParams) error
 	getActiveMonitorsWithPingFn func(ctx context.Context) ([]sqlc.Monitor, error)
 	getMonitorByIDFn            func(ctx context.Context, id uuid.UUID) (sqlc.Monitor, error)
-	getUserEmailByMonitorIDFn   func(ctx context.Context, id uuid.UUID) (string, error)
+	getUserNotificationInfoFn   func(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error)
 }
 
 func (m *mockTimerQuerier) UpdateMonitorStatus(ctx context.Context, arg sqlc.UpdateMonitorStatusParams) error {
@@ -33,11 +33,11 @@ func (m *mockTimerQuerier) GetMonitorByID(ctx context.Context, id uuid.UUID) (sq
 	return sqlc.Monitor{}, nil
 }
 
-func (m *mockTimerQuerier) GetUserEmailByMonitorID(ctx context.Context, id uuid.UUID) (string, error) {
-	if m.getUserEmailByMonitorIDFn != nil {
-		return m.getUserEmailByMonitorIDFn(ctx, id)
+func (m *mockTimerQuerier) GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
+	if m.getUserNotificationInfoFn != nil {
+		return m.getUserNotificationInfoFn(ctx, id)
 	}
-	return "", nil
+	return sqlc.GetUserNotificationInfoRow{}, nil
 }
 
 type mockAlerter struct {
@@ -61,10 +61,18 @@ func (m *mockAlerter) SendRecoveryAlert(ctx context.Context, monitorName, toEmai
 	return nil
 }
 
+// ptr returns a pointer to v. Useful for building test structs with optional fields.
+func ptr[T any](v T) *T { return &v }
+
 // --- shared helpers ---
 
-// newTestMgr creates a StaleTimerManager with no alerter for tests that
-// don't exercise email alerting.
+// newTestMgr creates a StaleTimerManager with no notifier for tests that
+// don't exercise alerting.
 func newTestMgr(q TimerQuerier) *StaleTimerManager {
 	return NewStaleTimerManager(q, nil)
+}
+
+// newTestNotifier creates a NotificationService with only the SMTP alerter set.
+func newTestNotifier(a notify.Alerter) *notify.NotificationService {
+	return &notify.NotificationService{SMTP: a}
 }

@@ -8,7 +8,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.23). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
-- **Notifications:** Email via SMTP (`net/smtp` with `PlainAuth`). Configured via `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` env vars — nil-safe if not set. Discord webhooks and Slack are future additions. The `notify_email` boolean column on `monitors` controls per-monitor opt-in (default true). The UI sends `notify_channels` in the payload; the backend extracts the email flag.
+- **Notifications:** Multi-channel via `NotificationService` — dispatches to email (SMTP) and Discord (Bot API). Email configured via `SMTP_HOST/PORT/USER/PASS/FROM` env vars. Discord configured via `DISCORD_BOT_TOKEN` (reuses the OAuth application as a bot). Both are nil-safe — unconfigured channels are silently skipped. Per-monitor opt-in via `notify_email` (default true) and `notify_discord` (default false) columns. Discord supports DMs (via user's linked Discord ID from `user_providers`) and channel messages (via `discord_channel_id`). Channel messages include `@here` pings. The UI sends `notify_channels` in the payload; the backend extracts flags per channel. Slack is a future addition.
 - **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. `DATABASE_URL` is constructed by Docker Compose from `POSTGRES_PASSWORD`. No replicas for now — single instance per VM.
 - **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, supports both GET and POST, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
@@ -55,6 +55,8 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `grace_period` | `INTEGER` (default 3) | Additional missed intervals tolerated after the first (total window = `interval_sec * (grace_period + 1)`) |
 | `status` | `TEXT` (default `'pending'`, CHECK constraint) | `pending` / `active` / `down` / `paused` |
 | `notify_email` | `BOOLEAN` (default `true`) | Send email alerts for this monitor (down + recovery) |
+| `notify_discord` | `BOOLEAN` (default `false`) | Send Discord alerts for this monitor (down + recovery) |
+| `discord_channel_id` | `TEXT` (nullable) | Discord channel ID for channel alerts. NULL = DM the user instead. |
 | `last_ping_at` | `TIMESTAMPTZ` | Timestamp of most recent heartbeat |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
 
@@ -139,6 +141,18 @@ DELETE    /api/servers/{id}          Unregister a server
 POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ```
 
+### Discord (Authenticated — requires OAuth session)
+
+```
+GET       /api/discord/channels      List bot's guilds with their text channels (cached 60s)
+```
+
+### Configuration (Unauthenticated)
+
+```
+GET       /api/config                Public config (currently just discord_client_id if set)
+```
+
 - All routes require a valid session cookie (from existing OAuth flow)
 - Users can only access their own servers (filter by UserID from session)
 - `GET /api/servers` returns a paginated envelope: `{ servers: [...], total: N, page: N, per_page: 5, monitor_count: N, monitor_limit: N|null }`. Defaults to page 1 if `?page` is omitted. Supports `?sort=` with values: `created` (default, newest first), `name` (A-Z), `status` (down first). Invalid sort values default to `created`. Supports `?search=` for case-insensitive substring matching on monitor name (empty string returns all). The search parameter is trimmed of whitespace. Implemented as 3 separate sqlc queries (one per sort order) dispatched by the handler, each with an optional search filter via SQL `ILIKE`. `monitor_count` is the user's total monitor count (unfiltered by search) and `monitor_limit` is their cap (null = unlimited). These are fetched via the read-only `GetMonitorUsage` query.
@@ -165,18 +179,24 @@ backend_go/
 ├── notify/
 │   ├── notify.go            # Alerter interface (SendDownAlert, SendRecoveryAlert)
 │   ├── smtp.go              # SMTPAlerter — sends email alerts via net/smtp with PlainAuth
-│   └── smtp_test.go         # SMTP alerter unit tests
+│   ├── smtp_test.go         # SMTP alerter unit tests
+│   ├── discord.go           # DiscordAlerter (DM/channel alerts), DiscordClient (guild/channel listing with cache)
+│   ├── discord_test.go      # Discord alerter + client unit tests
+│   ├── service.go           # NotificationService — dispatches to email + Discord
+│   └── service_test.go      # NotificationService unit tests
 ├── handlers/
 │   ├── servers.go           # Server CRUD + key rotation (ServerHandler struct, Querier interface)
 │   ├── servers_test.go      # Handler unit tests (mock Querier)
 │   ├── heartbeat.go         # Heartbeat endpoint (HeartbeatHandler, HeartbeatQuerier interface, recovery alerts)
 │   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier, recovery alert tests)
 │   ├── timers.go            # Per-monitor stale timers (StaleTimerManager, TimerQuerier interface, down alerts)
-│   └── timers_test.go       # Timer manager unit tests (fire, reset, cancel, retry, concurrency, email alerts)
+│   ├── timers_test.go       # Timer manager unit tests (fire, reset, cancel, retry, concurrency, alerts)
+│   ├── discord.go           # Discord channel picker endpoint (DiscordHandler)
+│   └── discord_test.go      # Discord handler unit tests
 ├── static/
-│   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification channel checkboxes)
-│   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector)
-│   └── style.css            # Dark theme styles (includes .channel-group/.channel-option for notification checkboxes)
+│   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification checkboxes, Discord server/channel picker)
+│   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector, Discord guild/channel dropdown picker)
+│   └── style.css            # Dark theme styles (includes .channel-group/.channel-option, .discord-picker/.discord-select)
 ```
 
 ---
@@ -222,21 +242,47 @@ pending  ──(first heartbeat)──►  active  ──(missed heartbeats)─�
   - **Hydrated on startup:** `LoadExisting` queries `GetActiveMonitorsWithPing` and schedules timers for all active monitors. Already-stale monitors fire immediately (duration ≤ 0).
 - **On expiry:** Calls `UpdateMonitorStatus` to transition to `"down"`, passing `LastPingAt` for the TOCTOU race guard (prevents overwriting a heartbeat that arrived between the timer firing and the status update). If the DB call fails, retries up to 3 times with 30s backoff; a heartbeat arriving between retries cancels the retry.
 - **Recovery:** Handled by the heartbeat endpoint — `RecordHeartbeat` transitions `down` → `active` on the next ping, and a new timer is scheduled.
-- **Email alerts:** On expiry, if the monitor has `notify_email = true`, a down alert is sent to the owning user's email via SMTP. On recovery (next heartbeat after down), a recovery alert is sent. Alerts are best-effort — errors are logged but not retried.
+- **Alerts:** On expiry, down alerts are dispatched via `NotificationService` to all enabled channels (email if `notify_email = true`, Discord if `notify_discord = true`). On recovery (next heartbeat after down), recovery alerts are sent. Alerts are best-effort — errors are logged but not retried.
 
 **Graceful shutdown:** On SIGINT/SIGTERM, `timerMgr.StopAll()` cancels all timers and prevents new ones from being scheduled, then `srv.Shutdown()` drains HTTP requests, then `pool.Close()` releases DB connections.
 
 ---
 
-## Email Notifications
+## Notifications
 
-Implemented via the `notify` package (`SMTPAlerter` using `net/smtp` with `PlainAuth`). Configured via `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` env vars. Nil-safe — if not configured, no emails are sent.
+Alerts are dispatched by `NotificationService` (in `notify/service.go`) to all configured channels. Each channel is independently nil-safe — if the alerter is not configured, that channel is silently skipped. Delivery is best-effort: errors are logged but not retried.
 
-- **Down alert:** Sent by `StaleTimerManager` when a monitor's heartbeat window expires. Subject: "WatchEmGo Alert: {name} is DOWN".
-- **Recovery alert:** Sent by `HeartbeatHandler` when a previously-down monitor receives a heartbeat. `RecordHeartbeat` uses a CTE to capture `previous_status` before the UPDATE. Subject: "WatchEmGo Recovery: {name} is back online".
-- Alerts are sent to the owning user's email (`users.email` via `GetUserEmailByMonitorID` JOIN query), not a per-monitor address.
+### Email (SMTP)
+
+Implemented via `SMTPAlerter` using `net/smtp` with `PlainAuth`. Configured via `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` env vars.
+
+- **Down alert:** Subject: "dogGO Alert: {name} is DOWN".
+- **Recovery alert:** Subject: "dogGO Recovery: {name} is back online".
+- Sent to the owning user's email (`users.email`).
 - Only sent if the monitor's `notify_email` column is `true` (default).
-- Best-effort delivery — errors are logged but not retried.
+
+### Discord (Bot API)
+
+Implemented via `DiscordAlerter` using the Discord Bot API v10. Configured via `DISCORD_BOT_TOKEN` env var (reuses the existing OAuth application as a bot).
+
+- **DM mode (default):** If `discord_channel_id` is NULL, opens a DM channel with the user's linked Discord ID (from `user_providers`).
+- **Channel mode:** If `discord_channel_id` is set, sends to that channel with an `@here` ping prefix.
+- Only sent if the monitor's `notify_discord` column is `true` (default false).
+- `GetUserNotificationInfo` (replaces `GetUserEmailByMonitorID`) joins users + monitors + user_providers to fetch all notification context in one query.
+
+### Discord Channel Picker
+
+`DiscordClient` (in `notify/discord.go`) provides `ListGuildChannels(ctx)` for the frontend:
+- Fetches guilds via `GET /users/@me/guilds`, then channels per guild in parallel (capped at 5 concurrent requests).
+- Filters to text (type 0) and announcement (type 5) channels.
+- Results cached in-memory with 60s TTL.
+- Exposed via `GET /api/discord/channels` (authenticated). `GET /api/config` (unauthenticated) exposes `DISCORD_CLIENT_ID` for the invite button.
+- Frontend renders cascading server/channel `<select>` dropdowns. Falls back to "Add Bot to Server" invite link if the bot isn't in any servers.
+
+### Alert Dispatch
+
+- **Down alerts:** Sent by `StaleTimerManager` when a monitor's heartbeat window expires.
+- **Recovery alerts:** Sent by `HeartbeatHandler` when a previously-down monitor receives a heartbeat. `RecordHeartbeat` uses a CTE to capture `previous_status` before the UPDATE.
 
 ---
 
@@ -245,13 +291,13 @@ Implemented via the `notify` package (`SMTPAlerter` using `net/smtp` with `Plain
 ```
 1. User logs in via Google/GitHub/Discord OAuth
 2. User navigates to dashboard, clicks "Add Server"
-3. User enters: name="prod-api", interval=60s, grace=3, notification channels (Email checked by default)
+3. User enters: name="prod-api", interval=60s, grace=3, notification channels (Email checked by default, optionally Discord with server/channel picker)
 4. System creates monitor, shows API key once in modal (one-time view)
 5. User copies the API key and configures their server's crontab:
    * * * * * curl -s -H "Authorization: Bearer <api_key>" https://doggo.ink/api/heartbeat
 6. First heartbeat arrives → status becomes "active"
-7. Server goes down → no heartbeat for 4 minutes (60s × (3+1)) → email alert sent
-8. Server comes back → heartbeat resumes → recovery email sent
+7. Server goes down → no heartbeat for 4 minutes (60s × (3+1)) → alerts sent (email and/or Discord based on config)
+8. Server comes back → heartbeat resumes → recovery alerts sent
 ```
 
 Notes:
@@ -263,6 +309,6 @@ Notes:
 
 Each server card has a kebab menu (three-dot icon) with three actions:
 
-- **Edit:** Opens a modal to update the server name, interval, grace period, and notification channels. Calls `PUT /api/servers/{id}` and refreshes the server list on success. The email checkbox maps to the `notify_email` column on `monitors` (persisted server-side). Discord and Slack checkboxes are present in the UI but not yet wired to the backend.
+- **Edit:** Opens a modal to update the server name, interval, grace period, and notification channels. Calls `PUT /api/servers/{id}` and refreshes the server list on success. Email checkbox maps to `notify_email`, Discord checkbox maps to `notify_discord` + `discord_channel_id` (with server/channel dropdown picker). Slack checkbox is present in the UI but not yet wired to the backend.
 - **Rotate Key:** Opens a confirmation modal warning that the current key will be invalidated. On confirm, calls `POST /api/servers/{id}/rotate` and shows the new API key in a one-time-view modal with a copy button.
 - **Delete:** Opens a GitHub-style confirmation modal — the user must type the exact server name to enable the Delete button. Calls `DELETE /api/servers/{id}` and refreshes the server list on success.

@@ -12,16 +12,18 @@ import (
 )
 
 type Monitor struct {
-	ID          uuid.UUID          `json:"id"`
-	ApiKey      uuid.UUID          `json:"api_key"`
-	UserID      uuid.UUID          `json:"user_id"`
-	Name        string             `json:"name"`
-	IntervalSec int32              `json:"interval_sec"`
-	GracePeriod int32              `json:"grace_period"`
-	Status      string             `json:"status"`
-	LastPingAt  pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt   time.Time          `json:"created_at"`
-	NotifyEmail bool               `json:"notify_email"`
+	ID               uuid.UUID          `json:"id"`
+	ApiKey           uuid.UUID          `json:"api_key"`
+	UserID           uuid.UUID          `json:"user_id"`
+	Name             string             `json:"name"`
+	IntervalSec      int32              `json:"interval_sec"`
+	GracePeriod      int32              `json:"grace_period"`
+	Status           string             `json:"status"`
+	LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt        time.Time          `json:"created_at"`
+	NotifyEmail      bool               `json:"notify_email"`
+	NotifyDiscord    bool               `json:"notify_discord"`
+	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
 }
 
 type User struct {
