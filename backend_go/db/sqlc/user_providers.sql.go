@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const findUserByProvider = `-- name: FindUserByProvider :one
@@ -34,6 +35,23 @@ func (q *Queries) FindUserByProvider(ctx context.Context, arg FindUserByProvider
 		&i.CreatedAt,
 		&i.MonitorLimit,
 	)
+	return i, err
+}
+
+const getDiscordTokens = `-- name: GetDiscordTokens :one
+SELECT access_token, refresh_token FROM user_providers
+WHERE user_id = $1 AND provider = 'discord'
+`
+
+type GetDiscordTokensRow struct {
+	AccessToken  pgtype.Text `json:"access_token"`
+	RefreshToken pgtype.Text `json:"refresh_token"`
+}
+
+func (q *Queries) GetDiscordTokens(ctx context.Context, userID uuid.UUID) (GetDiscordTokensRow, error) {
+	row := q.db.QueryRow(ctx, getDiscordTokens, userID)
+	var i GetDiscordTokensRow
+	err := row.Scan(&i.AccessToken, &i.RefreshToken)
 	return i, err
 }
 
@@ -81,5 +99,28 @@ type LinkProviderParams struct {
 
 func (q *Queries) LinkProvider(ctx context.Context, arg LinkProviderParams) error {
 	_, err := q.db.Exec(ctx, linkProvider, arg.UserID, arg.Provider, arg.ProviderID)
+	return err
+}
+
+const updateProviderTokens = `-- name: UpdateProviderTokens :exec
+UPDATE user_providers
+SET access_token = $3, refresh_token = $4
+WHERE user_id = $1 AND provider = $2
+`
+
+type UpdateProviderTokensParams struct {
+	UserID       uuid.UUID   `json:"user_id"`
+	Provider     string      `json:"provider"`
+	AccessToken  pgtype.Text `json:"access_token"`
+	RefreshToken pgtype.Text `json:"refresh_token"`
+}
+
+func (q *Queries) UpdateProviderTokens(ctx context.Context, arg UpdateProviderTokensParams) error {
+	_, err := q.db.Exec(ctx, updateProviderTokens,
+		arg.UserID,
+		arg.Provider,
+		arg.AccessToken,
+		arg.RefreshToken,
+	)
 	return err
 }

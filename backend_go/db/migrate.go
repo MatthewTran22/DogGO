@@ -34,7 +34,15 @@ func RunMigrations(databaseURL string) error {
 	if err != nil {
 		return fmt.Errorf("create migrate instance: %w", err)
 	}
-	defer m.Close()
+	defer func() {
+		srcErr, dbErr := m.Close()
+		if srcErr != nil {
+			fmt.Printf("migrate: source close error: %v\n", srcErr)
+		}
+		if dbErr != nil {
+			fmt.Printf("migrate: database close error: %v\n", dbErr)
+		}
+	}()
 
 	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		return fmt.Errorf("run migrations: %w", err)

@@ -94,7 +94,7 @@ func TestNotificationService_SendDownAlert(t *testing.T) {
 	discordServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/users/@me/channels" {
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"id": "dm-ch-1"}`))
+			_, _ = w.Write([]byte(`{"id": "111222333444"}`))
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -134,7 +134,7 @@ func TestNotificationService_SendDownAlert(t *testing.T) {
 			ac: AlertContext{
 				MonitorName:      "prod-api",
 				NotifyDiscord:    true,
-				DiscordChannelID: "channel-456",
+				DiscordChannelID: "555666777888",
 			},
 			discordToken:  true,
 			expectDiscord: true,
@@ -212,7 +212,7 @@ func TestNotificationService_SendRecoveryAlert(t *testing.T) {
 	discordServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/users/@me/channels" {
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"id": "dm-ch-1"}`))
+			_, _ = w.Write([]byte(`{"id": "111222333444"}`))
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -253,7 +253,7 @@ func TestNotificationService_SendRecoveryAlert_DiscordChannel(t *testing.T) {
 	svc.SendRecoveryAlert(context.Background(), AlertContext{
 		MonitorName:      "prod-api",
 		NotifyDiscord:    true,
-		DiscordChannelID: "channel-789",
+		DiscordChannelID: "999888777666",
 	})
 
 	assert.Contains(t, messageBody["content"], "prod-api is back online")
@@ -280,7 +280,7 @@ func TestNotificationService_SMTPError_DoesNotBlockDiscord(t *testing.T) {
 	discordServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/users/@me/channels" {
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"id": "dm-ch-1"}`))
+			_, _ = w.Write([]byte(`{"id": "111222333444"}`))
 			return
 		}
 		discordCalled = true

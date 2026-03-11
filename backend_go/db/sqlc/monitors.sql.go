@@ -250,6 +250,9 @@ type GetUserNotificationInfoRow struct {
 	DiscordUserID    pgtype.Text `json:"discord_user_id"`
 }
 
+// SYSTEM-ONLY: Called by heartbeat/timer handlers after the monitor has already
+// been authenticated or resolved internally. Do NOT call with user-supplied
+// monitor IDs in user-facing handlers without an ownership check.
 func (q *Queries) GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (GetUserNotificationInfoRow, error) {
 	row := q.db.QueryRow(ctx, getUserNotificationInfo, id)
 	var i GetUserNotificationInfoRow

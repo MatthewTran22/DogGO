@@ -41,7 +41,7 @@ func TestDiscordAlerter_SendDownAlert_DM(t *testing.T) {
 			err := json.NewDecoder(r.Body).Decode(&dmCreateBody)
 			require.NoError(t, err)
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"id": "dm-channel-123"}`))
+			_, _ = w.Write([]byte(`{"id": "111222333444"}`))
 		case r.Method == http.MethodPost:
 			messagePath = r.URL.Path
 			err := json.NewDecoder(r.Body).Decode(&messageBody)
@@ -61,7 +61,7 @@ func TestDiscordAlerter_SendDownAlert_DM(t *testing.T) {
 
 	assert.Equal(t, "/users/@me/channels", dmChannelPath)
 	assert.Equal(t, "user-123", dmCreateBody["recipient_id"])
-	assert.Equal(t, "/channels/dm-channel-123/messages", messagePath)
+	assert.Equal(t, "/channels/111222333444/messages", messagePath)
 	assert.Contains(t, messageBody["content"], "prod-api is DOWN")
 	assert.NotContains(t, messageBody["content"], "@here", "DM messages should not contain @here")
 }
@@ -81,10 +81,10 @@ func TestDiscordAlerter_SendDownAlert_Channel(t *testing.T) {
 	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
 	a.SetBaseURL(server.URL)
 
-	err := a.SendDownAlert(context.Background(), "prod-api", "", "channel-456")
+	err := a.SendDownAlert(context.Background(), "prod-api", "", "555666777888")
 	require.NoError(t, err)
 
-	assert.Equal(t, "/channels/channel-456/messages", messagePath)
+	assert.Equal(t, "/channels/555666777888/messages", messagePath)
 	assert.Contains(t, messageBody["content"], "prod-api is DOWN")
 	assert.Contains(t, messageBody["content"], "@here", "channel messages should contain @here")
 }
@@ -95,7 +95,7 @@ func TestDiscordAlerter_SendRecoveryAlert_DM(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/users/@me/channels" {
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"id": "dm-channel-123"}`))
+			_, _ = w.Write([]byte(`{"id": "111222333444"}`))
 			return
 		}
 		err := json.NewDecoder(r.Body).Decode(&messageBody)
@@ -156,7 +156,7 @@ func TestDiscordAlerter_SendMessageFails(t *testing.T) {
 	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
 	a.SetBaseURL(server.URL)
 
-	err := a.SendDownAlert(context.Background(), "prod-api", "", "channel-456")
+	err := a.SendDownAlert(context.Background(), "prod-api", "", "555666777888")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "discord API error (status 429)")
 }
@@ -180,11 +180,11 @@ func TestDiscordAlerter_ChannelPreferredOverDM(t *testing.T) {
 	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
 	a.SetBaseURL(server.URL)
 
-	err := a.SendDownAlert(context.Background(), "prod-api", "user-123", "channel-456")
+	err := a.SendDownAlert(context.Background(), "prod-api", "user-123", "555666777888")
 	require.NoError(t, err)
 
 	assert.False(t, dmCreateCalled, "DM channel creation should be skipped when channelID is provided")
-	assert.Equal(t, "/channels/channel-456/messages", messagePath)
+	assert.Equal(t, "/channels/555666777888/messages", messagePath)
 }
 
 // ── DiscordClient Tests ─────────────────────────────────────────────────────
@@ -253,17 +253,17 @@ func withTestDiscordClient(t *testing.T, server *httptest.Server) *DiscordClient
 
 func TestDiscordClient_ListGuildChannels_Success(t *testing.T) {
 	guilds := []Guild{
-		{ID: "g1", Name: "Server One"},
-		{ID: "g2", Name: "Server Two"},
+		{ID: "100000000000000001", Name: "Server One"},
+		{ID: "100000000000000002", Name: "Server Two"},
 	}
 	channels := map[string][]Channel{
-		"g1": {
-			{ID: "c1", Name: "general", Type: 0, Position: 0},
-			{ID: "c2", Name: "voice", Type: 2, Position: 1},   // voice — should be filtered
-			{ID: "c3", Name: "announcements", Type: 5, Position: 2},
+		"100000000000000001": {
+			{ID: "200000000000000001", Name: "general", Type: 0, Position: 0},
+			{ID: "200000000000000002", Name: "voice", Type: 2, Position: 1},   // voice — should be filtered
+			{ID: "200000000000000003", Name: "announcements", Type: 5, Position: 2},
 		},
-		"g2": {
-			{ID: "c4", Name: "alerts", Type: 0, Position: 0},
+		"100000000000000002": {
+			{ID: "200000000000000004", Name: "alerts", Type: 0, Position: 0},
 		},
 	}
 
@@ -276,13 +276,13 @@ func TestDiscordClient_ListGuildChannels_Success(t *testing.T) {
 	require.Len(t, result, 2)
 
 	// g1 should have 2 text channels (general + announcements), voice filtered out.
-	assert.Equal(t, "g1", result[0].Guild.ID)
+	assert.Equal(t, "100000000000000001", result[0].Guild.ID)
 	assert.Len(t, result[0].Channels, 2)
 	assert.Equal(t, "general", result[0].Channels[0].Name)
 	assert.Equal(t, "announcements", result[0].Channels[1].Name)
 
 	// g2 should have 1 text channel.
-	assert.Equal(t, "g2", result[1].Guild.ID)
+	assert.Equal(t, "100000000000000002", result[1].Guild.ID)
 	assert.Len(t, result[1].Channels, 1)
 	assert.Equal(t, "alerts", result[1].Channels[0].Name)
 }
@@ -303,7 +303,7 @@ func TestDiscordClient_ListGuildChannels_CacheHit(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/users/@me/guilds" {
 			callCount++
-			_ = json.NewEncoder(w).Encode([]Guild{{ID: "g1", Name: "Server"}})
+			_ = json.NewEncoder(w).Encode([]Guild{{ID: "100000000000000001", Name: "Server"}})
 			return
 		}
 		_ = json.NewEncoder(w).Encode([]Channel{})
@@ -327,7 +327,7 @@ func TestDiscordClient_ListGuildChannels_CacheExpiry(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/users/@me/guilds" {
 			callCount++
-			_ = json.NewEncoder(w).Encode([]Guild{{ID: "g1", Name: "Server"}})
+			_ = json.NewEncoder(w).Encode([]Guild{{ID: "100000000000000001", Name: "Server"}})
 			return
 		}
 		_ = json.NewEncoder(w).Encode([]Channel{})
@@ -366,7 +366,7 @@ func TestDiscordClient_ListGuildChannels_ChannelAPIError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/users/@me/guilds" {
-			_ = json.NewEncoder(w).Encode([]Guild{{ID: "g1", Name: "Server"}})
+			_ = json.NewEncoder(w).Encode([]Guild{{ID: "100000000000000001", Name: "Server"}})
 			return
 		}
 		w.WriteHeader(http.StatusForbidden)
@@ -404,4 +404,152 @@ func TestDiscordClient_FilterTextChannels(t *testing.T) {
 	require.Len(t, result, 2)
 	assert.Equal(t, "text", result[0].Name)
 	assert.Equal(t, "announcements", result[1].Name)
+}
+
+// ── ListUserGuilds Tests ────────────────────────────────────────────────────
+
+func TestDiscordClient_ListUserGuilds_Success(t *testing.T) {
+	var authHeader string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authHeader = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]Guild{
+			{ID: "100000000000000001", Name: "My Server"},
+			{ID: "100000000000000002", Name: "Other Server"},
+		})
+	}))
+	defer server.Close()
+
+	c := NewDiscordClient(NewDiscordHTTP("bot-token"))
+	c.SetBaseURL(server.URL)
+
+	guilds, err := c.ListUserGuilds(context.Background(), "user-access-token")
+	require.NoError(t, err)
+	require.Len(t, guilds, 2)
+
+	// Must use Bearer auth (user token), NOT Bot auth.
+	assert.Equal(t, "Bearer user-access-token", authHeader)
+}
+
+func TestDiscordClient_ListUserGuilds_Unauthorized(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"message": "401: Unauthorized"}`))
+	}))
+	defer server.Close()
+
+	c := NewDiscordClient(NewDiscordHTTP("bot-token"))
+	c.SetBaseURL(server.URL)
+
+	_, err := c.ListUserGuilds(context.Background(), "expired-token")
+	assert.ErrorIs(t, err, ErrDiscordUnauthorized)
+}
+
+func TestDiscordClient_ListUserGuilds_OtherError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message": "internal error"}`))
+	}))
+	defer server.Close()
+
+	c := NewDiscordClient(NewDiscordHTTP("bot-token"))
+	c.SetBaseURL(server.URL)
+
+	_, err := c.ListUserGuilds(context.Background(), "token")
+	assert.Error(t, err)
+	assert.NotErrorIs(t, err, ErrDiscordUnauthorized)
+	assert.Contains(t, err.Error(), "status 500")
+}
+
+// ── RefreshToken Tests ──────────────────────────────────────────────────────
+
+func TestDiscordHTTP_RefreshToken_Success(t *testing.T) {
+	var formValues map[string]string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "application/x-www-form-urlencoded", r.Header.Get("Content-Type"))
+		err := r.ParseForm()
+		require.NoError(t, err)
+		formValues = map[string]string{
+			"grant_type":    r.FormValue("grant_type"),
+			"refresh_token": r.FormValue("refresh_token"),
+			"client_id":     r.FormValue("client_id"),
+			"client_secret": r.FormValue("client_secret"),
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(TokenResponse{
+			AccessToken:  "new-access",
+			RefreshToken: "new-refresh",
+			ExpiresIn:    604800,
+			TokenType:    "Bearer",
+		})
+	}))
+	defer server.Close()
+
+	h := NewDiscordHTTP("bot-token")
+	h.SetBaseURL(server.URL)
+
+	tokens, err := h.RefreshToken(context.Background(), "old-refresh", "my-client-id", "my-secret")
+	require.NoError(t, err)
+
+	assert.Equal(t, "new-access", tokens.AccessToken)
+	assert.Equal(t, "new-refresh", tokens.RefreshToken)
+	assert.Equal(t, 604800, tokens.ExpiresIn)
+
+	assert.Equal(t, "refresh_token", formValues["grant_type"])
+	assert.Equal(t, "old-refresh", formValues["refresh_token"])
+	assert.Equal(t, "my-client-id", formValues["client_id"])
+	assert.Equal(t, "my-secret", formValues["client_secret"])
+}
+
+func TestDiscordHTTP_RefreshToken_Failure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error": "invalid_grant"}`))
+	}))
+	defer server.Close()
+
+	h := NewDiscordHTTP("bot-token")
+	h.SetBaseURL(server.URL)
+
+	_, err := h.RefreshToken(context.Background(), "bad-refresh", "id", "secret")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "status 400")
+}
+
+// ── Snowflake Validation Tests ──────────────────────────────────────────────
+
+func TestValidSnowflake(t *testing.T) {
+	tests := []struct {
+		id   string
+		want bool
+	}{
+		{"123456789012345678", true},
+		{"0", true},
+		{"", false},
+		{"abc", false},
+		{"123abc", false},
+		{"123/../../admin", false},
+		{"123 456", false},
+		{"-1", false},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, validSnowflake(tt.id), "validSnowflake(%q)", tt.id)
+	}
+}
+
+func TestDiscordAlerter_SendMessage_InvalidChannelID(t *testing.T) {
+	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
+	err := a.SendDownAlert(context.Background(), "prod-api", "", "../../admin")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid channel ID")
+}
+
+func TestDiscordClient_FetchGuildChannels_InvalidGuildID(t *testing.T) {
+	server := newTestDiscordServer(t, []Guild{{ID: "abc/../evil", Name: "Bad"}}, map[string][]Channel{})
+	defer server.Close()
+	c := withTestDiscordClient(t, server)
+
+	_, err := c.ListGuildChannels(context.Background())
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid guild ID")
 }

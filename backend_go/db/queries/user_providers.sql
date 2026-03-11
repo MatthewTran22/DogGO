@@ -12,3 +12,12 @@ WHERE user_providers.provider = $1
 -- name: GetProvidersByUserID :many
 SELECT provider, provider_id FROM user_providers
 WHERE user_id = $1;
+
+-- name: GetDiscordTokens :one
+SELECT access_token, refresh_token FROM user_providers
+WHERE user_id = $1 AND provider = 'discord';
+
+-- name: UpdateProviderTokens :exec
+UPDATE user_providers
+SET access_token = $3, refresh_token = $4
+WHERE user_id = $1 AND provider = $2;

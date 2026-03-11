@@ -45,7 +45,7 @@ func InitAuth() {
 			os.Getenv("DISCORD_CLIENT_ID"),
 			os.Getenv("DISCORD_CLIENT_SECRET"),
 			os.Getenv("DISCORD_CALLBACK_URL"),
-			discord.ScopeIdentify, discord.ScopeEmail,
+			discord.ScopeIdentify, discord.ScopeEmail, discord.ScopeGuilds,
 		),
 	)
 }

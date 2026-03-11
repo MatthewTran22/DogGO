@@ -69,9 +69,21 @@ func Encrypt(plaintext []byte) (string, error) {
 	return base64.URLEncoding.EncodeToString(sealed), nil
 }
 
+// DecryptNoTTL takes a base64url-encoded ciphertext and returns the original
+// plaintext without enforcing any time-based expiry. Use this for tokens
+// whose lifecycle is managed externally (e.g., OAuth tokens).
+func DecryptNoTTL(encoded string) ([]byte, error) {
+	return decrypt(encoded, 0, false)
+}
+
 // Decrypt takes a base64url-encoded ciphertext and returns the original
 // plaintext. Tokens older than maxAge are rejected.
 func Decrypt(encoded string, maxAge time.Duration) ([]byte, error) {
+	return decrypt(encoded, maxAge, true)
+}
+
+// decrypt is the shared implementation for Decrypt and DecryptNoTTL.
+func decrypt(encoded string, maxAge time.Duration, checkTTL bool) ([]byte, error) {
 	if gcm == nil {
 		return nil, errors.New("encrypt: call Init() before Decrypt()")
 	}
@@ -98,12 +110,14 @@ func Decrypt(encoded string, maxAge time.Duration) ([]byte, error) {
 	}
 
 	// Read timestamp and check expiry
-	var created int64
-	for i := 0; i < 8; i++ {
-		created = (created << 8) | int64(payload[i])
-	}
-	if time.Since(time.Unix(created, 0)) > maxAge {
-		return nil, errors.New("encrypt: token expired")
+	if checkTTL {
+		var created int64
+		for i := 0; i < 8; i++ {
+			created = (created << 8) | int64(payload[i])
+		}
+		if time.Since(time.Unix(created, 0)) > maxAge {
+			return nil, errors.New("encrypt: token expired")
+		}
 	}
 
 	return payload[8:], nil

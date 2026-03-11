@@ -4,14 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 )
+
+// ErrDiscordUnauthorized is returned when a Discord API call gets a 401,
+// indicating the access token is expired or revoked.
+var ErrDiscordUnauthorized = errors.New("discord: unauthorized (token expired or revoked)")
 
 var discordAPIBase = "https://discord.com/api/v10"
 
@@ -152,7 +159,7 @@ func (d *DiscordAlerter) createDMChannel(ctx context.Context, userID string) (st
 	if err != nil {
 		return "", fmt.Errorf("discord DM create request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return "", d.readError(resp)
@@ -169,6 +176,10 @@ func (d *DiscordAlerter) createDMChannel(ctx context.Context, userID string) (st
 
 // sendMessage posts a message to a Discord channel.
 func (d *DiscordAlerter) sendMessage(ctx context.Context, channelID, content string) error {
+	if !validSnowflake(channelID) {
+		return fmt.Errorf("discord: invalid channel ID %q", channelID)
+	}
+
 	body, err := json.Marshal(map[string]string{"content": content})
 	if err != nil {
 		return err
@@ -184,7 +195,7 @@ func (d *DiscordAlerter) sendMessage(ctx context.Context, channelID, content str
 	if err != nil {
 		return fmt.Errorf("discord send message failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return d.readError(resp)
@@ -329,7 +340,7 @@ func (c *DiscordClient) fetchGuilds(ctx context.Context) ([]Guild, error) {
 	if err != nil {
 		return nil, fmt.Errorf("discord guilds request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, c.readError(resp)
@@ -344,6 +355,10 @@ func (c *DiscordClient) fetchGuilds(ctx context.Context) ([]Guild, error) {
 
 // fetchGuildChannels calls GET /guilds/{id}/channels.
 func (c *DiscordClient) fetchGuildChannels(ctx context.Context, guildID string) ([]Channel, error) {
+	if !validSnowflake(guildID) {
+		return nil, fmt.Errorf("discord: invalid guild ID %q", guildID)
+	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiBase()+"/guilds/"+guildID+"/channels", nil)
 	if err != nil {
 		return nil, err
@@ -354,7 +369,7 @@ func (c *DiscordClient) fetchGuildChannels(ctx context.Context, guildID string) 
 	if err != nil {
 		return nil, fmt.Errorf("discord guild channels request failed: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, c.readError(resp)
@@ -377,4 +392,92 @@ func filterTextChannels(channels []Channel) []Channel {
 		}
 	}
 	return filtered
+}
+
+// validSnowflake checks that a Discord snowflake ID contains only ASCII digits.
+// Discord IDs are always numeric; rejecting non-numeric strings prevents path
+// traversal when IDs are concatenated into API URL paths.
+func validSnowflake(id string) bool {
+	if id == "" {
+		return false
+	}
+	for i := range len(id) {
+		if id[i] < '0' || id[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ── User-token operations ───────────────────────────────────────────────────
+
+// ListUserGuilds fetches guilds the user is a member of using their OAuth
+// access token (Bearer auth, not Bot auth). Returns ErrDiscordUnauthorized
+// on 401 so the caller can attempt a token refresh.
+func (c *DiscordClient) ListUserGuilds(ctx context.Context, accessToken string) ([]Guild, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiBase()+"/users/@me/guilds", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("discord user guilds request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, ErrDiscordUnauthorized
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, c.readError(resp)
+	}
+
+	var guilds []Guild
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&guilds); err != nil {
+		return nil, fmt.Errorf("failed to decode user guilds response: %w", err)
+	}
+	return guilds, nil
+}
+
+// TokenResponse holds the tokens returned by Discord's OAuth2 token endpoint.
+type TokenResponse struct {
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int    `json:"expires_in"`
+	TokenType    string `json:"token_type"`
+}
+
+// RefreshToken exchanges a refresh token for a new access/refresh token pair
+// via Discord's OAuth2 token endpoint.
+func (d *DiscordHTTP) RefreshToken(ctx context.Context, refreshToken, clientID, clientSecret string) (*TokenResponse, error) {
+	form := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {refreshToken},
+		"client_id":     {clientID},
+		"client_secret": {clientSecret},
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.apiBase()+"/oauth2/token", strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("discord token refresh request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, d.readError(resp)
+	}
+
+	var tokens TokenResponse
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tokens); err != nil {
+		return nil, fmt.Errorf("failed to decode token refresh response: %w", err)
+	}
+	return &tokens, nil
 }

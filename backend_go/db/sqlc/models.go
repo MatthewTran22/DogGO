@@ -36,7 +36,9 @@ type User struct {
 }
 
 type UserProvider struct {
-	UserID     uuid.UUID `json:"user_id"`
-	Provider   string    `json:"provider"`
-	ProviderID string    `json:"provider_id"`
+	UserID       uuid.UUID   `json:"user_id"`
+	Provider     string      `json:"provider"`
+	ProviderID   string      `json:"provider_id"`
+	AccessToken  pgtype.Text `json:"access_token"`
+	RefreshToken pgtype.Text `json:"refresh_token"`
 }

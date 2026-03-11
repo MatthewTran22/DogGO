@@ -127,12 +127,17 @@ func main() {
 	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
 	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
 
-	discord := &handlers.DiscordHandler{Client: discordClient}
+	discord := &handlers.DiscordHandler{
+		Client:       discordClient,
+		Queries:      queries,
+		ClientID:     os.Getenv("DISCORD_CLIENT_ID"),
+		ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
+	}
 	mux.HandleFunc("GET /api/discord/channels", auth.RequireUser(discord.ListChannels))
 
 	// Auth routes
 	mux.HandleFunc("GET /auth/verify", verifyHandler)
-	mux.HandleFunc("/auth/{provider}/callback", callbackHandler(pool))
+	mux.HandleFunc("/auth/{provider}/callback", callbackHandler(pool, discord))
 	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
 	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
 
@@ -278,7 +283,7 @@ func (s *pgUserStore) CleanupOrphan(ctx context.Context, id uuid.UUID) {
 	}
 }
 
-func callbackHandler(pool *pgxpool.Pool) http.HandlerFunc {
+func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.HandlerFunc {
 	store := &pgUserStore{pool: pool}
 	return func(w http.ResponseWriter, r *http.Request) {
 		provider := r.PathValue("provider")
@@ -301,6 +306,14 @@ func callbackHandler(pool *pgxpool.Pool) http.HandlerFunc {
 			log.Printf("upsert user: %v", err)
 			http.Error(w, "database error", http.StatusInternalServerError)
 			return
+		}
+
+		// Store Discord OAuth tokens (encrypted) for the channel picker.
+		if gothUser.Provider == "discord" && gothUser.AccessToken != "" {
+			if err := discord.StoreTokens(r.Context(), dbUser.ID, gothUser.AccessToken, gothUser.RefreshToken); err != nil {
+				log.Printf("failed to store discord tokens for user %s: %v", dbUser.ID, err)
+				// Non-fatal: user can still log in, channel picker will prompt re-auth.
+			}
 		}
 
 		userData, err := auth.SaveSession(r, w, auth.SessionUser{

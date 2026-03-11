@@ -1,15 +1,16 @@
+version: "2"
+
 linters:
-  disable-all: true
+  default: none
   enable:
     - revive
     - govet
     - errcheck
     - staticcheck
-
-linters-settings:
-  revive:
-    rules:
-      - name: exported
-        disabled: true
-      - name: package-comments
-        disabled: true
+  settings:
+    revive:
+      rules:
+        - name: exported
+          disabled: true
+        - name: package-comments
+          disabled: true

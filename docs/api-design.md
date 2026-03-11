@@ -37,9 +37,12 @@ Three tables, defined in `backend_go/db/migrations/`:
 | `user_id` | `UUID` (FK → `users.id`, CASCADE) | The user this provider belongs to |
 | `provider` | `TEXT NOT NULL` | `"github"`, `"google"`, or `"discord"` |
 | `provider_id` | `TEXT NOT NULL` | The OAuth user ID from that provider |
+| `access_token` | `TEXT` (nullable) | AES-256-GCM encrypted OAuth access token (used for Discord guild filtering) |
+| `refresh_token` | `TEXT` (nullable) | AES-256-GCM encrypted OAuth refresh token (used for Discord token refresh) |
 
 - **Primary key:** `(user_id, provider)` — one entry per provider per user
 - **Unique constraint:** `(provider, provider_id)` — each OAuth identity maps to exactly one user
+- **Token storage:** Discord OAuth tokens are stored encrypted at rest using the `encrypt` package. Tokens are written on OAuth callback and refreshed automatically when expired. Other providers do not currently store tokens.
 
 Account linking is an explicit user action (while logged in). Email is NOT used for auto-linking — an attacker who creates an OAuth account with a stolen email must not gain access to another user's monitors.
 
@@ -144,7 +147,7 @@ POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ### Discord (Authenticated — requires OAuth session)
 
 ```
-GET       /api/discord/channels      List bot's guilds with their text channels (cached 60s)
+GET       /api/discord/channels      List guilds (with text channels) where both bot and user are members (cached)
 ```
 
 ### Configuration (Unauthenticated)
@@ -170,7 +173,9 @@ backend_go/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord)
 │   ├── middleware.go         # RequireUser middleware, SessionUser type, UserFromContext
 │   └── middleware_test.go    # Middleware unit tests
-├── encrypt/encrypt.go       # AES-256-GCM encrypt/decrypt with TTL
+├── encrypt/
+│   ├── encrypt.go           # AES-256-GCM encrypt/decrypt with TTL + DecryptNoTTL for OAuth tokens
+│   └── encrypt_test.go      # Encrypt/decrypt round-trip, expiry, tampering, no-TTL tests
 ├── db/
 │   ├── pool.go              # pgxpool.Pool connection helper
 │   ├── migrate.go           # Embedded migrations via golang-migrate
@@ -191,8 +196,9 @@ backend_go/
 │   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier, recovery alert tests)
 │   ├── timers.go            # Per-monitor stale timers (StaleTimerManager, TimerQuerier interface, down alerts)
 │   ├── timers_test.go       # Timer manager unit tests (fire, reset, cancel, retry, concurrency, alerts)
-│   ├── discord.go           # Discord channel picker endpoint (DiscordHandler)
-│   └── discord_test.go      # Discord handler unit tests
+│   ├── discord.go           # Discord channel picker (DiscordHandler, token storage/refresh, user guild filtering, per-user cache)
+│   ├── discord_test.go      # Discord handler unit tests (token refresh, cache isolation, intersection, StoreTokens)
+│   └── testmain_test.go     # TestMain — initializes encrypt for handler tests
 ├── static/
 │   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification checkboxes, Discord server/channel picker)
 │   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector, Discord guild/channel dropdown picker)
@@ -275,9 +281,12 @@ Implemented via `DiscordAlerter` using the Discord Bot API v10. Configured via `
 `DiscordClient` (in `notify/discord.go`) provides `ListGuildChannels(ctx)` for the frontend:
 - Fetches guilds via `GET /users/@me/guilds`, then channels per guild in parallel (capped at 5 concurrent requests).
 - Filters to text (type 0) and announcement (type 5) channels.
-- Results cached in-memory with 60s TTL.
+- Bot guild/channel results cached in-memory with 60s TTL.
 - Exposed via `GET /api/discord/channels` (authenticated). `GET /api/config` (unauthenticated) exposes `DISCORD_CLIENT_ID` for the invite button.
 - Frontend renders cascading server/channel `<select>` dropdowns. Falls back to "Add Bot to Server" invite link if the bot isn't in any servers.
+- **User guild filtering:** The channel picker only shows guilds where both the bot AND the authenticated user are members. The user's guild list is fetched via their stored Discord OAuth token (Bearer auth) and cached per-user with a 30s TTL. If the user's token is expired, `DiscordHandler` attempts an automatic refresh via Discord's OAuth2 token endpoint. If refresh fails (e.g., revoked token), returns 403 `discord_reauth_required` so the frontend can prompt re-authentication. Discord OAuth scope `guilds` is required.
+- **Token lifecycle:** Discord OAuth tokens are encrypted (AES-256-GCM) and stored in `user_providers.access_token`/`refresh_token` on OAuth callback. Refreshed tokens are persisted back to the DB. Token persistence failure during refresh is non-fatal — the request continues with the in-memory tokens.
+- **Snowflake validation:** Guild and channel IDs are validated as numeric-only strings before being interpolated into Discord API URL paths, preventing path traversal.
 
 ### Alert Dispatch
 
