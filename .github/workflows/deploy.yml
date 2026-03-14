@@ -116,6 +116,7 @@ jobs:
     uses: ./.github/workflows/utilities.yml
     with:
       run_health_check: true
+      deploy_monitoring: true
     secrets:
       VM_IP: ${{ secrets.MATT_VM_IP }}
       VM_KEY: ${{ secrets.MATT_VM_KEY }}
@@ -136,6 +137,9 @@ jobs:
       SMTP_PASS: ${{ secrets.SMTP_PASS }}
       SMTP_FROM: ${{ secrets.SMTP_FROM }}
       DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+      GF_ADMIN_USER: ${{ secrets.GF_ADMIN_USER }}
+      GF_ADMIN_PASSWORD: ${{ secrets.GF_ADMIN_PASSWORD }}
+      MONITORING_VM_IP: ${{ secrets.VIET_VM_IP }}
 
   deploy-remaining:
 
@@ -146,9 +150,13 @@ jobs:
         include:
           - name: Martin
             env: MARTIN
+            deploy_monitoring: false
           - name: Viet
             env: VIET
+            deploy_monitoring: true
     uses: ./.github/workflows/utilities.yml
+    with:
+      deploy_monitoring: ${{ matrix.deploy_monitoring }}
     secrets:
       VM_IP: ${{ secrets[format('{0}_VM_IP', matrix.env)] }}
       VM_KEY: ${{ secrets[format('{0}_VM_KEY', matrix.env)] }}
@@ -169,3 +177,6 @@ jobs:
       SMTP_PASS: ${{ secrets.SMTP_PASS }}
       SMTP_FROM: ${{ secrets.SMTP_FROM }}
       DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+      GF_ADMIN_USER: ${{ secrets.GF_ADMIN_USER }}
+      GF_ADMIN_PASSWORD: ${{ secrets.GF_ADMIN_PASSWORD }}
+      MONITORING_VM_IP: ${{ secrets.VIET_VM_IP }}

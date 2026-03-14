@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"watchemgo/db/sqlc"
+	"watchemgo/metrics"
 	"watchemgo/notify"
 )
 
@@ -88,6 +89,7 @@ func (m *StaleTimerManager) ScheduleOrReset(monitorID uuid.UUID, duration time.D
 		defer m.wg.Done()
 		m.onExpired(monitorID, lastPingAt)
 	})
+	metrics.ActiveTimers.Set(float64(len(m.timers)))
 }
 
 // onExpired is the timer callback. It removes the timer from the map and marks
@@ -100,6 +102,7 @@ func (m *StaleTimerManager) onExpired(monitorID uuid.UUID, lastPingAt pgtype.Tim
 func (m *StaleTimerManager) onExpiredWithRetry(monitorID uuid.UUID, lastPingAt pgtype.Timestamptz, attempt int) {
 	m.mu.Lock()
 	delete(m.timers, monitorID)
+	metrics.ActiveTimers.Set(float64(len(m.timers)))
 	if m.stopped {
 		m.mu.Unlock()
 		return
@@ -115,6 +118,7 @@ func (m *StaleTimerManager) onExpiredWithRetry(monitorID uuid.UUID, lastPingAt p
 		LastPingAt: lastPingAt,
 	}); err != nil {
 		log.Printf("timer: failed to mark monitor %s as down (attempt %d/%d): %v", monitorID, attempt+1, maxRetries, err)
+		metrics.TimerRetries.Inc()
 		if attempt+1 < maxRetries {
 			m.scheduleRetry(monitorID, lastPingAt, attempt+1, retryDelay)
 		} else {
@@ -123,6 +127,7 @@ func (m *StaleTimerManager) onExpiredWithRetry(monitorID uuid.UUID, lastPingAt p
 		}
 	} else {
 		log.Printf("timer: monitor %s marked as down", monitorID)
+		metrics.TimersFired.Inc()
 		m.sendAlert(monitorID)
 	}
 }
@@ -202,6 +207,7 @@ func (m *StaleTimerManager) Cancel(monitorID uuid.UUID) {
 			m.wg.Done()
 		}
 		delete(m.timers, monitorID)
+		metrics.ActiveTimers.Set(float64(len(m.timers)))
 	}
 }
 
@@ -218,6 +224,7 @@ func (m *StaleTimerManager) StopAll() {
 		}
 		delete(m.timers, id)
 	}
+	metrics.ActiveTimers.Set(0)
 	m.mu.Unlock()
 
 	m.wg.Wait()

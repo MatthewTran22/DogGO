@@ -17,11 +17,14 @@ import (
 	_ "github.com/joho/godotenv/autoload"
 	"github.com/markbates/goth/gothic"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"watchemgo/auth"
 	"watchemgo/db"
 	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
 	"watchemgo/handlers"
+	_ "watchemgo/metrics" // Register Prometheus metrics.
 	"watchemgo/notify"
 )
 
@@ -105,6 +108,27 @@ func main() {
 		port = "8080"
 	}
 
+	// Dedicated Prometheus metrics server. Access is restricted via
+	// firewall rules (UFW/iptables) on the VM to allow only Prometheus.
+	metricsPort := os.Getenv("METRICS_PORT")
+	if metricsPort == ""{
+		metricsPort = "9090"
+	}
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("GET /metrics", promhttp.Handler())
+	metricsSrv := &http.Server{
+		Addr:         "0.0.0.0:" + metricsPort,
+		Handler:      metricsMux,
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 10 * time.Second,
+	}
+	go func() {
+		log.Printf("Metrics server starting on 0.0.0.0:%s", metricsPort)
+		if err := metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Metrics server error: %v", err)
+		}
+	}()
+
 	mux := http.NewServeMux()
 
 	// Static files
@@ -173,6 +197,9 @@ func main() {
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
+	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Metrics server shutdown error: %v", err)
+	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Fatalf("Shutdown error: %v", err)
 	}

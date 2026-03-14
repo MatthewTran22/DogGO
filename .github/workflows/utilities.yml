@@ -7,6 +7,10 @@ on:
         required: false
         type: boolean
         default: false
+      deploy_monitoring:
+        required: false
+        type: boolean
+        default: false
     secrets:
       VM_IP:
         required: true
@@ -46,6 +50,12 @@ on:
         required: false
       DISCORD_BOT_TOKEN:
         required: false
+      GF_ADMIN_USER:
+        required: true
+      GF_ADMIN_PASSWORD:
+        required: true
+      MONITORING_VM_IP:
+        required: true
 
 jobs:
   deploy:
@@ -100,6 +110,7 @@ jobs:
               --name watchemgo \
               --restart always \
               --network watchemgo-net \
+              -p 9090:9090 \
               -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
               -e "GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }}" \
               -e "GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}" \
@@ -133,6 +144,110 @@ jobs:
             docker image prune -f
 
             # Check status
+            docker ps
+
+      - name: Firewall — restrict monitoring ports
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        with:
+          host: ${{ secrets.VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.VM_KEY }}
+          script: |
+            # --- DOCKER-USER iptables chain (Docker respects this chain) ---
+            # Docker bypasses UFW by manipulating iptables directly.
+            # The DOCKER-USER chain is the official way to filter traffic
+            # to published Docker ports.
+
+            # Flush existing DOCKER-USER rules to avoid duplicates on redeploy
+            sudo iptables -F DOCKER-USER 2>/dev/null || true
+
+            # Allow established/related connections (required for return traffic)
+            sudo iptables -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+
+            # Allow Docker bridge/internal networks to reach monitoring ports
+            sudo iptables -A DOCKER-USER -s 172.16.0.0/12 -p tcp -m multiport --dports 9090,9091,3000 -j RETURN
+
+            # Allow this VM's own IP to reach monitoring ports
+            sudo iptables -A DOCKER-USER -s ${{ secrets.VM_IP }} -p tcp -m multiport --dports 9090,9091,3000 -j RETURN
+
+            # Allow the monitoring VM (Prometheus) to scrape this VM's metrics
+            if [ -n "${{ secrets.MONITORING_VM_IP }}" ]; then
+              sudo iptables -A DOCKER-USER -s ${{ secrets.MONITORING_VM_IP }} -p tcp --dport 9090 -j RETURN
+            fi
+
+            # Allow localhost
+            sudo iptables -A DOCKER-USER -s 127.0.0.0/8 -p tcp -m multiport --dports 9090,9091,3000 -j RETURN
+
+            # DROP all other traffic to monitoring ports
+            sudo iptables -A DOCKER-USER -p tcp --dport 9090 -j DROP
+            sudo iptables -A DOCKER-USER -p tcp --dport 9091 -j DROP
+            sudo iptables -A DOCKER-USER -p tcp --dport 3000 -j DROP
+
+            # RETURN for all non-monitoring traffic (don't break other containers)
+            sudo iptables -A DOCKER-USER -j RETURN
+
+            # --- UFW supplementary rules (defense in depth) ---
+            sudo ufw deny 9090/tcp comment "metrics-deny-public" 2>/dev/null || true
+            sudo ufw deny 9091/tcp comment "prometheus-deny-public" 2>/dev/null || true
+            sudo ufw deny 3000/tcp comment "grafana-deny-public" 2>/dev/null || true
+
+            echo "Firewall rules applied:"
+            sudo iptables -L DOCKER-USER -n -v --line-numbers
+
+      - name: Deploy monitoring stack
+        if: ${{ inputs.deploy_monitoring }}
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        with:
+          host: ${{ secrets.VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.VM_KEY }}
+          script: |
+            # Generate prometheus.yml with the target VM IP
+            mkdir -p /home/ubuntu/monitoring
+            cat > /home/ubuntu/monitoring/prometheus.yml << 'PROMEOF'
+            global:
+              scrape_interval: 15s
+              evaluation_interval: 15s
+            scrape_configs:
+              - job_name: watchemgo
+                static_configs:
+                  - targets: ["TARGET_IP_PLACEHOLDER:9090"]
+                metric_relabel_configs:
+                  - source_labels: [__name__]
+                    regex: "(go_goroutines|go_memstats_.*|process_cpu_seconds_total|process_resident_memory_bytes|process_virtual_memory_bytes|watchemgo_.*)"
+                    action: keep
+            PROMEOF
+            # Strip heredoc indentation and inject the target VM IP
+            sed -i 's/^            //' /home/ubuntu/monitoring/prometheus.yml
+            sed -i "s/TARGET_IP_PLACEHOLDER/${{ secrets.MONITORING_VM_IP }}/g" /home/ubuntu/monitoring/prometheus.yml
+
+            docker volume create grafana-data || true
+
+            # Stop and remove existing monitoring containers
+            docker stop prometheus grafana || true
+            docker rm prometheus grafana || true
+
+            # Run Prometheus Container
+            docker run -d \
+              --name prometheus \
+              --restart always \
+              --network watchemgo-net \
+              -p 9091:9090 \
+              -v /home/ubuntu/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro \
+              prom/prometheus:latest
+
+            # Run Grafana Container
+            docker run -d \
+              --name grafana \
+              --restart always \
+              --network watchemgo-net \
+              -p 3000:3000 \
+              -e "GF_SECURITY_ADMIN_USER=${{ secrets.GF_ADMIN_USER }}" \
+              -e "GF_SECURITY_ADMIN_PASSWORD=${{ secrets.GF_ADMIN_PASSWORD }}" \
+              -v grafana-data:/var/lib/grafana \
+              grafana/grafana:latest
+
+            echo "Monitoring stack deployed"
             docker ps
 
       - name: Health check
