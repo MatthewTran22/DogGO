@@ -74,6 +74,10 @@ jobs:
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
           script: |
+            # Save current images for rollback before pulling new ones
+            docker inspect --format='{{.Config.Image}}' watchemgo > /tmp/watchemgo-prev-image 2>/dev/null || true
+            docker inspect --format='{{.Config.Image}}' nginx > /tmp/watchemgo-prev-nginx 2>/dev/null || true
+
             # Pull latest images
             docker pull ${{ env.APP_IMAGE }}
             docker pull ${{ env.NGINX_IMAGE }}
@@ -250,7 +254,8 @@ jobs:
             echo "Monitoring stack deployed"
             docker ps
 
-      - name: Health check
+      - name: Smoke tests
+        id: smoke
         if: ${{ inputs.run_health_check }}
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
@@ -258,15 +263,65 @@ jobs:
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
           script: |
-            # Hit the Go app directly via Docker network (bypasses nginx SSL/redirect)
-            for i in $(seq 1 30); do
-              STATUS=$(docker run --rm --network watchemgo-net curlimages/curl -s -o /dev/null -w '%{http_code}' http://watchemgo:8080/health || true)
-              if [ "$STATUS" = "200" ]; then
-                echo "Health check passed"
-                exit 0
-              fi
-              echo "Attempt $i: status=$STATUS, retrying..."
-              sleep 2
-            done
-            echo "Health check failed after 30 attempts"
-            exit 1
+            docker run --rm \
+              --network watchemgo-net \
+              -e "SMOKE_BASE_URL=http://watchemgo:8080" \
+              -e "SMOKE_METRICS_URL=http://watchemgo:9090" \
+              ${{ env.APP_IMAGE }} ./smoketest
+
+      - name: Rollback on smoke test failure
+        if: ${{ steps.smoke.outcome == 'failure' }}
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
+        with:
+          host: ${{ secrets.VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.VM_KEY }}
+          script: |
+            PREV_APP=$(cat /tmp/watchemgo-prev-image 2>/dev/null || true)
+            PREV_NGINX=$(cat /tmp/watchemgo-prev-nginx 2>/dev/null || true)
+
+            if [ -z "$PREV_APP" ] || [ -z "$PREV_NGINX" ]; then
+              echo "No previous images to rollback to (first deploy?)"
+              exit 1
+            fi
+
+            echo "Rolling back to: app=$PREV_APP nginx=$PREV_NGINX"
+
+            docker stop nginx watchemgo || true
+            docker rm nginx watchemgo || true
+
+            docker run -d \
+              --name watchemgo \
+              --restart always \
+              --network watchemgo-net \
+              -p 9090:9090 \
+              -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+              -e "GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }}" \
+              -e "GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}" \
+              -e "GOOGLE_CALLBACK_URL=${{ secrets.GOOGLE_CALLBACK_URL }}" \
+              -e "GH_CLIENT_ID=${{ secrets.GH_CLIENT_ID }}" \
+              -e "GH_CLIENT_SECRET=${{ secrets.GH_CLIENT_SECRET }}" \
+              -e "GH_CALLBACK_URL=${{ secrets.GH_CALLBACK_URL }}" \
+              -e "DISCORD_CLIENT_ID=${{ secrets.DISCORD_CLIENT_ID }}" \
+              -e "DISCORD_CLIENT_SECRET=${{ secrets.DISCORD_CLIENT_SECRET }}" \
+              -e "DISCORD_CALLBACK_URL=${{ secrets.DISCORD_CALLBACK_URL }}" \
+              -e "SESSION_SECRET=${{ secrets.SESSION_SECRET }}" \
+              -e "SMTP_HOST=${{ secrets.SMTP_HOST }}" \
+              -e "SMTP_PORT=${{ secrets.SMTP_PORT }}" \
+              -e "SMTP_USER=${{ secrets.SMTP_USER }}" \
+              -e "SMTP_PASS=${{ secrets.SMTP_PASS }}" \
+              -e "SMTP_FROM=${{ secrets.SMTP_FROM }}" \
+              -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
+              "$PREV_APP"
+
+            docker run -d \
+              --name nginx \
+              --restart always \
+              --network watchemgo-net \
+              -p 80:80 \
+              -p 443:443 \
+              -v /etc/letsencrypt:/etc/letsencrypt:ro \
+              "$PREV_NGINX"
+
+            echo "Rollback complete"
+            docker ps

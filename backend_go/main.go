@@ -135,6 +135,7 @@ func main() {
 	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
 	mux.HandleFunc("GET /{$}", indexHandler)
 	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
 	mux.HandleFunc("GET /api/config", configHandler)
 
 	// API routes
@@ -216,6 +217,33 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 		"status": "ok",
 	}); err != nil {
 		log.Printf("healthHandler: failed to write response: %v", err)
+	}
+}
+
+// readinessHandler verifies the app can serve traffic by pinging the database.
+// Used by smoke tests to gate on actual readiness (DB connected, migrations
+// applied) rather than just process liveness.
+func readinessHandler(pool *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+
+		w.Header().Set("Content-Type", "application/json")
+		if err := pool.Ping(ctx); err != nil {
+			log.Printf("readiness check failed: %v", err)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			if encErr := json.NewEncoder(w).Encode(map[string]string{
+				"status": "unavailable",
+			}); encErr != nil {
+				log.Printf("readinessHandler: failed to write response: %v", encErr)
+			}
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]string{
+			"status": "ok",
+		}); err != nil {
+			log.Printf("readinessHandler: failed to write response: %v", err)
+		}
 	}
 }
 

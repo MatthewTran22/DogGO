@@ -150,6 +150,13 @@ POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 GET       /api/discord/channels      List guilds (with text channels) where both bot and user are members (cached)
 ```
 
+### Health (Unauthenticated)
+
+```
+GET       /health                    Liveness probe — always 200 if process is running
+GET       /health/ready              Readiness probe — pings DB, returns 200 when ready, 503 when unreachable
+```
+
 ### Configuration (Unauthenticated)
 
 ```
@@ -168,7 +175,10 @@ GET       /api/config                Public config (currently just discord_clien
 
 ```
 backend_go/
-├── main.go                  # Route registration (Go 1.22+ ServeMux), OAuth callback with user upsert
+├── main.go                  # Route registration (Go 1.22+ ServeMux), OAuth callback with user upsert, readiness probe
+├── cmd/
+│   └── smoketest/
+│       └── main.go          # Post-deployment smoke test binary (13 endpoint checks)
 ├── auth/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord)
 │   ├── middleware.go         # RequireUser middleware, SessionUser type, UserFromContext
