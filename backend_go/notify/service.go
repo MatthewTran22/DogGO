@@ -15,6 +15,9 @@ type AlertContext struct {
 	DiscordUserID    string // from user_providers (empty if user hasn't linked Discord)
 	DiscordChannelID string // from monitors (empty = DM mode)
 	NotifyDiscord    bool
+	NotifySlack      bool
+	SlackChannelID   string // from monitors
+	SlackBotToken    string // encrypted bot token from user_providers (per-workspace)
 }
 
 // NotificationInfoLike abstracts the sqlc.GetUserNotificationInfoRow type so
@@ -26,6 +29,9 @@ type NotificationInfoLike interface {
 	GetNotifyDiscord() bool
 	GetDiscordChannelID() string
 	GetDiscordUserID() string
+	GetNotifySlack() bool
+	GetSlackChannelID() string
+	GetSlackBotToken() string
 }
 
 // NewAlertContext builds an AlertContext from a monitor name and the DB
@@ -39,52 +45,98 @@ func NewAlertContext(monitorName string, info NotificationInfoLike) AlertContext
 		DiscordUserID:    info.GetDiscordUserID(),
 		DiscordChannelID: info.GetDiscordChannelID(),
 		NotifyDiscord:    info.GetNotifyDiscord(),
+		NotifySlack:      info.GetNotifySlack(),
+		SlackChannelID:   info.GetSlackChannelID(),
+		SlackBotToken:    info.GetSlackBotToken(),
 	}
 }
 
+// ChannelAlerter dispatches alerts via a specific notification channel.
+type ChannelAlerter interface {
+	SendDown(ctx context.Context, ac AlertContext) error
+	SendRecovery(ctx context.Context, ac AlertContext) error
+	Enabled(ac AlertContext) bool
+	Name() string
+}
+
+// smtpChannel adapts an Alerter (SMTP) to ChannelAlerter.
+type smtpChannel struct{ a Alerter }
+
+func (s smtpChannel) SendDown(ctx context.Context, ac AlertContext) error {
+	return s.a.SendDownAlert(ctx, ac.MonitorName, ac.Email)
+}
+func (s smtpChannel) SendRecovery(ctx context.Context, ac AlertContext) error {
+	return s.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.Email)
+}
+func (s smtpChannel) Enabled(ac AlertContext) bool { return ac.NotifyEmail }
+func (s smtpChannel) Name() string                 { return "email" }
+
+// discordChannel adapts *DiscordAlerter to ChannelAlerter.
+type discordChannel struct{ a *DiscordAlerter }
+
+func (d discordChannel) SendDown(ctx context.Context, ac AlertContext) error {
+	return d.a.SendDownAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID)
+}
+func (d discordChannel) SendRecovery(ctx context.Context, ac AlertContext) error {
+	return d.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID)
+}
+func (d discordChannel) Enabled(ac AlertContext) bool { return ac.NotifyDiscord }
+func (d discordChannel) Name() string                 { return "discord" }
+
+// slackChannel adapts *SlackAlerter to ChannelAlerter.
+type slackChannel struct{ a *SlackAlerter }
+
+func (s slackChannel) SendDown(ctx context.Context, ac AlertContext) error {
+	return s.a.SendDownAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken)
+}
+func (s slackChannel) SendRecovery(ctx context.Context, ac AlertContext) error {
+	return s.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken)
+}
+func (s slackChannel) Enabled(ac AlertContext) bool { return ac.NotifySlack }
+func (s slackChannel) Name() string                 { return "slack" }
+
 // NotificationService dispatches alerts to all configured channels.
-// Both fields are nil-safe — if nil, that channel is silently skipped.
 type NotificationService struct {
-	SMTP    Alerter          // nil if SMTP is not configured
-	Discord *DiscordAlerter  // nil if Discord bot token is not set
+	alerters []ChannelAlerter
+}
+
+// NewNotificationService creates a NotificationService with the given alerters.
+// Nil arguments are silently skipped.
+func NewNotificationService(smtp Alerter, discord *DiscordAlerter, slack *SlackAlerter) *NotificationService {
+	svc := &NotificationService{}
+	if smtp != nil {
+		svc.alerters = append(svc.alerters, smtpChannel{smtp})
+	}
+	if discord != nil {
+		svc.alerters = append(svc.alerters, discordChannel{discord})
+	}
+	if slack != nil {
+		svc.alerters = append(svc.alerters, slackChannel{slack})
+	}
+	return svc
+}
+
+// dispatch sends an alert of the given kind to all enabled channels.
+// Errors are logged but not returned — delivery is best-effort.
+func (s *NotificationService) dispatch(ctx context.Context, ac AlertContext, kind string, send func(ChannelAlerter, context.Context, AlertContext) error) {
+	for _, a := range s.alerters {
+		if !a.Enabled(ac) {
+			continue
+		}
+		if err := send(a, ctx, ac); err != nil {
+			log.Printf("notify: %s %s alert failed for %q: %v", a.Name(), kind, ac.MonitorName, err)
+		} else {
+			log.Printf("notify: %s %s alert sent for %q", a.Name(), kind, ac.MonitorName)
+		}
+	}
 }
 
 // SendDownAlert dispatches a down alert to all enabled channels.
-// Errors are logged but not returned — delivery is best-effort.
 func (s *NotificationService) SendDownAlert(ctx context.Context, ac AlertContext) {
-	if s.SMTP != nil && ac.NotifyEmail {
-		if err := s.SMTP.SendDownAlert(ctx, ac.MonitorName, ac.Email); err != nil {
-			log.Printf("notify: email down alert failed for %q: %v", ac.MonitorName, err)
-		} else {
-			log.Printf("notify: email down alert sent for %q", ac.MonitorName)
-		}
-	}
-
-	if s.Discord != nil && ac.NotifyDiscord {
-		if err := s.Discord.SendDownAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID); err != nil {
-			log.Printf("notify: discord down alert failed for %q: %v", ac.MonitorName, err)
-		} else {
-			log.Printf("notify: discord down alert sent for %q", ac.MonitorName)
-		}
-	}
+	s.dispatch(ctx, ac, "down", ChannelAlerter.SendDown)
 }
 
 // SendRecoveryAlert dispatches a recovery alert to all enabled channels.
-// Errors are logged but not returned — delivery is best-effort.
 func (s *NotificationService) SendRecoveryAlert(ctx context.Context, ac AlertContext) {
-	if s.SMTP != nil && ac.NotifyEmail {
-		if err := s.SMTP.SendRecoveryAlert(ctx, ac.MonitorName, ac.Email); err != nil {
-			log.Printf("notify: email recovery alert failed for %q: %v", ac.MonitorName, err)
-		} else {
-			log.Printf("notify: email recovery alert sent for %q", ac.MonitorName)
-		}
-	}
-
-	if s.Discord != nil && ac.NotifyDiscord {
-		if err := s.Discord.SendRecoveryAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID); err != nil {
-			log.Printf("notify: discord recovery alert failed for %q: %v", ac.MonitorName, err)
-		} else {
-			log.Printf("notify: discord recovery alert sent for %q", ac.MonitorName)
-		}
-	}
+	s.dispatch(ctx, ac, "recovery", ChannelAlerter.SendRecovery)
 }

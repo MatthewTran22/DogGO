@@ -7,6 +7,9 @@ linters:
     - govet
     - errcheck
     - staticcheck
+    - unused
+    - bodyclose
+    - gocritic
   settings:
     revive:
       rules:

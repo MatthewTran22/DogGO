@@ -184,6 +184,9 @@ func rowToMonitor(r sqlc.RecordHeartbeatRow) sqlc.Monitor {
 		NotifyEmail:      r.NotifyEmail,
 		NotifyDiscord:    r.NotifyDiscord,
 		DiscordChannelID: r.DiscordChannelID,
+		NotifySlack:      r.NotifySlack,
+		SlackChannelID:   r.SlackChannelID,
+		SlackWorkspaceID: r.SlackWorkspaceID,
 	}
 }
 

@@ -21,3 +21,4 @@ WHERE user_id = $1 AND provider = 'discord';
 UPDATE user_providers
 SET access_token = $3, refresh_token = $4
 WHERE user_id = $1 AND provider = $2;
+

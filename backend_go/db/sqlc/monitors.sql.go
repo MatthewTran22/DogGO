@@ -35,9 +35,9 @@ func (q *Queries) CheckMonitorLimit(ctx context.Context, id uuid.UUID) (CheckMon
 }
 
 const createMonitor = `-- name: CreateMonitor :one
-INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id
+INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id
 `
 
 type CreateMonitorParams struct {
@@ -48,6 +48,9 @@ type CreateMonitorParams struct {
 	NotifyEmail      bool        `json:"notify_email"`
 	NotifyDiscord    bool        `json:"notify_discord"`
 	DiscordChannelID pgtype.Text `json:"discord_channel_id"`
+	NotifySlack      bool        `json:"notify_slack"`
+	SlackChannelID   pgtype.Text `json:"slack_channel_id"`
+	SlackWorkspaceID pgtype.Text `json:"slack_workspace_id"`
 }
 
 func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (Monitor, error) {
@@ -59,6 +62,9 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		arg.NotifyEmail,
 		arg.NotifyDiscord,
 		arg.DiscordChannelID,
+		arg.NotifySlack,
+		arg.SlackChannelID,
+		arg.SlackWorkspaceID,
 	)
 	var i Monitor
 	err := row.Scan(
@@ -74,6 +80,9 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		&i.NotifyEmail,
 		&i.NotifyDiscord,
 		&i.DiscordChannelID,
+		&i.NotifySlack,
+		&i.SlackChannelID,
+		&i.SlackWorkspaceID,
 	)
 	return i, err
 }
@@ -93,7 +102,7 @@ func (q *Queries) DeleteMonitor(ctx context.Context, arg DeleteMonitorParams) (p
 }
 
 const getActiveMonitorsWithPing = `-- name: GetActiveMonitorsWithPing :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id FROM monitors
 WHERE status = 'active'
   AND last_ping_at IS NOT NULL
 `
@@ -120,6 +129,9 @@ func (q *Queries) GetActiveMonitorsWithPing(ctx context.Context) ([]Monitor, err
 			&i.NotifyEmail,
 			&i.NotifyDiscord,
 			&i.DiscordChannelID,
+			&i.NotifySlack,
+			&i.SlackChannelID,
+			&i.SlackWorkspaceID,
 		); err != nil {
 			return nil, err
 		}
@@ -132,7 +144,7 @@ func (q *Queries) GetActiveMonitorsWithPing(ctx context.Context) ([]Monitor, err
 }
 
 const getMonitor = `-- name: GetMonitor :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id FROM monitors
 WHERE id = $1 AND user_id = $2
 `
 
@@ -157,12 +169,15 @@ func (q *Queries) GetMonitor(ctx context.Context, arg GetMonitorParams) (Monitor
 		&i.NotifyEmail,
 		&i.NotifyDiscord,
 		&i.DiscordChannelID,
+		&i.NotifySlack,
+		&i.SlackChannelID,
+		&i.SlackWorkspaceID,
 	)
 	return i, err
 }
 
 const getMonitorByAPIKey = `-- name: GetMonitorByAPIKey :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id FROM monitors
 WHERE api_key = $1
 `
 
@@ -182,12 +197,15 @@ func (q *Queries) GetMonitorByAPIKey(ctx context.Context, apiKey uuid.UUID) (Mon
 		&i.NotifyEmail,
 		&i.NotifyDiscord,
 		&i.DiscordChannelID,
+		&i.NotifySlack,
+		&i.SlackChannelID,
+		&i.SlackWorkspaceID,
 	)
 	return i, err
 }
 
 const getMonitorByID = `-- name: GetMonitorByID :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id FROM monitors
 WHERE id = $1
 `
 
@@ -207,6 +225,9 @@ func (q *Queries) GetMonitorByID(ctx context.Context, id uuid.UUID) (Monitor, er
 		&i.NotifyEmail,
 		&i.NotifyDiscord,
 		&i.DiscordChannelID,
+		&i.NotifySlack,
+		&i.SlackChannelID,
+		&i.SlackWorkspaceID,
 	)
 	return i, err
 }
@@ -235,10 +256,14 @@ SELECT u.email,
        m.notify_email,
        m.notify_discord,
        m.discord_channel_id,
-       up.provider_id AS discord_user_id
+       up.provider_id AS discord_user_id,
+       m.notify_slack,
+       m.slack_channel_id,
+       si.bot_token AS slack_bot_token
 FROM users u
 JOIN monitors m ON m.user_id = u.id
 LEFT JOIN user_providers up ON up.user_id = u.id AND up.provider = 'discord'
+LEFT JOIN slack_installations si ON si.user_id = u.id AND si.team_id = m.slack_workspace_id
 WHERE m.id = $1
 `
 
@@ -248,6 +273,9 @@ type GetUserNotificationInfoRow struct {
 	NotifyDiscord    bool        `json:"notify_discord"`
 	DiscordChannelID pgtype.Text `json:"discord_channel_id"`
 	DiscordUserID    pgtype.Text `json:"discord_user_id"`
+	NotifySlack      bool        `json:"notify_slack"`
+	SlackChannelID   pgtype.Text `json:"slack_channel_id"`
+	SlackBotToken    pgtype.Text `json:"slack_bot_token"`
 }
 
 // SYSTEM-ONLY: Called by heartbeat/timer handlers after the monitor has already
@@ -262,15 +290,20 @@ func (q *Queries) GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (Ge
 		&i.NotifyDiscord,
 		&i.DiscordChannelID,
 		&i.DiscordUserID,
+		&i.NotifySlack,
+		&i.SlackChannelID,
+		&i.SlackBotToken,
 	)
 	return i, err
 }
 
 const listMonitorsByUserIDByCreated = `-- name: ListMonitorsByUserIDByCreated :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, count(*) OVER() AS total_count FROM monitors
-WHERE user_id = $1
-  AND ($4::text = '' OR name ILIKE '%' || $4::text || '%')
-ORDER BY created_at DESC
+SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+FROM monitors m
+LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
+WHERE m.user_id = $1
+  AND ($4::text = '' OR m.name ILIKE '%' || $4::text || '%')
+ORDER BY m.created_at DESC
 LIMIT $2 OFFSET $3
 `
 
@@ -282,19 +315,23 @@ type ListMonitorsByUserIDByCreatedParams struct {
 }
 
 type ListMonitorsByUserIDByCreatedRow struct {
-	ID               uuid.UUID          `json:"id"`
-	ApiKey           uuid.UUID          `json:"api_key"`
-	UserID           uuid.UUID          `json:"user_id"`
-	Name             string             `json:"name"`
-	IntervalSec      int32              `json:"interval_sec"`
-	GracePeriod      int32              `json:"grace_period"`
-	Status           string             `json:"status"`
-	LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt        time.Time          `json:"created_at"`
-	NotifyEmail      bool               `json:"notify_email"`
-	NotifyDiscord    bool               `json:"notify_discord"`
-	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
-	TotalCount       int64              `json:"total_count"`
+	ID                 uuid.UUID          `json:"id"`
+	ApiKey             uuid.UUID          `json:"api_key"`
+	UserID             uuid.UUID          `json:"user_id"`
+	Name               string             `json:"name"`
+	IntervalSec        int32              `json:"interval_sec"`
+	GracePeriod        int32              `json:"grace_period"`
+	Status             string             `json:"status"`
+	LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt          time.Time          `json:"created_at"`
+	NotifyEmail        bool               `json:"notify_email"`
+	NotifyDiscord      bool               `json:"notify_discord"`
+	DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack        bool               `json:"notify_slack"`
+	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
+	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
+	TotalCount         int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMonitorsByUserIDByCreatedParams) ([]ListMonitorsByUserIDByCreatedRow, error) {
@@ -324,6 +361,10 @@ func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMon
 			&i.NotifyEmail,
 			&i.NotifyDiscord,
 			&i.DiscordChannelID,
+			&i.NotifySlack,
+			&i.SlackChannelID,
+			&i.SlackWorkspaceID,
+			&i.SlackWorkspaceName,
 			&i.TotalCount,
 		); err != nil {
 			return nil, err
@@ -337,10 +378,12 @@ func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMon
 }
 
 const listMonitorsByUserIDByName = `-- name: ListMonitorsByUserIDByName :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, count(*) OVER() AS total_count FROM monitors
-WHERE user_id = $1
-  AND ($4::text = '' OR name ILIKE '%' || $4::text || '%')
-ORDER BY name ASC, created_at DESC
+SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+FROM monitors m
+LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
+WHERE m.user_id = $1
+  AND ($4::text = '' OR m.name ILIKE '%' || $4::text || '%')
+ORDER BY m.name ASC, m.created_at DESC
 LIMIT $2 OFFSET $3
 `
 
@@ -352,19 +395,23 @@ type ListMonitorsByUserIDByNameParams struct {
 }
 
 type ListMonitorsByUserIDByNameRow struct {
-	ID               uuid.UUID          `json:"id"`
-	ApiKey           uuid.UUID          `json:"api_key"`
-	UserID           uuid.UUID          `json:"user_id"`
-	Name             string             `json:"name"`
-	IntervalSec      int32              `json:"interval_sec"`
-	GracePeriod      int32              `json:"grace_period"`
-	Status           string             `json:"status"`
-	LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt        time.Time          `json:"created_at"`
-	NotifyEmail      bool               `json:"notify_email"`
-	NotifyDiscord    bool               `json:"notify_discord"`
-	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
-	TotalCount       int64              `json:"total_count"`
+	ID                 uuid.UUID          `json:"id"`
+	ApiKey             uuid.UUID          `json:"api_key"`
+	UserID             uuid.UUID          `json:"user_id"`
+	Name               string             `json:"name"`
+	IntervalSec        int32              `json:"interval_sec"`
+	GracePeriod        int32              `json:"grace_period"`
+	Status             string             `json:"status"`
+	LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt          time.Time          `json:"created_at"`
+	NotifyEmail        bool               `json:"notify_email"`
+	NotifyDiscord      bool               `json:"notify_discord"`
+	DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack        bool               `json:"notify_slack"`
+	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
+	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
+	TotalCount         int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonitorsByUserIDByNameParams) ([]ListMonitorsByUserIDByNameRow, error) {
@@ -394,6 +441,10 @@ func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonito
 			&i.NotifyEmail,
 			&i.NotifyDiscord,
 			&i.DiscordChannelID,
+			&i.NotifySlack,
+			&i.SlackChannelID,
+			&i.SlackWorkspaceID,
+			&i.SlackWorkspaceName,
 			&i.TotalCount,
 		); err != nil {
 			return nil, err
@@ -407,10 +458,12 @@ func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonito
 }
 
 const listMonitorsByUserIDByStatus = `-- name: ListMonitorsByUserIDByStatus :many
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, count(*) OVER() AS total_count FROM monitors
-WHERE user_id = $1
-  AND ($4::text = '' OR name ILIKE '%' || $4::text || '%')
-ORDER BY CASE status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at DESC
+SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+FROM monitors m
+LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
+WHERE m.user_id = $1
+  AND ($4::text = '' OR m.name ILIKE '%' || $4::text || '%')
+ORDER BY CASE m.status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, m.created_at DESC
 LIMIT $2 OFFSET $3
 `
 
@@ -422,19 +475,23 @@ type ListMonitorsByUserIDByStatusParams struct {
 }
 
 type ListMonitorsByUserIDByStatusRow struct {
-	ID               uuid.UUID          `json:"id"`
-	ApiKey           uuid.UUID          `json:"api_key"`
-	UserID           uuid.UUID          `json:"user_id"`
-	Name             string             `json:"name"`
-	IntervalSec      int32              `json:"interval_sec"`
-	GracePeriod      int32              `json:"grace_period"`
-	Status           string             `json:"status"`
-	LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt        time.Time          `json:"created_at"`
-	NotifyEmail      bool               `json:"notify_email"`
-	NotifyDiscord    bool               `json:"notify_discord"`
-	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
-	TotalCount       int64              `json:"total_count"`
+	ID                 uuid.UUID          `json:"id"`
+	ApiKey             uuid.UUID          `json:"api_key"`
+	UserID             uuid.UUID          `json:"user_id"`
+	Name               string             `json:"name"`
+	IntervalSec        int32              `json:"interval_sec"`
+	GracePeriod        int32              `json:"grace_period"`
+	Status             string             `json:"status"`
+	LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt          time.Time          `json:"created_at"`
+	NotifyEmail        bool               `json:"notify_email"`
+	NotifyDiscord      bool               `json:"notify_discord"`
+	DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack        bool               `json:"notify_slack"`
+	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
+	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
+	TotalCount         int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMonitorsByUserIDByStatusParams) ([]ListMonitorsByUserIDByStatusRow, error) {
@@ -464,6 +521,10 @@ func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMoni
 			&i.NotifyEmail,
 			&i.NotifyDiscord,
 			&i.DiscordChannelID,
+			&i.NotifySlack,
+			&i.SlackChannelID,
+			&i.SlackWorkspaceID,
+			&i.SlackWorkspaceName,
 			&i.TotalCount,
 		); err != nil {
 			return nil, err
@@ -482,7 +543,7 @@ SET last_ping_at = now(),
     status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END
 FROM (SELECT id, status AS previous_status FROM monitors WHERE api_key = $1 FOR UPDATE) prev
 WHERE m.api_key = $1 AND m.id = prev.id
-RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, prev.previous_status
+RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, prev.previous_status
 `
 
 type RecordHeartbeatRow struct {
@@ -498,6 +559,9 @@ type RecordHeartbeatRow struct {
 	NotifyEmail      bool               `json:"notify_email"`
 	NotifyDiscord    bool               `json:"notify_discord"`
 	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack      bool               `json:"notify_slack"`
+	SlackChannelID   pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID pgtype.Text        `json:"slack_workspace_id"`
 	PreviousStatus   string             `json:"previous_status"`
 }
 
@@ -517,6 +581,9 @@ func (q *Queries) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (Record
 		&i.NotifyEmail,
 		&i.NotifyDiscord,
 		&i.DiscordChannelID,
+		&i.NotifySlack,
+		&i.SlackChannelID,
+		&i.SlackWorkspaceID,
 		&i.PreviousStatus,
 	)
 	return i, err
@@ -543,9 +610,9 @@ func (q *Queries) RotateAPIKey(ctx context.Context, arg RotateAPIKeyParams) (uui
 
 const updateMonitor = `-- name: UpdateMonitor :one
 UPDATE monitors
-SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7
-WHERE id = $1 AND user_id = $8
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id
+SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10
+WHERE id = $1 AND user_id = $11
+RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id
 `
 
 type UpdateMonitorParams struct {
@@ -556,6 +623,9 @@ type UpdateMonitorParams struct {
 	NotifyEmail      bool        `json:"notify_email"`
 	NotifyDiscord    bool        `json:"notify_discord"`
 	DiscordChannelID pgtype.Text `json:"discord_channel_id"`
+	NotifySlack      bool        `json:"notify_slack"`
+	SlackChannelID   pgtype.Text `json:"slack_channel_id"`
+	SlackWorkspaceID pgtype.Text `json:"slack_workspace_id"`
 	UserID           uuid.UUID   `json:"user_id"`
 }
 
@@ -568,6 +638,9 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 		arg.NotifyEmail,
 		arg.NotifyDiscord,
 		arg.DiscordChannelID,
+		arg.NotifySlack,
+		arg.SlackChannelID,
+		arg.SlackWorkspaceID,
 		arg.UserID,
 	)
 	var i Monitor
@@ -584,6 +657,9 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 		&i.NotifyEmail,
 		&i.NotifyDiscord,
 		&i.DiscordChannelID,
+		&i.NotifySlack,
+		&i.SlackChannelID,
+		&i.SlackWorkspaceID,
 	)
 	return i, err
 }

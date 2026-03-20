@@ -74,5 +74,5 @@ func newTestMgr(q TimerQuerier) *StaleTimerManager {
 
 // newTestNotifier creates a NotificationService with only the SMTP alerter set.
 func newTestNotifier(a notify.Alerter) *notify.NotificationService {
-	return &notify.NotificationService{SMTP: a}
+	return notify.NewNotificationService(a, nil, nil)
 }

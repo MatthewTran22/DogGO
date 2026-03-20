@@ -189,16 +189,19 @@ function updateCardInPlace(card, s) {
   const newInterval = String(s.interval_sec || 60);
   const newGrace = String(s.grace_period || 3);
   const newLastPing = s.last_ping_at || '';
+  const newWorkspaceName = s.slack_workspace_name || '';
   const intervalChanged = card.dataset.interval !== newInterval;
   const graceChanged = card.dataset.grace !== newGrace;
   const nameChanged = card.dataset.name !== s.name;
   const pingChanged = card.dataset.lastPing !== newLastPing;
+  const workspaceChanged = card.dataset.slackWorkspaceName !== newWorkspaceName;
 
   // Update data attributes
   card.dataset.interval = newInterval;
   card.dataset.grace = newGrace;
   card.dataset.name = s.name;
   card.dataset.lastPing = newLastPing;
+  card.dataset.slackWorkspaceName = newWorkspaceName;
 
   // Update status dot + badge (only if changed)
   if (status !== oldStatus) {
@@ -216,7 +219,7 @@ function updateCardInPlace(card, s) {
   // Update details row: rebuild fully if structure changed, otherwise just refresh last-ping
   const details = card.querySelector('.server-details');
   if (details) {
-    if (intervalChanged || graceChanged || nameChanged || pingChanged) {
+    if (intervalChanged || graceChanged || nameChanged || pingChanged || workspaceChanged) {
       const lastPing = s.last_ping_at ? timeAgo(s.last_ping_at) : 'never';
       const interval = formatInterval(s.interval_sec || 60);
       const grace = s.grace_period || 3;
@@ -225,7 +228,8 @@ function updateCardInPlace(card, s) {
         '<span class="server-detail-item"><span class="server-detail-label">Interval:</span> ' + escapeHTML(interval) + '</span>' +
         '<span class="server-detail-item"><span class="server-detail-label">Grace:</span> ' + escapeHTML(String(grace)) + ' missed</span>' +
         '<span class="server-detail-item"><span class="server-detail-label">Last ping:</span> <span class="last-ping-value">' + escapeHTML(lastPing) + '</span></span>' +
-        '<span class="server-detail-item"><span class="server-detail-label">Created:</span> ' + escapeHTML(created) + '</span>';
+        '<span class="server-detail-item"><span class="server-detail-label">Created:</span> ' + escapeHTML(created) + '</span>' +
+        renderNotifyBadges(s);
     } else {
       // Only refresh the relative last-ping text (timeAgo changes every poll)
       const pingEl = details.querySelector('.last-ping-value');
@@ -348,6 +352,16 @@ function safeStatus(raw) {
   return VALID_STATUSES.indexOf(raw) !== -1 ? raw : 'pending';
 }
 
+function renderNotifyBadges(server) {
+  var parts = [];
+  if (server.notify_slack && server.slack_workspace_name) {
+    parts.push('<span class="server-detail-item"><span class="server-detail-label">Slack:</span> ' + escapeHTML(server.slack_workspace_name) + '</span>');
+  } else if (server.notify_slack && server.slack_workspace_id) {
+    parts.push('<span class="server-detail-item"><span class="server-detail-label">Slack:</span> ' + escapeHTML(server.slack_workspace_id) + '</span>');
+  }
+  return parts.join('');
+}
+
 function renderServerCard(server) {
   const card = document.createElement('div');
   card.className = 'server-card';
@@ -358,8 +372,12 @@ function renderServerCard(server) {
   var channels = [];
   if (server.notify_email) channels.push('email');
   if (server.notify_discord) channels.push('discord');
+  if (server.notify_slack) channels.push('slack');
   card.dataset.channels = JSON.stringify(channels);
   card.dataset.discordChannelId = server.discord_channel_id || '';
+  card.dataset.slackChannelId = server.slack_channel_id || '';
+  card.dataset.slackWorkspaceId = server.slack_workspace_id || '';
+  card.dataset.slackWorkspaceName = server.slack_workspace_name || '';
   card.dataset.lastPing = server.last_ping_at || '';
 
   const status = safeStatus(server.status || 'pending');
@@ -387,6 +405,7 @@ function renderServerCard(server) {
       '<span class="server-detail-item"><span class="server-detail-label">Grace:</span> ' + grace + ' missed</span>' +
       '<span class="server-detail-item"><span class="server-detail-label">Last ping:</span> <span class="last-ping-value">' + lastPing + '</span></span>' +
       '<span class="server-detail-item"><span class="server-detail-label">Created:</span> ' + created + '</span>' +
+      renderNotifyBadges(server) +
     '</div>';
 
   return card;
@@ -405,8 +424,13 @@ function openAddModal() {
   document.getElementById('srv-ch-discord').checked = false;
   document.getElementById('srv-ch-slack').checked = false;
   discordGuilds = null; // Clear cache so fresh data is fetched.
+  slackWorkspaces = null;
+  slackChannelsByWorkspace = {};
   setDiscordChannelID('srv', '');
+  setSlackWorkspaceID('srv', '');
+  setSlackChannelID('srv', '');
   toggleDiscordConfig('srv');
+  toggleSlackConfig('srv');
   document.getElementById('btn-create').disabled = false;
   document.getElementById('modal-overlay').classList.add('show');
 }
@@ -435,6 +459,7 @@ async function submitAddServer() {
 
   const notify_channels = readChannelCheckboxes('srv');
   const discord_channel_id = readDiscordChannelID('srv');
+  const slack_channel_id = readSlackChannelID('srv');
 
   try {
     const res = await fetch('/api/servers', {
@@ -445,7 +470,9 @@ async function submitAddServer() {
         interval_sec: interval,
         grace_period: grace,
         notify_channels: notify_channels,
-        discord_channel_id: discord_channel_id
+        discord_channel_id: discord_channel_id,
+        slack_channel_id: slack_channel_id,
+        slack_workspace_id: readSlackWorkspaceID('srv')
       })
     });
 
@@ -508,7 +535,10 @@ function getCardData(el) {
     interval: parseInt(card.dataset.interval, 10),
     grace: parseInt(card.dataset.grace, 10),
     channels: channels,
-    discordChannelId: card.dataset.discordChannelId || ''
+    discordChannelId: card.dataset.discordChannelId || '',
+    slackChannelId: card.dataset.slackChannelId || '',
+    slackWorkspaceId: card.dataset.slackWorkspaceId || '',
+    slackWorkspaceName: card.dataset.slackWorkspaceName || ''
   };
 }
 
@@ -651,7 +681,11 @@ function openEditModal(btn) {
   document.getElementById('edit-grace').value = data.grace;
   setChannelCheckboxes('edit', data.channels);
   discordGuilds = null; // Clear cache so fresh data is fetched.
+  slackWorkspaces = null;
+  slackChannelsByWorkspace = {};
   setDiscordChannelID('edit', data.discordChannelId);
+  setSlackWorkspaceID('edit', data.slackWorkspaceId);
+  setSlackChannelID('edit', data.slackChannelId);
   document.getElementById('edit-error').classList.remove('show');
   document.getElementById('btn-save-edit').disabled = false;
   document.getElementById('edit-overlay').classList.add('show');
@@ -684,6 +718,7 @@ async function submitEditServer() {
   try {
     const notify_channels = readChannelCheckboxes('edit');
     const discord_channel_id = readDiscordChannelID('edit');
+    const slack_channel_id = readSlackChannelID('edit');
 
     const res = await fetch('/api/servers/' + pendingEdit.id, {
       method: 'PUT',
@@ -693,7 +728,9 @@ async function submitEditServer() {
         interval_sec: interval,
         grace_period: grace,
         notify_channels: notify_channels,
-        discord_channel_id: discord_channel_id
+        discord_channel_id: discord_channel_id,
+        slack_channel_id: slack_channel_id,
+        slack_workspace_id: readSlackWorkspaceID('edit')
       })
     });
 
@@ -764,6 +801,7 @@ function setChannelCheckboxes(prefix, channels) {
   document.getElementById(prefix + '-ch-discord').checked = list.indexOf('discord') !== -1;
   document.getElementById(prefix + '-ch-slack').checked = list.indexOf('slack') !== -1;
   toggleDiscordConfig(prefix);
+  toggleSlackConfig(prefix);
 }
 
 let discordGuilds = null; // cached guild+channel data
@@ -811,7 +849,7 @@ function renderDiscordPicker(prefix, guilds) {
   let html = '<select id="' + prefix + '-discord-guild" class="sort-select discord-select" onchange="onGuildChange(\'' + prefix + '\')">' +
     '<option value="">DM me (no channel)</option>';
   for (const gc of guilds) {
-    html += '<option value="' + escapeHtml(gc.guild.id) + '">' + escapeHtml(gc.guild.name) + '</option>';
+    html += '<option value="' + escapeHTML(gc.guild.id) + '">' + escapeHTML(gc.guild.name) + '</option>';
   }
   html += '</select>';
 
@@ -857,7 +895,7 @@ function onGuildChange(prefix) {
   let options = '<option value="">Select a channel</option>';
   if (guild && guild.channels) {
     for (const ch of guild.channels) {
-      options += '<option value="' + escapeHtml(ch.id) + '"># ' + escapeHtml(ch.name) + '</option>';
+      options += '<option value="' + escapeHTML(ch.id) + '"># ' + escapeHTML(ch.name) + '</option>';
     }
   }
   channelSelect.innerHTML = options;
@@ -892,10 +930,174 @@ function setDiscordChannelID(prefix, channelID) {
   }
 }
 
-function escapeHtml(str) {
-  const div = document.createElement('div');
-  div.textContent = str;
-  return div.innerHTML;
+let slackWorkspaces = null; // cached workspace list
+let slackChannelsByWorkspace = {}; // cached channels keyed by workspace_id
+
+function toggleSlackConfig(prefix) {
+  var checked = document.getElementById(prefix + '-ch-slack').checked;
+  var config = document.getElementById(prefix + '-slack-config');
+  if (checked) {
+    config.classList.remove('hidden');
+    loadSlackWorkspaces(prefix);
+  } else {
+    config.classList.add('hidden');
+  }
+}
+
+function buildSlackInstallButton() {
+  var slackSvg = '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zm1.271 0a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313zM8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zm0 1.271a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312zm10.122 2.521a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zm-1.268 0a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312zm-2.523 10.122a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zm0-1.268a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z"/></svg>';
+  return '<a href="/api/slack/install" class="slack-install-btn">' + slackSvg + 'Add to Slack</a>' +
+    '<div class="slack-team-hint">' +
+      '<details><summary>Wrong workspace?</summary>' +
+        '<div class="slack-team-input-row">' +
+          '<input type="text" class="slack-team-input" placeholder="workspace-name.slack.com" />' +
+          '<a href="#" class="slack-install-btn" onclick="return slackInstallWithTeam(this);">' + slackSvg + 'Install</a>' +
+        '</div>' +
+      '</details>' +
+    '</div>';
+}
+
+function slackInstallWithTeam(el) {
+  var input = el.closest('.slack-team-input-row').querySelector('.slack-team-input');
+  var val = (input.value || '').trim().toLowerCase();
+  // Accept "workspace-name.slack.com" or just "workspace-name" or a team ID like "T12345".
+  var team = val.replace(/\.slack\.com\/?$/, '').replace(/^https?:\/\//, '');
+  if (!team) { input.focus(); return false; }
+  window.location.href = '/api/slack/install?team=' + encodeURIComponent(team);
+  return false;
+}
+
+async function loadSlackWorkspaces(prefix) {
+  var picker = document.getElementById(prefix + '-slack-picker');
+  if (!picker) return;
+
+  picker.innerHTML = '<div class="hint">Loading workspaces...</div>';
+
+  try {
+    if (!slackWorkspaces) {
+      var res = await fetch('/api/slack/workspaces');
+      if (!res.ok) throw new Error('Failed to fetch');
+      slackWorkspaces = await res.json();
+    }
+    renderSlackPicker(prefix, slackWorkspaces);
+  } catch (e) {
+    picker.innerHTML = '<div class="hint" style="color: var(--accent-red)">Failed to load Slack workspaces.</div>';
+  }
+}
+
+function renderSlackPicker(prefix, workspaces) {
+  var picker = document.getElementById(prefix + '-slack-picker');
+
+  if (!workspaces || workspaces.length === 0) {
+    picker.innerHTML = buildSlackInstallButton() +
+      '<div class="hint">Install the bot to a Slack workspace first, then re-open this dialog.</div>';
+    return;
+  }
+
+  // Build workspace select.
+  var html = '<select id="' + prefix + '-slack-workspace" class="sort-select slack-select" onchange="onSlackWorkspaceChange(\'' + prefix + '\')">' +
+    '<option value="">Select a workspace</option>';
+  for (var i = 0; i < workspaces.length; i++) {
+    var ws = workspaces[i];
+    html += '<option value="' + escapeHTML(ws.team_id) + '">' + escapeHTML(ws.team_name || ws.team_id) + '</option>';
+  }
+  html += '</select>';
+
+  // Channel select (hidden until workspace is picked).
+  html += '<select id="' + prefix + '-slack-channel" class="sort-select slack-select hidden">' +
+    '<option value="">Select a channel</option></select>';
+
+  // Always show install button for adding more workspaces.
+  html += '<div class="slack-invite-row">' + buildSlackInstallButton() + '</div>';
+
+  picker.innerHTML = html;
+
+  // If there's a pre-selected workspace ID, try to select it.
+  var currentWorkspaceId = picker.dataset.selectedWorkspaceId || '';
+  if (currentWorkspaceId) {
+    var wsSelect = document.getElementById(prefix + '-slack-workspace');
+    if (wsSelect) {
+      wsSelect.value = currentWorkspaceId;
+      onSlackWorkspaceChange(prefix);
+    }
+  }
+}
+
+async function onSlackWorkspaceChange(prefix) {
+  var wsSelect = document.getElementById(prefix + '-slack-workspace');
+  var channelSelect = document.getElementById(prefix + '-slack-channel');
+  var workspaceId = wsSelect.value;
+
+  if (!workspaceId) {
+    channelSelect.classList.add('hidden');
+    channelSelect.innerHTML = '<option value="">Select a channel</option>';
+    return;
+  }
+
+  // Show loading state in the channel dropdown.
+  channelSelect.innerHTML = '<option value="">Loading channels...</option>';
+  channelSelect.classList.remove('hidden');
+
+  try {
+    var channels;
+    if (slackChannelsByWorkspace[workspaceId]) {
+      channels = slackChannelsByWorkspace[workspaceId];
+    } else {
+      var res = await fetch('/api/slack/channels?workspace_id=' + encodeURIComponent(workspaceId));
+      if (!res.ok) throw new Error('Failed to fetch');
+      var data = await res.json();
+      channels = data.channels || [];
+      slackChannelsByWorkspace[workspaceId] = channels;
+    }
+
+    var options = '<option value="">Select a channel</option>';
+    for (var i = 0; i < channels.length; i++) {
+      var ch = channels[i];
+      options += '<option value="' + escapeHTML(ch.id) + '"># ' + escapeHTML(ch.name) + '</option>';
+    }
+    channelSelect.innerHTML = options;
+
+    if (channels.length === 0) {
+      channelSelect.innerHTML = '<option value="">No channels found</option>';
+    }
+
+    // If there's a pre-selected channel ID, try to select it.
+    var picker = document.getElementById(prefix + '-slack-picker');
+    var currentChannelId = picker ? picker.dataset.selectedChannelId || '' : '';
+    if (currentChannelId) {
+      channelSelect.value = currentChannelId;
+    }
+  } catch (e) {
+    channelSelect.innerHTML = '<option value="">Failed to load channels</option>';
+  }
+}
+
+function readSlackChannelID(prefix) {
+  var channelSelect = document.getElementById(prefix + '-slack-channel');
+  if (!channelSelect) return null;
+  var val = channelSelect.value;
+  return val || null;
+}
+
+function readSlackWorkspaceID(prefix) {
+  var wsSelect = document.getElementById(prefix + '-slack-workspace');
+  if (!wsSelect) return null;
+  var val = wsSelect.value;
+  return val || null;
+}
+
+function setSlackChannelID(prefix, channelID) {
+  var picker = document.getElementById(prefix + '-slack-picker');
+  if (picker) {
+    picker.dataset.selectedChannelId = channelID || '';
+  }
+}
+
+function setSlackWorkspaceID(prefix, workspaceID) {
+  var picker = document.getElementById(prefix + '-slack-picker');
+  if (picker) {
+    picker.dataset.selectedWorkspaceId = workspaceID || '';
+  }
 }
 
 // ── Utilities ──

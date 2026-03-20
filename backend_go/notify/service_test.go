@@ -41,6 +41,9 @@ type mockNotificationInfo struct {
 	notifyDiscord    bool
 	discordChannelID string
 	discordUserID    string
+	notifySlack      bool
+	slackChannelID   string
+	slackBotToken    string
 }
 
 func (m mockNotificationInfo) GetEmail() string            { return m.email }
@@ -48,6 +51,9 @@ func (m mockNotificationInfo) GetNotifyEmail() bool        { return m.notifyEmai
 func (m mockNotificationInfo) GetNotifyDiscord() bool      { return m.notifyDiscord }
 func (m mockNotificationInfo) GetDiscordChannelID() string { return m.discordChannelID }
 func (m mockNotificationInfo) GetDiscordUserID() string    { return m.discordUserID }
+func (m mockNotificationInfo) GetNotifySlack() bool        { return m.notifySlack }
+func (m mockNotificationInfo) GetSlackChannelID() string   { return m.slackChannelID }
+func (m mockNotificationInfo) GetSlackBotToken() string    { return m.slackBotToken }
 
 func TestNewAlertContext(t *testing.T) {
 	t.Run("all fields populated", func(t *testing.T) {
@@ -187,13 +193,16 @@ func TestNotificationService_SendDownAlert(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			smtp := &mockSMTPAlerter{}
-			svc := &NotificationService{}
+
+			var smtpArg Alerter
 			if tt.smtpConfigured {
-				svc.SMTP = smtp
+				smtpArg = smtp
 			}
+			var discordArg *DiscordAlerter
 			if tt.discordToken {
-				svc.Discord = newTestDiscordAlerter(discordServer.URL)
+				discordArg = newTestDiscordAlerter(discordServer.URL)
 			}
+			svc := NewNotificationService(smtpArg, discordArg, nil)
 
 			svc.SendDownAlert(context.Background(), tt.ac)
 
@@ -220,10 +229,7 @@ func TestNotificationService_SendRecoveryAlert(t *testing.T) {
 	defer discordServer.Close()
 
 	smtp := &mockSMTPAlerter{}
-	svc := &NotificationService{
-		SMTP:    smtp,
-		Discord: newTestDiscordAlerter(discordServer.URL),
-	}
+	svc := NewNotificationService(smtp, newTestDiscordAlerter(discordServer.URL), nil)
 
 	svc.SendRecoveryAlert(context.Background(), AlertContext{
 		MonitorName:   "prod-api",
@@ -246,9 +252,7 @@ func TestNotificationService_SendRecoveryAlert_DiscordChannel(t *testing.T) {
 	}))
 	defer discordServer.Close()
 
-	svc := &NotificationService{
-		Discord: newTestDiscordAlerter(discordServer.URL),
-	}
+	svc := NewNotificationService(nil, newTestDiscordAlerter(discordServer.URL), nil)
 
 	svc.SendRecoveryAlert(context.Background(), AlertContext{
 		MonitorName:      "prod-api",
@@ -261,9 +265,9 @@ func TestNotificationService_SendRecoveryAlert_DiscordChannel(t *testing.T) {
 }
 
 func TestNotificationService_NilService_NoPanic(t *testing.T) {
-	svc := &NotificationService{}
+	svc := NewNotificationService(nil, nil, nil)
 
-	// Should not panic with nil SMTP and Discord.
+	// Should not panic with no alerters configured.
 	svc.SendDownAlert(context.Background(), AlertContext{
 		MonitorName: "prod-api",
 		NotifyEmail: true,
@@ -289,10 +293,7 @@ func TestNotificationService_SMTPError_DoesNotBlockDiscord(t *testing.T) {
 	defer discordServer.Close()
 
 	smtp := &mockSMTPAlerter{downErr: fmt.Errorf("SMTP failed")}
-	svc := &NotificationService{
-		SMTP:    smtp,
-		Discord: newTestDiscordAlerter(discordServer.URL),
-	}
+	svc := NewNotificationService(smtp, newTestDiscordAlerter(discordServer.URL), nil)
 
 	svc.SendDownAlert(context.Background(), AlertContext{
 		MonitorName:   "prod-api",
@@ -304,4 +305,160 @@ func TestNotificationService_SMTPError_DoesNotBlockDiscord(t *testing.T) {
 
 	assert.Len(t, smtp.downCalls, 1, "SMTP should have been attempted")
 	assert.True(t, discordCalled, "Discord should still be called even if SMTP fails")
+}
+
+func TestNotificationService_SlackOnly(t *testing.T) {
+	var gotBody map[string]string
+
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok": true}`))
+	}))
+	defer slackServer.Close()
+
+	slackAlerter := NewSlackAlerter(NewSlackHTTP())
+	slackAlerter.SetBaseURL(slackServer.URL)
+
+	svc := NewNotificationService(nil, nil, slackAlerter)
+
+	token := encryptToken(t, "xoxb-test-token")
+
+	svc.SendDownAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		NotifySlack:    true,
+		SlackChannelID: "C01234ABCDE",
+		SlackBotToken:  token,
+	})
+
+	assert.Contains(t, gotBody["text"], "prod-api is DOWN")
+	assert.Equal(t, "C01234ABCDE", gotBody["channel"])
+}
+
+func TestNotificationService_SlackRecovery(t *testing.T) {
+	var gotBody map[string]string
+
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok": true}`))
+	}))
+	defer slackServer.Close()
+
+	slackAlerter := NewSlackAlerter(NewSlackHTTP())
+	slackAlerter.SetBaseURL(slackServer.URL)
+
+	svc := NewNotificationService(nil, nil, slackAlerter)
+
+	token := encryptToken(t, "xoxb-test-token")
+
+	svc.SendRecoveryAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		NotifySlack:    true,
+		SlackChannelID: "C01234ABCDE",
+		SlackBotToken:  token,
+	})
+
+	assert.Contains(t, gotBody["text"], "prod-api is back online")
+	assert.Equal(t, "C01234ABCDE", gotBody["channel"])
+}
+
+func TestNotificationService_AllThreeChannels(t *testing.T) {
+	discordServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/users/@me/channels" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id": "111222333444"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer discordServer.Close()
+
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok": true}`))
+	}))
+	defer slackServer.Close()
+
+	smtp := &mockSMTPAlerter{}
+	slackAlerter := NewSlackAlerter(NewSlackHTTP())
+	slackAlerter.SetBaseURL(slackServer.URL)
+
+	svc := NewNotificationService(smtp, newTestDiscordAlerter(discordServer.URL), slackAlerter)
+
+	token := encryptToken(t, "xoxb-test-token")
+
+	svc.SendDownAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		Email:          "u@example.com",
+		NotifyEmail:    true,
+		NotifyDiscord:  true,
+		DiscordUserID:  "user-123",
+		NotifySlack:    true,
+		SlackChannelID: "C01234ABCDE",
+		SlackBotToken:  token,
+	})
+
+	assert.Len(t, smtp.downCalls, 1, "SMTP should have been called")
+}
+
+func TestNotificationService_SlackNilSafety(t *testing.T) {
+	svc := NewNotificationService(nil, nil, nil)
+
+	// Should not panic with no Slack alerter.
+	svc.SendDownAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		NotifySlack:    true,
+		SlackChannelID: "C01234ABCDE",
+		SlackBotToken:  "encrypted-token",
+	})
+	svc.SendRecoveryAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		NotifySlack:    true,
+		SlackChannelID: "C01234ABCDE",
+		SlackBotToken:  "encrypted-token",
+	})
+}
+
+func TestNotificationService_SlackError_DoesNotBlockOthers(t *testing.T) {
+	// Slack returns error, but email should still work.
+	slackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok": false, "error": "channel_not_found"}`))
+	}))
+	defer slackServer.Close()
+
+	slackAlerter := NewSlackAlerter(NewSlackHTTP())
+	slackAlerter.SetBaseURL(slackServer.URL)
+
+	smtp := &mockSMTPAlerter{}
+	svc := NewNotificationService(smtp, nil, slackAlerter)
+
+	token := encryptToken(t, "xoxb-test-token")
+
+	svc.SendDownAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		Email:          "u@example.com",
+		NotifyEmail:    true,
+		NotifySlack:    true,
+		SlackChannelID: "C01234ABCDE",
+		SlackBotToken:  token,
+	})
+
+	assert.Len(t, smtp.downCalls, 1, "SMTP should still be called even if Slack fails")
+}
+
+func TestNewAlertContext_SlackFields(t *testing.T) {
+	info := mockNotificationInfo{
+		email:          "user@example.com",
+		notifyEmail:    true,
+		notifySlack:    true,
+		slackChannelID: "C01234ABCDE",
+		slackBotToken:  "encrypted-token",
+	}
+	ac := NewAlertContext("prod-api", info)
+
+	assert.True(t, ac.NotifySlack)
+	assert.Equal(t, "C01234ABCDE", ac.SlackChannelID)
+	assert.Equal(t, "encrypted-token", ac.SlackBotToken)
 }

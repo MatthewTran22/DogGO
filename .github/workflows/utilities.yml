@@ -50,6 +50,12 @@ on:
         required: false
       DISCORD_BOT_TOKEN:
         required: false
+      SLACK_CLIENT_ID:
+        required: false
+      SLACK_CLIENT_SECRET:
+        required: false
+      SLACK_CALLBACK_URL:
+        required: false
       GF_ADMIN_USER:
         required: true
       GF_ADMIN_PASSWORD:
@@ -132,6 +138,9 @@ jobs:
               -e "SMTP_PASS=${{ secrets.SMTP_PASS }}" \
               -e "SMTP_FROM=${{ secrets.SMTP_FROM }}" \
               -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
+              -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
+              -e "SLACK_CLIENT_SECRET=${{ secrets.SLACK_CLIENT_SECRET }}" \
+              -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
               ${{ env.APP_IMAGE }}
 
             # Run nginx container
@@ -269,8 +278,8 @@ jobs:
               -e "SMOKE_METRICS_URL=http://watchemgo:9090" \
               ${{ env.APP_IMAGE }} ./smoketest
 
-      - name: Rollback on smoke test failure
-        if: ${{ steps.smoke.outcome == 'failure' }}
+      - name: Rollback on failure
+        if: failure()
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.VM_IP }}

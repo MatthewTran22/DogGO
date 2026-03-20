@@ -110,12 +110,16 @@
               <input type="checkbox" id="srv-ch-discord" onchange="toggleDiscordConfig('srv')"> Discord
             </label>
             <label class="channel-option">
-              <input type="checkbox" id="srv-ch-slack"> Slack
+              <input type="checkbox" id="srv-ch-slack" onchange="toggleSlackConfig('srv')"> Slack
             </label>
           </div>
           <div id="srv-discord-config" class="discord-config hidden">
             <div class="hint">DMs you by default (requires Discord sign-in). To send to a channel instead, select a server and channel below.</div>
             <div id="srv-discord-picker" class="discord-picker"></div>
+          </div>
+          <div id="srv-slack-config" class="slack-config hidden">
+            <div class="hint">Select a Slack channel to send alerts to.</div>
+            <div id="srv-slack-picker" class="slack-picker"></div>
           </div>
         </div>
 
@@ -234,12 +238,16 @@
             <input type="checkbox" id="edit-ch-discord" onchange="toggleDiscordConfig('edit')"> Discord
           </label>
           <label class="channel-option">
-            <input type="checkbox" id="edit-ch-slack"> Slack
+            <input type="checkbox" id="edit-ch-slack" onchange="toggleSlackConfig('edit')"> Slack
           </label>
         </div>
         <div id="edit-discord-config" class="discord-config hidden">
           <div class="hint">DMs you by default (requires Discord sign-in). To send to a channel instead, select a server and channel below.</div>
           <div id="edit-discord-picker" class="discord-picker"></div>
+        </div>
+        <div id="edit-slack-config" class="slack-config hidden">
+          <div class="hint">Select a Slack channel to send alerts to.</div>
+          <div id="edit-slack-picker" class="slack-picker"></div>
         </div>
       </div>
 

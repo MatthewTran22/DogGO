@@ -1,6 +1,6 @@
 -- name: CreateMonitor :one
-INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING *;
 
 -- name: GetMonitorByID :one
@@ -16,30 +16,36 @@ SELECT * FROM monitors
 WHERE api_key = $1;
 
 -- name: ListMonitorsByUserIDByCreated :many
-SELECT *, count(*) OVER() AS total_count FROM monitors
-WHERE user_id = $1
-  AND (@search::text = '' OR name ILIKE '%' || @search::text || '%')
-ORDER BY created_at DESC
+SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+FROM monitors m
+LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
+WHERE m.user_id = $1
+  AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
+ORDER BY m.created_at DESC
 LIMIT $2 OFFSET $3;
 
 -- name: ListMonitorsByUserIDByName :many
-SELECT *, count(*) OVER() AS total_count FROM monitors
-WHERE user_id = $1
-  AND (@search::text = '' OR name ILIKE '%' || @search::text || '%')
-ORDER BY name ASC, created_at DESC
+SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+FROM monitors m
+LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
+WHERE m.user_id = $1
+  AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
+ORDER BY m.name ASC, m.created_at DESC
 LIMIT $2 OFFSET $3;
 
 -- name: ListMonitorsByUserIDByStatus :many
-SELECT *, count(*) OVER() AS total_count FROM monitors
-WHERE user_id = $1
-  AND (@search::text = '' OR name ILIKE '%' || @search::text || '%')
-ORDER BY CASE status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, created_at DESC
+SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+FROM monitors m
+LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
+WHERE m.user_id = $1
+  AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
+ORDER BY CASE m.status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, m.created_at DESC
 LIMIT $2 OFFSET $3;
 
 -- name: UpdateMonitor :one
 UPDATE monitors
-SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7
-WHERE id = $1 AND user_id = $8
+SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10
+WHERE id = $1 AND user_id = $11
 RETURNING *;
 
 -- name: DeleteMonitor :execresult
@@ -58,7 +64,7 @@ SET last_ping_at = now(),
     status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END
 FROM (SELECT id, status AS previous_status FROM monitors WHERE api_key = @api_key FOR UPDATE) prev
 WHERE m.api_key = @api_key AND m.id = prev.id
-RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, prev.previous_status;
+RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, prev.previous_status;
 
 -- name: GetActiveMonitorsWithPing :many
 SELECT * FROM monitors
@@ -73,10 +79,14 @@ SELECT u.email,
        m.notify_email,
        m.notify_discord,
        m.discord_channel_id,
-       up.provider_id AS discord_user_id
+       up.provider_id AS discord_user_id,
+       m.notify_slack,
+       m.slack_channel_id,
+       si.bot_token AS slack_bot_token
 FROM users u
 JOIN monitors m ON m.user_id = u.id
 LEFT JOIN user_providers up ON up.user_id = u.id AND up.provider = 'discord'
+LEFT JOIN slack_installations si ON si.user_id = u.id AND si.team_id = m.slack_workspace_id
 WHERE m.id = $1;
 
 -- name: UpdateMonitorStatus :exec

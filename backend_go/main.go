@@ -35,6 +35,32 @@ func main() {
 		log.Fatalf("Failed to initialize encryption: %v", err)
 	}
 
+	// Validate SMTP config early — before any defers — so log.Fatalf
+	// doesn't skip cleanup of resources allocated later.
+	smtpHost := os.Getenv("SMTP_HOST")
+	smtpPort := os.Getenv("SMTP_PORT")
+	smtpUser := os.Getenv("SMTP_USER")
+	smtpPass := os.Getenv("SMTP_PASS")
+	smtpFrom := os.Getenv("SMTP_FROM")
+	if smtpHost != "" {
+		var missing []string
+		if smtpPort == "" {
+			missing = append(missing, "SMTP_PORT")
+		}
+		if smtpUser == "" {
+			missing = append(missing, "SMTP_USER")
+		}
+		if smtpPass == "" {
+			missing = append(missing, "SMTP_PASS")
+		}
+		if smtpFrom == "" {
+			missing = append(missing, "SMTP_FROM")
+		}
+		if len(missing) > 0 {
+			log.Fatalf("SMTP_HOST is set but missing required SMTP vars: %v", missing)
+		}
+	}
+
 	// Run DB migrations
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
@@ -53,42 +79,31 @@ func main() {
 
 	queries := sqlc.New(pool)
 
-	notifier := &notify.NotificationService{}
-
-	if smtpHost := os.Getenv("SMTP_HOST"); smtpHost != "" {
-		smtpPort := os.Getenv("SMTP_PORT")
-		smtpUser := os.Getenv("SMTP_USER")
-		smtpPass := os.Getenv("SMTP_PASS")
-		smtpFrom := os.Getenv("SMTP_FROM")
-
-		var missing []string
-		if smtpPort == "" {
-			missing = append(missing, "SMTP_PORT")
-		}
-		if smtpUser == "" {
-			missing = append(missing, "SMTP_USER")
-		}
-		if smtpPass == "" {
-			missing = append(missing, "SMTP_PASS")
-		}
-		if smtpFrom == "" {
-			missing = append(missing, "SMTP_FROM")
-		}
-		if len(missing) > 0 {
-			log.Fatalf("SMTP_HOST is set but missing required SMTP vars: %v", missing)
-		}
-
-		notifier.SMTP = notify.NewSMTPAlerter(smtpHost, smtpPort, smtpUser, smtpPass, smtpFrom)
+	var smtpAlerter notify.Alerter
+	if smtpHost != "" {
+		smtpAlerter = notify.NewSMTPAlerter(smtpHost, smtpPort, smtpUser, smtpPass, smtpFrom)
 		log.Println("SMTP alerter configured")
 	}
 
+	var discordAlerter *notify.DiscordAlerter
 	var discordClient *notify.DiscordClient
 	if discordToken := os.Getenv("DISCORD_BOT_TOKEN"); discordToken != "" {
 		discordHTTP := notify.NewDiscordHTTP(discordToken)
-		notifier.Discord = notify.NewDiscordAlerter(discordHTTP)
+		discordAlerter = notify.NewDiscordAlerter(discordHTTP)
 		discordClient = notify.NewDiscordClient(discordHTTP)
 		log.Println("Discord alerter configured")
 	}
+
+	var slackAlerter *notify.SlackAlerter
+	var slackClient *notify.SlackClient
+	if slackID := os.Getenv("SLACK_CLIENT_ID"); slackID != "" {
+		slackHTTP := notify.NewSlackHTTP()
+		slackAlerter = notify.NewSlackAlerter(slackHTTP)
+		slackClient = notify.NewSlackClient(slackHTTP)
+		log.Println("Slack alerter configured")
+	}
+
+	notifier := notify.NewNotificationService(smtpAlerter, discordAlerter, slackAlerter)
 
 	timerMgr := handlers.NewStaleTimerManager(queries, notifier)
 	timerMgr.LoadExisting(context.Background())
@@ -160,6 +175,19 @@ func main() {
 	}
 	mux.HandleFunc("GET /api/discord/channels", auth.RequireUser(discord.ListChannels))
 
+	slack := &handlers.SlackHandler{
+		Client:       slackClient,
+		Queries:      queries,
+		ClientID:     os.Getenv("SLACK_CLIENT_ID"),
+		ClientSecret: os.Getenv("SLACK_CLIENT_SECRET"),
+		CallbackURL:  os.Getenv("SLACK_CALLBACK_URL"),
+	}
+	mux.HandleFunc("GET /api/slack/install", auth.RequireUser(slack.Install))
+	mux.HandleFunc("GET /api/slack/callback", auth.RequireUser(slack.Callback))
+	mux.HandleFunc("GET /api/slack/channels", auth.RequireUser(slack.ListChannels))
+	mux.HandleFunc("GET /api/slack/workspaces", auth.RequireUser(slack.ListWorkspaces))
+	mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", auth.RequireUser(slack.Uninstall))
+
 	// Auth routes
 	mux.HandleFunc("GET /auth/verify", verifyHandler)
 	mux.HandleFunc("/auth/{provider}/callback", callbackHandler(pool, discord))
@@ -197,13 +225,13 @@ func main() {
 	timerMgr.StopAll()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer shutdownCancel()
 	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("Metrics server shutdown error: %v", err)
 	}
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Fatalf("Shutdown error: %v", err)
+		log.Printf("Shutdown error: %v", err)
 	}
+	shutdownCancel()
 	log.Println("Server stopped")
 }
 
@@ -416,6 +444,9 @@ func configHandler(w http.ResponseWriter, _ *http.Request) {
 	cfg := map[string]string{}
 	if id := os.Getenv("DISCORD_CLIENT_ID"); id != "" {
 		cfg["discord_client_id"] = id
+	}
+	if id := os.Getenv("SLACK_CLIENT_ID"); id != "" {
+		cfg["slack_client_id"] = id
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(cfg); err != nil {

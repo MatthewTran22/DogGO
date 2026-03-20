@@ -24,6 +24,18 @@ type Monitor struct {
 	NotifyEmail      bool               `json:"notify_email"`
 	NotifyDiscord    bool               `json:"notify_discord"`
 	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack      bool               `json:"notify_slack"`
+	SlackChannelID   pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID pgtype.Text        `json:"slack_workspace_id"`
+}
+
+type SlackInstallation struct {
+	ID        uuid.UUID `json:"id"`
+	UserID    uuid.UUID `json:"user_id"`
+	TeamID    string    `json:"team_id"`
+	TeamName  string    `json:"team_name"`
+	BotToken  string    `json:"bot_token"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type User struct {

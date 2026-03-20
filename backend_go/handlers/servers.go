@@ -18,10 +18,12 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
+	"watchemgo/notify"
 )
 
 // discordSnowflakeRe matches a valid Discord snowflake ID (17-21 digits).
 var discordSnowflakeRe = regexp.MustCompile(`^\d{17,21}$`)
+
 
 // TxBeginner abstracts transaction creation. *pgxpool.Pool satisfies this.
 type TxBeginner interface {
@@ -64,16 +66,24 @@ type monitorResponse struct {
 	NotifyEmail      bool       `json:"notify_email"`
 	NotifyDiscord    bool       `json:"notify_discord"`
 	DiscordChannelID *string    `json:"discord_channel_id"`
+	NotifySlack        bool    `json:"notify_slack"`
+	SlackChannelID     *string `json:"slack_channel_id"`
+	SlackWorkspaceID   *string `json:"slack_workspace_id"`
+	SlackWorkspaceName *string `json:"slack_workspace_name,omitempty"`
+}
+
+// pgtextPtr converts a pgtype.Text to *string, returning nil if not valid.
+func pgtextPtr(t pgtype.Text) *string {
+	if t.Valid {
+		return &t.String
+	}
+	return nil
 }
 
 func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 	var lastPing *time.Time
 	if m.LastPingAt.Valid {
 		lastPing = &m.LastPingAt.Time
-	}
-	var discordChannelID *string
-	if m.DiscordChannelID.Valid {
-		discordChannelID = &m.DiscordChannelID.String
 	}
 	return monitorResponse{
 		ID:               m.ID,
@@ -86,7 +96,10 @@ func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 		CreatedAt:        m.CreatedAt,
 		NotifyEmail:      m.NotifyEmail,
 		NotifyDiscord:    m.NotifyDiscord,
-		DiscordChannelID: discordChannelID,
+		DiscordChannelID: pgtextPtr(m.DiscordChannelID),
+		NotifySlack:      m.NotifySlack,
+		SlackChannelID:   pgtextPtr(m.SlackChannelID),
+		SlackWorkspaceID: pgtextPtr(m.SlackWorkspaceID),
 	}
 }
 
@@ -95,36 +108,44 @@ func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 // interface lets us write a single conversion function instead of three.
 type listRowLike interface {
 	~struct {
-		ID               uuid.UUID          `json:"id"`
-		ApiKey           uuid.UUID          `json:"api_key"`
-		UserID           uuid.UUID          `json:"user_id"`
-		Name             string             `json:"name"`
-		IntervalSec      int32              `json:"interval_sec"`
-		GracePeriod      int32              `json:"grace_period"`
-		Status           string             `json:"status"`
-		LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
-		CreatedAt        time.Time          `json:"created_at"`
-		NotifyEmail      bool               `json:"notify_email"`
-		NotifyDiscord    bool               `json:"notify_discord"`
-		DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
-		TotalCount       int64              `json:"total_count"`
+		ID                 uuid.UUID          `json:"id"`
+		ApiKey             uuid.UUID          `json:"api_key"`
+		UserID             uuid.UUID          `json:"user_id"`
+		Name               string             `json:"name"`
+		IntervalSec        int32              `json:"interval_sec"`
+		GracePeriod        int32              `json:"grace_period"`
+		Status             string             `json:"status"`
+		LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
+		CreatedAt          time.Time          `json:"created_at"`
+		NotifyEmail        bool               `json:"notify_email"`
+		NotifyDiscord      bool               `json:"notify_discord"`
+		DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
+		NotifySlack        bool               `json:"notify_slack"`
+		SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
+		SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
+		SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
+		TotalCount         int64              `json:"total_count"`
 	}
 }
 
 // listRow holds the fields common to all ListMonitorsByUserIDBy* row types.
 type listRow struct {
-	ID               uuid.UUID
-	UserID           uuid.UUID
-	Name             string
-	IntervalSec      int32
-	GracePeriod      int32
-	Status           string
-	LastPingAt       pgtype.Timestamptz
-	CreatedAt        time.Time
-	NotifyEmail      bool
-	NotifyDiscord    bool
-	DiscordChannelID pgtype.Text
-	TotalCount       int64
+	ID                 uuid.UUID
+	UserID             uuid.UUID
+	Name               string
+	IntervalSec        int32
+	GracePeriod        int32
+	Status             string
+	LastPingAt         pgtype.Timestamptz
+	CreatedAt          time.Time
+	NotifyEmail        bool
+	NotifyDiscord      bool
+	DiscordChannelID   pgtype.Text
+	NotifySlack        bool
+	SlackChannelID     pgtype.Text
+	SlackWorkspaceID   pgtype.Text
+	SlackWorkspaceName pgtype.Text
+	TotalCount         int64
 }
 
 // toListRow converts any sqlc-generated list row type to the unified listRow.
@@ -132,34 +153,42 @@ func toListRow[T listRowLike](r T) listRow {
 	// The type constraint guarantees identical field layout, so we convert
 	// via the underlying struct type.
 	type raw struct {
-		ID               uuid.UUID          `json:"id"`
-		ApiKey           uuid.UUID          `json:"api_key"`
-		UserID           uuid.UUID          `json:"user_id"`
-		Name             string             `json:"name"`
-		IntervalSec      int32              `json:"interval_sec"`
-		GracePeriod      int32              `json:"grace_period"`
-		Status           string             `json:"status"`
-		LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
-		CreatedAt        time.Time          `json:"created_at"`
-		NotifyEmail      bool               `json:"notify_email"`
-		NotifyDiscord    bool               `json:"notify_discord"`
-		DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
-		TotalCount       int64              `json:"total_count"`
+		ID                 uuid.UUID          `json:"id"`
+		ApiKey             uuid.UUID          `json:"api_key"`
+		UserID             uuid.UUID          `json:"user_id"`
+		Name               string             `json:"name"`
+		IntervalSec        int32              `json:"interval_sec"`
+		GracePeriod        int32              `json:"grace_period"`
+		Status             string             `json:"status"`
+		LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
+		CreatedAt          time.Time          `json:"created_at"`
+		NotifyEmail        bool               `json:"notify_email"`
+		NotifyDiscord      bool               `json:"notify_discord"`
+		DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
+		NotifySlack        bool               `json:"notify_slack"`
+		SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
+		SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
+		SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
+		TotalCount         int64              `json:"total_count"`
 	}
 	v := raw(r)
 	return listRow{
-		ID:               v.ID,
-		UserID:           v.UserID,
-		Name:             v.Name,
-		IntervalSec:      v.IntervalSec,
-		GracePeriod:      v.GracePeriod,
-		Status:           v.Status,
-		LastPingAt:       v.LastPingAt,
-		CreatedAt:        v.CreatedAt,
-		NotifyEmail:      v.NotifyEmail,
-		NotifyDiscord:    v.NotifyDiscord,
-		DiscordChannelID: v.DiscordChannelID,
-		TotalCount:       v.TotalCount,
+		ID:                 v.ID,
+		UserID:             v.UserID,
+		Name:               v.Name,
+		IntervalSec:        v.IntervalSec,
+		GracePeriod:        v.GracePeriod,
+		Status:             v.Status,
+		LastPingAt:         v.LastPingAt,
+		CreatedAt:          v.CreatedAt,
+		NotifyEmail:        v.NotifyEmail,
+		NotifyDiscord:      v.NotifyDiscord,
+		DiscordChannelID:   v.DiscordChannelID,
+		NotifySlack:        v.NotifySlack,
+		SlackChannelID:     v.SlackChannelID,
+		SlackWorkspaceID:   v.SlackWorkspaceID,
+		SlackWorkspaceName: v.SlackWorkspaceName,
+		TotalCount:         v.TotalCount,
 	}
 }
 
@@ -177,22 +206,26 @@ func listRowToResponse(r listRow) monitorResponse {
 	if r.LastPingAt.Valid {
 		lastPing = &r.LastPingAt.Time
 	}
-	var discordChannelID *string
-	if r.DiscordChannelID.Valid {
-		discordChannelID = &r.DiscordChannelID.String
+	var slackWorkspaceName *string
+	if r.SlackWorkspaceName.Valid && r.SlackWorkspaceName.String != "" {
+		slackWorkspaceName = &r.SlackWorkspaceName.String
 	}
 	return monitorResponse{
-		ID:               r.ID,
-		UserID:           r.UserID,
-		Name:             r.Name,
-		IntervalSec:      r.IntervalSec,
-		GracePeriod:      r.GracePeriod,
-		Status:           r.Status,
-		LastPingAt:       lastPing,
-		CreatedAt:        r.CreatedAt,
-		NotifyEmail:      r.NotifyEmail,
-		NotifyDiscord:    r.NotifyDiscord,
-		DiscordChannelID: discordChannelID,
+		ID:                 r.ID,
+		UserID:             r.UserID,
+		Name:               r.Name,
+		IntervalSec:        r.IntervalSec,
+		GracePeriod:        r.GracePeriod,
+		Status:             r.Status,
+		LastPingAt:         lastPing,
+		CreatedAt:          r.CreatedAt,
+		NotifyEmail:        r.NotifyEmail,
+		NotifyDiscord:      r.NotifyDiscord,
+		DiscordChannelID:   pgtextPtr(r.DiscordChannelID),
+		NotifySlack:        r.NotifySlack,
+		SlackChannelID:     pgtextPtr(r.SlackChannelID),
+		SlackWorkspaceID:   pgtextPtr(r.SlackWorkspaceID),
+		SlackWorkspaceName: slackWorkspaceName,
 	}
 }
 
@@ -259,6 +292,8 @@ type serverRequest struct {
 	GracePeriod      int32    `json:"grace_period"`
 	NotifyChannels   []string `json:"notify_channels"`
 	DiscordChannelID *string  `json:"discord_channel_id"`
+	SlackChannelID   *string  `json:"slack_channel_id"`
+	SlackWorkspaceID *string  `json:"slack_workspace_id"`
 }
 
 // hasChannel returns true if the given channel name is in NotifyChannels.
@@ -271,10 +306,26 @@ func (req *serverRequest) hasChannel(name string) bool {
 	return false
 }
 
-// discordChannelID returns a pgtype.Text for the discord_channel_id column.
+// discordChannelPG returns a pgtype.Text for the discord_channel_id column.
 func (req *serverRequest) discordChannelPG() pgtype.Text {
 	if req.DiscordChannelID != nil && *req.DiscordChannelID != "" {
 		return pgtype.Text{String: *req.DiscordChannelID, Valid: true}
+	}
+	return pgtype.Text{}
+}
+
+// slackChannelPG returns a pgtype.Text for the slack_channel_id column.
+func (req *serverRequest) slackChannelPG() pgtype.Text {
+	if req.SlackChannelID != nil && *req.SlackChannelID != "" {
+		return pgtype.Text{String: *req.SlackChannelID, Valid: true}
+	}
+	return pgtype.Text{}
+}
+
+// slackWorkspacePG returns a pgtype.Text for the slack_workspace_id column.
+func (req *serverRequest) slackWorkspacePG() pgtype.Text {
+	if req.SlackWorkspaceID != nil && *req.SlackWorkspaceID != "" {
+		return pgtype.Text{String: *req.SlackWorkspaceID, Valid: true}
 	}
 	return pgtype.Text{}
 }
@@ -299,6 +350,20 @@ func (req *serverRequest) validate() string {
 	}
 	if req.DiscordChannelID != nil && *req.DiscordChannelID != "" && !discordSnowflakeRe.MatchString(*req.DiscordChannelID) {
 		return "discord_channel_id must be a valid snowflake ID (17-21 digits)"
+	}
+	if req.SlackChannelID != nil && *req.SlackChannelID != "" && !notify.ValidSlackChannelID(*req.SlackChannelID) {
+		return "slack_channel_id must be a valid Slack channel ID"
+	}
+	if req.SlackWorkspaceID != nil && *req.SlackWorkspaceID != "" && !slackWorkspaceIDRe.MatchString(*req.SlackWorkspaceID) {
+		return "slack_workspace_id must be a valid Slack workspace ID"
+	}
+	if req.hasChannel("slack") {
+		if req.SlackWorkspaceID == nil || *req.SlackWorkspaceID == "" {
+			return "slack_workspace_id is required when Slack notifications are enabled"
+		}
+		if req.SlackChannelID == nil || *req.SlackChannelID == "" {
+			return "slack_channel_id is required when Slack notifications are enabled"
+		}
 	}
 	return ""
 }
@@ -437,6 +502,9 @@ func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.U
 		NotifyEmail:      req.hasChannel("email"),
 		NotifyDiscord:    req.hasChannel("discord"),
 		DiscordChannelID: req.discordChannelPG(),
+		NotifySlack:      req.hasChannel("slack"),
+		SlackChannelID:   req.slackChannelPG(),
+		SlackWorkspaceID: req.slackWorkspacePG(),
 	})
 	if err != nil {
 		return sqlc.Monitor{}, false, err
@@ -550,7 +618,7 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// UpdateMonitor has AND user_id = $8 — ownership enforced at query level.
+	// UpdateMonitor has AND user_id = $11 — ownership enforced at query level.
 	monitor, err := h.Queries.UpdateMonitor(r.Context(), sqlc.UpdateMonitorParams{
 		ID:               mid,
 		Name:             req.Name,
@@ -559,6 +627,9 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		NotifyEmail:      req.hasChannel("email"),
 		NotifyDiscord:    req.hasChannel("discord"),
 		DiscordChannelID: req.discordChannelPG(),
+		NotifySlack:      req.hasChannel("slack"),
+		SlackChannelID:   req.slackChannelPG(),
+		SlackWorkspaceID: req.slackWorkspacePG(),
 		UserID:           uid,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

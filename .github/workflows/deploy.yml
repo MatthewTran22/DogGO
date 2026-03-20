@@ -137,6 +137,9 @@ jobs:
       SMTP_PASS: ${{ secrets.SMTP_PASS }}
       SMTP_FROM: ${{ secrets.SMTP_FROM }}
       DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+      SLACK_CLIENT_ID: ${{ secrets.SLACK_CLIENT_ID }}
+      SLACK_CLIENT_SECRET: ${{ secrets.SLACK_CLIENT_SECRET }}
+      SLACK_CALLBACK_URL: ${{ secrets.SLACK_CALLBACK_URL }}
       GF_ADMIN_USER: ${{ secrets.GF_ADMIN_USER }}
       GF_ADMIN_PASSWORD: ${{ secrets.GF_ADMIN_PASSWORD }}
       MONITORING_VM_IP: ${{ secrets.VIET_VM_IP }}
@@ -177,6 +180,9 @@ jobs:
       SMTP_PASS: ${{ secrets.SMTP_PASS }}
       SMTP_FROM: ${{ secrets.SMTP_FROM }}
       DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+      SLACK_CLIENT_ID: ${{ secrets.SLACK_CLIENT_ID }}
+      SLACK_CLIENT_SECRET: ${{ secrets.SLACK_CLIENT_SECRET }}
+      SLACK_CALLBACK_URL: ${{ secrets.SLACK_CALLBACK_URL }}
       GF_ADMIN_USER: ${{ secrets.GF_ADMIN_USER }}
       GF_ADMIN_PASSWORD: ${{ secrets.GF_ADMIN_PASSWORD }}
       MONITORING_VM_IP: ${{ secrets.VIET_VM_IP }}
