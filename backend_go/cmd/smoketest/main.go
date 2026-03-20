@@ -1,5 +1,5 @@
 // Package main implements a post-deployment smoke test binary.
-// It validates that a deployed WatchEmGo instance is healthy and
+// It validates that a deployed DogGO instance is healthy and
 // that key endpoints respond with expected status codes and bodies.
 //
 // Usage:
@@ -60,7 +60,7 @@ func main() {
 			Method:             "GET",
 			URL:                baseURL + "/",
 			ExpectStatus:       200,
-			ExpectBodyContains: "WatchEmGo",
+			ExpectBodyContains: "DogGO",
 		},
 		{
 			Name:         "app-js",
@@ -127,7 +127,7 @@ func main() {
 		},
 	}
 
-	fmt.Println("=== WatchEmGo Smoke Tests ===")
+	fmt.Println("=== DogGO Smoke Tests ===")
 	fmt.Printf("Base URL:    %s\n", baseURL)
 	fmt.Printf("Metrics URL: %s\n\n", metricsURL)
 

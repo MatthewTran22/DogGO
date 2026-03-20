@@ -19,7 +19,7 @@ backend_go/
 │                            #   OAuth callback with user upsert, auth handlers, readiness probe
 ├── cmd/
 │   └── smoketest/
-│       └── main.go          # Post-deployment smoke test binary (13 endpoint checks)
+│       └── main.go          # Post-deployment smoke test binary (12 endpoint checks)
 ├── auth/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord). Requires SESSION_SECRET env var.
 │   ├── auth_test.go         # Provider registration + session option tests
