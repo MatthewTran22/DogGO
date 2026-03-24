@@ -7,6 +7,12 @@ RETURNING *;
 SELECT * FROM users
 WHERE id = $1;
 
+-- name: UpdateUserProfile :one
+UPDATE users
+SET name = $2, email = $3
+WHERE id = $1
+RETURNING *;
+
 -- name: DeleteUser :exec
 DELETE FROM users
 WHERE id = $1;

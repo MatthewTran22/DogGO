@@ -140,20 +140,23 @@ body {
 }
 
 .user-pill {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.2s;
 }
+
+.user-pill:hover { background: var(--surface); }
 
 .user-pill img {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   border: 2px solid var(--card-border);
-}
-
-.user-pill-info {
-  text-align: right;
 }
 
 .user-pill-name {
@@ -162,15 +165,346 @@ body {
   color: var(--white);
 }
 
-.user-pill-logout {
-  font-size: 12px;
-  color: var(--text-muted);
-  cursor: pointer;
-  text-decoration: none;
-  transition: color 0.2s;
+.user-menu {
+  display: none;
+  position: absolute;
+  right: 0;
+  top: 100%;
+  margin-top: 6px;
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 4px;
+  min-width: 150px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  z-index: 50;
 }
 
-.user-pill-logout:hover { color: var(--accent-red); }
+.user-menu.show { display: block; }
+
+.user-menu button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.user-menu button:hover { background: var(--surface); }
+.user-menu button.danger { color: var(--accent-red); }
+.user-menu button.danger:hover { background: rgba(255, 68, 68, 0.1); }
+
+/* Settings modal */
+.settings-modal {
+  width: 480px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 24px 28px 0;
+}
+
+.settings-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--white);
+}
+
+.settings-close {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-dim);
+  font-size: 20px;
+  cursor: pointer;
+  transition: all 0.15s;
+  line-height: 1;
+}
+
+.settings-close:hover { background: var(--surface); color: var(--text); }
+
+.settings-tabs {
+  display: flex;
+  gap: 0;
+  padding: 20px 28px 0;
+  border-bottom: 1px solid var(--card-border);
+  position: relative;
+}
+
+.settings-tab-btn {
+  padding: 10px 16px 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s;
+  margin-bottom: -1px;
+}
+
+.settings-tab-btn:hover { color: var(--text); }
+.settings-tab-btn.active {
+  color: var(--white);
+  border-bottom-color: var(--accent-green);
+}
+
+.settings-body {
+  padding: 28px 28px 32px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.settings-tab { display: none; }
+.settings-tab.active { display: block; }
+
+/* Settings form fields */
+.stg-field {
+  margin-bottom: 20px;
+}
+
+.stg-field label {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.stg-field input {
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.stg-field input:focus { border-color: var(--accent-green); }
+.stg-field input::placeholder { color: var(--text-dim); }
+
+.stg-hint {
+  display: block;
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 4px;
+}
+
+.stg-actions {
+  padding-top: 4px;
+}
+
+/* Danger zone */
+.stg-danger-zone {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--card-border);
+}
+
+.stg-danger-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  background: rgba(255, 68, 68, 0.04);
+  border: 1px solid rgba(255, 68, 68, 0.12);
+  border-radius: 8px;
+}
+
+.stg-danger-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.stg-danger-desc {
+  font-size: 13px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+/* Link section in accounts tab */
+.stg-link-section {
+  margin-top: 24px;
+}
+
+.stg-link-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-bottom: 12px;
+}
+
+/* Delete account confirmation */
+.stg-delete-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 8px 0;
+}
+
+.stg-delete-icon {
+  width: 40px;
+  height: 40px;
+  margin-bottom: 12px;
+  opacity: 0.8;
+}
+
+.stg-delete-heading {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--white);
+  margin-bottom: 8px;
+}
+
+.stg-delete-desc {
+  font-size: 14px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  margin-bottom: 20px;
+  max-width: 340px;
+}
+
+.stg-delete-card .stg-field {
+  text-align: left;
+}
+
+.stg-delete-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+  width: 100%;
+  justify-content: center;
+}
+
+.settings-providers {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-provider-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+}
+
+.settings-provider-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings-provider-icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.settings-provider-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--white);
+  text-transform: capitalize;
+}
+
+.btn-unlink {
+  padding: 5px 12px;
+  border: 1px solid #333;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.btn-unlink:hover {
+  border-color: var(--accent-red);
+  color: var(--accent-red);
+}
+
+.btn-unlink:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.btn-unlink:disabled:hover {
+  border-color: #333;
+  color: var(--text-muted);
+}
+
+.settings-link-buttons {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-link-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: none;
+  transition: all 0.2s ease;
+}
+
+.btn-link-provider:hover {
+  background: #252525;
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+
+.btn-link-provider svg {
+  width: 16px;
+  height: 16px;
+}
+
+.btn-sm {
+  padding: 8px 16px;
+  font-size: 13px;
+}
+
+.settings-success {
+  font-size: 13px;
+  color: var(--accent-green);
+  margin-bottom: 8px;
+  display: none;
+}
+
+.settings-success.show { display: block; }
 
 /* Section header */
 .section-header {
@@ -1014,5 +1348,7 @@ body {
 
   .dash-header { flex-direction: column; gap: 12px; align-items: flex-start; }
   .user-pill { align-self: flex-end; }
-  .user-pill-info { text-align: left; }
+
+  .settings-modal { width: 95vw; }
+  .settings-body { padding: 16px; }
 }

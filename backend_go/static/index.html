@@ -46,12 +46,13 @@
   <div id="dashboard-view" class="hidden">
     <header class="dash-header">
       <div class="logo">DogGO</div>
-      <div class="user-pill">
-        <div class="user-pill-info">
-          <div id="dash-user-name" class="user-pill-name"></div>
-          <a id="dash-logout" href="#" class="user-pill-logout">Sign out</a>
-        </div>
+      <div class="user-pill" onclick="toggleUserMenu(event)">
+        <div id="dash-user-name" class="user-pill-name"></div>
         <img id="dash-avatar" src="" alt="avatar">
+        <div id="user-menu" class="user-menu">
+          <button onclick="openSettingsModal()">Settings</button>
+          <button id="dash-logout" class="danger" onclick="event.stopPropagation();">Sign out</button>
+        </div>
       </div>
     </header>
 
@@ -339,6 +340,94 @@ client.<span class="qs-fn">send</span>(req, <span class="qs-type">HttpResponse.B
 
       <div class="modal-actions">
         <button class="btn-submit" onclick="closeQuickstartModal()">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Unlink Confirmation Modal ── -->
+  <div id="unlink-confirm-overlay" class="modal-overlay" onclick="onUnlinkConfirmOverlayClick(event)">
+    <div class="modal">
+      <div class="modal-title delete-title">Disconnect Provider</div>
+      <p class="delete-warning">
+        Are you sure you want to disconnect <strong id="unlink-provider-name"></strong> from your account?
+      </p>
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeUnlinkConfirmModal()">Cancel</button>
+        <button class="btn-danger" onclick="executeUnlink()">Disconnect</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Settings Modal ── -->
+  <div id="settings-overlay" class="modal-overlay" onclick="onSettingsOverlayClick(event)">
+    <div class="modal settings-modal">
+      <div class="settings-header">
+        <h2 class="settings-title">Settings</h2>
+        <button class="settings-close" onclick="closeSettingsModal()" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="settings-tabs">
+        <button class="settings-tab-btn active" onclick="switchSettingsTab(event, 'profile')">Profile</button>
+        <button class="settings-tab-btn" onclick="switchSettingsTab(event, 'accounts')">Accounts</button>
+        <div class="settings-tab-indicator"></div>
+      </div>
+
+      <div class="settings-body">
+        <!-- Profile tab -->
+        <div class="settings-tab active" data-tab="profile">
+          <div class="stg-field">
+            <label for="settings-name">Display name</label>
+            <input type="text" id="settings-name" placeholder="Your name">
+          </div>
+          <div class="stg-field">
+            <label for="settings-email">Email address</label>
+            <input type="email" id="settings-email" placeholder="you@example.com">
+            <span class="stg-hint">Alert notifications are sent to this address.</span>
+          </div>
+          <div id="settings-profile-error" class="form-error"></div>
+          <div id="settings-profile-success" class="settings-success"></div>
+          <div class="stg-actions">
+            <button id="btn-save-profile" class="btn-submit btn-sm" onclick="saveProfile()">Save changes</button>
+          </div>
+
+          <div class="stg-danger-zone">
+            <div class="stg-danger-bar">
+              <div>
+                <div class="stg-danger-label">Delete account</div>
+                <div class="stg-danger-desc">Permanently remove your account and all data.</div>
+              </div>
+              <button class="btn-danger btn-sm" onclick="switchSettingsTab(null, 'delete')">Delete&hellip;</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Accounts tab -->
+        <div class="settings-tab" data-tab="accounts">
+          <div id="settings-providers" class="settings-providers"></div>
+          <div id="settings-link-section" class="stg-link-section">
+            <div class="stg-link-label">Link another account</div>
+            <div id="settings-link-buttons" class="settings-link-buttons"></div>
+          </div>
+          <div id="settings-error" class="form-error"></div>
+        </div>
+
+        <!-- Delete tab (hidden from tab bar, accessed via button) -->
+        <div class="settings-tab" data-tab="delete">
+          <div class="stg-delete-card">
+            <svg class="stg-delete-icon" viewBox="0 0 24 24" fill="none" stroke="var(--accent-red)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+            <h3 class="stg-delete-heading">Delete your account?</h3>
+            <p class="stg-delete-desc">This will permanently delete your account, all monitors, and notification settings. This cannot be undone.</p>
+            <div class="stg-field" style="width:100%">
+              <label for="delete-account-input">Type your email to confirm</label>
+              <input type="text" id="delete-account-input" oninput="validateDeleteAccountInput()" autocomplete="off">
+            </div>
+            <div id="delete-account-error" class="form-error"></div>
+            <div class="stg-delete-actions">
+              <button class="btn-cancel btn-sm" onclick="goBackFromDelete()">Go back</button>
+              <button id="btn-confirm-delete-account" class="btn-danger btn-sm" disabled onclick="confirmDeleteAccount()">Delete my account</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>

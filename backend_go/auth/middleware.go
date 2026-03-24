@@ -22,26 +22,35 @@ type SessionUser struct {
 	Provider  string `json:"provider"`
 }
 
+// ParseSession reads the watchemgo_user session cookie and returns the
+// SessionUser if present and valid. Returns zero value and false otherwise.
+func ParseSession(r *http.Request) (SessionUser, bool) {
+	session, err := gothic.Store.Get(r, "watchemgo_user")
+	if err != nil || session.IsNew {
+		return SessionUser{}, false
+	}
+
+	raw, ok := session.Values["user_data"].(string)
+	if !ok || raw == "" {
+		return SessionUser{}, false
+	}
+
+	var user SessionUser
+	if err := json.Unmarshal([]byte(raw), &user); err != nil {
+		return SessionUser{}, false
+	}
+
+	return user, true
+}
+
 // RequireUser is middleware that checks the watchemgo_user session for a valid
 // user. If present, it parses the user data and injects it into the request
 // context. If absent or invalid, it returns 401.
 func RequireUser(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		session, err := gothic.Store.Get(r, "watchemgo_user")
-		if err != nil || session.IsNew {
+		user, ok := ParseSession(r)
+		if !ok {
 			http.Error(w, "not authenticated", http.StatusUnauthorized)
-			return
-		}
-
-		raw, ok := session.Values["user_data"].(string)
-		if !ok || raw == "" {
-			http.Error(w, "not authenticated", http.StatusUnauthorized)
-			return
-		}
-
-		var user SessionUser
-		if err := json.Unmarshal([]byte(raw), &user); err != nil {
-			http.Error(w, "invalid session data", http.StatusInternalServerError)
 			return
 		}
 

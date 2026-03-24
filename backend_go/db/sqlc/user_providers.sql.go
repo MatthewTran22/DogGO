@@ -9,6 +9,7 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -100,6 +101,21 @@ type LinkProviderParams struct {
 func (q *Queries) LinkProvider(ctx context.Context, arg LinkProviderParams) error {
 	_, err := q.db.Exec(ctx, linkProvider, arg.UserID, arg.Provider, arg.ProviderID)
 	return err
+}
+
+const unlinkProvider = `-- name: UnlinkProvider :execresult
+DELETE FROM user_providers up
+WHERE up.user_id = $1 AND up.provider = $2
+  AND (SELECT COUNT(*) FROM user_providers up2 WHERE up2.user_id = $1) > 1
+`
+
+type UnlinkProviderParams struct {
+	UserID   uuid.UUID `json:"user_id"`
+	Provider string    `json:"provider"`
+}
+
+func (q *Queries) UnlinkProvider(ctx context.Context, arg UnlinkProviderParams) (pgconn.CommandTag, error) {
+	return q.db.Exec(ctx, unlinkProvider, arg.UserID, arg.Provider)
 }
 
 const updateProviderTokens = `-- name: UpdateProviderTokens :exec

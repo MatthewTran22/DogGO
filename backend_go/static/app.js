@@ -17,6 +17,9 @@ async function init() {
   const params = new URLSearchParams(window.location.search);
   const token = params.get('token');
 
+  const linked = params.get('linked');
+  const linkError = params.get('link_error');
+
   if (token) {
     window.history.replaceState({}, '', '/');
     document.getElementById('login-status').textContent = 'Verifying...';
@@ -30,6 +33,10 @@ async function init() {
     }
   }
 
+  if (linked || linkError) {
+    window.history.replaceState({}, '', '/');
+  }
+
   try {
     const [meRes, cfgRes] = await Promise.all([
       fetch('/api/me'),
@@ -39,6 +46,14 @@ async function init() {
     if (meRes.ok) {
       currentUser = await meRes.json();
       showDashboard();
+      if (linked) {
+        openSettingsModal();
+      } else if (linkError === 'provider_taken') {
+        openSettingsModal();
+        var errEl = document.getElementById('settings-error');
+        errEl.textContent = 'That account is already linked to a different user.';
+        errEl.classList.add('show');
+      }
     } else {
       showLogin();
     }
@@ -70,7 +85,10 @@ function showDashboard() {
   }
 
   const provider = currentUser.provider || 'google';
-  document.getElementById('dash-logout').href = '/auth/' + provider + '/logout';
+  document.getElementById('dash-logout').onclick = function(e) {
+    e.stopPropagation();
+    window.location.href = '/auth/' + provider + '/logout';
+  };
 
   document.getElementById('sort-select').value = currentSort;
 
@@ -109,7 +127,7 @@ function startPolling() {
   pollTimer = setInterval(function() {
     // Skip poll if any modal or kebab menu is open
     const overlays = ['modal-overlay', 'edit-overlay', 'delete-overlay',
-      'rotate-confirm-overlay', 'rotate-overlay', 'quickstart-overlay'];
+      'rotate-confirm-overlay', 'rotate-overlay', 'quickstart-overlay', 'settings-overlay'];
     for (let i = 0; i < overlays.length; i++) {
       if (document.getElementById(overlays[i]).classList.contains('show')) return;
     }
@@ -827,6 +845,13 @@ async function loadDiscordPicker(prefix) {
   try {
     if (!discordGuilds) {
       const res = await fetch('/api/discord/channels');
+      if (res.status === 403) {
+        // No Discord tokens — check if Discord is linked at all.
+        picker.innerHTML = '<div class="hint">Connect your Discord account to enable notifications.</div>' +
+          '<a href="/auth/discord" class="btn-link-provider" style="margin-top: 8px; display: inline-flex;">' +
+          '<span class="settings-provider-icon">' + providerIcons.discord + '</span> Connect Discord</a>';
+        return;
+      }
       if (!res.ok) throw new Error('Failed to fetch');
       discordGuilds = await res.json();
     }
@@ -1300,6 +1325,276 @@ function escapeHTML(str) {
   return div.innerHTML;
 }
 
+// ── User Menu ──
+
+function toggleUserMenu(e) {
+  e.stopPropagation();
+  var menu = document.getElementById('user-menu');
+  menu.classList.toggle('show');
+}
+
+function closeUserMenu() {
+  document.getElementById('user-menu').classList.remove('show');
+}
+
+// ── Settings Modal ──
+
+const providerIcons = {
+  google: '<svg viewBox="0 0 24 24"><path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z"/><path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/><path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/><path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/></svg>',
+  github: '<svg viewBox="0 0 24 24"><path fill="#fff" d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>',
+  discord: '<svg viewBox="0 0 24 24"><path fill="#5865F2" d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>',
+};
+
+const allProviders = ['google', 'github', 'discord'];
+
+var settingsEmail = ''; // Track current email for delete confirmation
+
+async function openSettingsModal() {
+  closeUserMenu();
+  document.getElementById('settings-error').classList.remove('show');
+  document.getElementById('settings-profile-error').classList.remove('show');
+  document.getElementById('settings-profile-success').classList.remove('show');
+
+  // Reset to Profile tab.
+  document.querySelectorAll('.settings-tab-btn').forEach(function(item) { item.classList.remove('active'); });
+  document.querySelectorAll('.settings-tab-btn')[0].classList.add('active');
+  document.querySelectorAll('.settings-tab').forEach(function(panel) { panel.classList.remove('active'); });
+  document.querySelector('.settings-tab[data-tab="profile"]').classList.add('active');
+  document.getElementById('delete-account-input').value = '';
+  document.getElementById('btn-confirm-delete-account').disabled = true;
+
+  document.getElementById('settings-overlay').classList.add('show');
+  await Promise.all([loadProfile(), renderSettingsProviders()]);
+}
+
+async function loadProfile() {
+  try {
+    var res = await fetch('/api/user');
+    if (!res.ok) throw new Error('Failed to load profile');
+    var data = await res.json();
+    document.getElementById('settings-name').value = data.name || '';
+    document.getElementById('settings-email').value = data.email || '';
+    settingsEmail = data.email || '';
+  } catch {
+    document.getElementById('settings-profile-error').textContent = 'Failed to load profile.';
+    document.getElementById('settings-profile-error').classList.add('show');
+  }
+}
+
+async function saveProfile() {
+  var name = document.getElementById('settings-name').value.trim();
+  var email = document.getElementById('settings-email').value.trim();
+  var errEl = document.getElementById('settings-profile-error');
+  var successEl = document.getElementById('settings-profile-success');
+  errEl.classList.remove('show');
+  successEl.classList.remove('show');
+
+  if (!email) {
+    errEl.textContent = 'Email is required.';
+    errEl.classList.add('show');
+    return;
+  }
+
+  var btn = document.getElementById('btn-save-profile');
+  btn.disabled = true;
+  btn.textContent = 'Saving...';
+
+  try {
+    var res = await fetch('/api/user', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name, email: email }),
+    });
+    if (!res.ok) {
+      var text = await res.text();
+      throw new Error(text || 'Failed to save profile');
+    }
+    var data = await res.json();
+    settingsEmail = data.email;
+    // Update the dashboard header name.
+    document.getElementById('dash-user-name').textContent = data.name || 'User';
+    currentUser.name = data.name;
+    currentUser.email = data.email;
+    successEl.textContent = 'Profile saved.';
+    successEl.classList.add('show');
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.add('show');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Save';
+  }
+}
+
+function closeSettingsModal() {
+  document.getElementById('settings-overlay').classList.remove('show');
+}
+
+function onSettingsOverlayClick(e) {
+  if (e.target === document.getElementById('settings-overlay')) closeSettingsModal();
+}
+
+async function renderSettingsProviders() {
+  const container = document.getElementById('settings-providers');
+  const linkContainer = document.getElementById('settings-link-buttons');
+  container.innerHTML = '<div class="spinner"></div>';
+  linkContainer.innerHTML = '';
+
+  try {
+    const res = await fetch('/api/user/providers');
+    if (!res.ok) throw new Error('Failed to load providers');
+    const providers = await res.json();
+
+    const linkedSet = new Set(providers.map(function(p) { return p.provider; }));
+    const isOnly = providers.length === 1;
+
+    container.innerHTML = '';
+    providers.forEach(function(p) {
+      var row = document.createElement('div');
+      row.className = 'settings-provider-row';
+      row.innerHTML =
+        '<div class="settings-provider-info">' +
+          '<span class="settings-provider-icon">' + (providerIcons[p.provider] || '') + '</span>' +
+          '<span class="settings-provider-name">' + escapeHTML(p.provider) + '</span>' +
+        '</div>' +
+        '<button class="btn-unlink" ' + (isOnly ? 'disabled title="Cannot disconnect your only provider"' : '') +
+          ' onclick="confirmUnlinkProvider(\'' + escapeHTML(p.provider) + '\')">Disconnect</button>';
+      container.appendChild(row);
+    });
+
+    // Show link buttons for unlinked providers
+    var unlinked = allProviders.filter(function(p) { return !linkedSet.has(p); });
+    if (unlinked.length === 0) {
+      document.getElementById('settings-link-section').style.display = 'none';
+    } else {
+      document.getElementById('settings-link-section').style.display = '';
+      unlinked.forEach(function(p) {
+        var a = document.createElement('a');
+        a.href = '/auth/' + p;
+        a.className = 'btn-link-provider';
+        a.innerHTML = '<span class="settings-provider-icon">' + (providerIcons[p] || '') + '</span> ' + p.charAt(0).toUpperCase() + p.slice(1);
+        linkContainer.appendChild(a);
+      });
+    }
+  } catch {
+    container.innerHTML = '<div class="form-error show">Failed to load providers.</div>';
+  }
+}
+
+function confirmUnlinkProvider(provider) {
+  var name = provider.charAt(0).toUpperCase() + provider.slice(1);
+  document.getElementById('unlink-provider-name').textContent = name;
+  closeSettingsModal();
+  document.getElementById('unlink-confirm-overlay').dataset.provider = provider;
+  document.getElementById('unlink-confirm-overlay').classList.add('show');
+}
+
+function closeUnlinkConfirmModal() {
+  document.getElementById('unlink-confirm-overlay').classList.remove('show');
+  // Re-show settings on the Accounts tab.
+  document.getElementById('settings-overlay').classList.add('show');
+}
+
+function onUnlinkConfirmOverlayClick(e) {
+  if (e.target === document.getElementById('unlink-confirm-overlay')) closeUnlinkConfirmModal();
+}
+
+async function executeUnlink() {
+  var provider = document.getElementById('unlink-confirm-overlay').dataset.provider;
+  closeUnlinkConfirmModal();
+  await unlinkProvider(provider);
+}
+
+async function unlinkProvider(provider) {
+  var errEl = document.getElementById('settings-error');
+  errEl.classList.remove('show');
+
+  try {
+    var res = await fetch('/api/user/providers/' + encodeURIComponent(provider), { method: 'DELETE' });
+    if (res.status === 204) {
+      // Clear cached data for the unlinked provider.
+      if (provider === 'discord') discordGuilds = null;
+      if (provider === 'slack') { slackWorkspaces = null; slackChannelsByWorkspace = {}; }
+      await renderSettingsProviders();
+      return;
+    }
+    var text = await res.text();
+    if (res.status === 409) {
+      errEl.textContent = 'Cannot unlink your only provider.';
+    } else if (res.status === 404) {
+      errEl.textContent = 'Provider is not linked.';
+    } else {
+      errEl.textContent = text || 'Failed to unlink provider.';
+    }
+    errEl.classList.add('show');
+  } catch {
+    errEl.textContent = 'Network error. Please try again.';
+    errEl.classList.add('show');
+  }
+}
+
+// ── Settings Tabs ──
+
+function switchSettingsTab(e, tab) {
+  // Update tab buttons (only for profile/accounts — delete has no tab button)
+  document.querySelectorAll('.settings-tab-btn').forEach(function(item) {
+    item.classList.remove('active');
+  });
+  if (e && e.currentTarget) {
+    e.currentTarget.classList.add('active');
+  }
+
+  // Update content panels
+  document.querySelectorAll('.settings-tab').forEach(function(panel) {
+    panel.classList.remove('active');
+  });
+  document.querySelector('.settings-tab[data-tab="' + tab + '"]').classList.add('active');
+
+  // Reset delete tab state when switching away
+  if (tab !== 'delete') {
+    document.getElementById('delete-account-input').value = '';
+    document.getElementById('btn-confirm-delete-account').disabled = true;
+    document.getElementById('delete-account-error').classList.remove('show');
+  } else {
+    document.getElementById('delete-account-input').placeholder = settingsEmail;
+  }
+}
+
+// ── Delete Account ──
+
+function goBackFromDelete() {
+  switchSettingsTab(null, 'profile');
+  document.querySelectorAll('.settings-tab-btn')[0].classList.add('active');
+}
+
+function validateDeleteAccountInput() {
+  var input = document.getElementById('delete-account-input').value;
+  document.getElementById('btn-confirm-delete-account').disabled = (input !== settingsEmail);
+}
+
+async function confirmDeleteAccount() {
+  var btn = document.getElementById('btn-confirm-delete-account');
+  btn.disabled = true;
+  btn.textContent = 'Deleting...';
+
+  try {
+    var res = await fetch('/api/user', { method: 'DELETE' });
+    if (!res.ok) {
+      var text = await res.text();
+      throw new Error(text || 'Failed to delete account');
+    }
+    closeSettingsModal();
+    currentUser = null;
+    showLogin();
+  } catch (err) {
+    var errEl = document.getElementById('delete-account-error');
+    errEl.textContent = err.message;
+    errEl.classList.add('show');
+    btn.disabled = false;
+    btn.textContent = 'Delete Account';
+  }
+}
+
 // ── Start ──
 init();
 setupIntervalMask('srv-interval');
@@ -1310,6 +1605,9 @@ document.addEventListener('click', function(e) {
   if (!e.target.closest('.kebab-wrapper')) {
     closeAllMenus();
   }
+  if (!e.target.closest('.user-pill')) {
+    closeUserMenu();
+  }
 });
 
 // Escape to close modals
@@ -1319,6 +1617,8 @@ document.addEventListener('keydown', function(e) {
     if (document.getElementById('rotate-confirm-overlay').classList.contains('show')) return closeRotateConfirmModal();
     if (document.getElementById('rotate-overlay').classList.contains('show')) return closeRotateModal();
     if (document.getElementById('edit-overlay').classList.contains('show')) return closeEditModal();
+    if (document.getElementById('unlink-confirm-overlay').classList.contains('show')) return closeUnlinkConfirmModal();
+    if (document.getElementById('settings-overlay').classList.contains('show')) return closeSettingsModal();
     if (document.getElementById('modal-overlay').classList.contains('show')) return closeModal();
     if (document.getElementById('quickstart-overlay').classList.contains('show')) return closeQuickstartModal();
   }

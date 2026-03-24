@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	_ "github.com/joho/godotenv/autoload"
+	"github.com/markbates/goth"
 	"github.com/markbates/goth/gothic"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -174,6 +176,13 @@ func main() {
 		ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
 	}
 	mux.HandleFunc("GET /api/discord/channels", auth.RequireUser(discord.ListChannels))
+
+	providers := &handlers.ProviderHandler{Queries: queries, Discord: discord}
+	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
+	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
+	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))
+	mux.HandleFunc("GET /api/user/providers", auth.RequireUser(providers.List))
+	mux.HandleFunc("DELETE /api/user/providers/{provider}", auth.RequireUser(providers.Unlink))
 
 	slack := &handlers.SlackHandler{
 		Client:       slackClient,
@@ -366,6 +375,12 @@ func (s *pgUserStore) CleanupOrphan(ctx context.Context, id uuid.UUID) {
 	}
 }
 
+// sessionUser reads the watchemgo_user session and returns the SessionUser if
+// present and valid. Returns zero value and false otherwise.
+func sessionUser(r *http.Request) (auth.SessionUser, bool) {
+	return auth.ParseSession(r)
+}
+
 func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.HandlerFunc {
 	store := &pgUserStore{pool: pool}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -375,6 +390,13 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.
 		if err != nil {
 			log.Printf("oauth callback error: %v", err)
 			http.Error(w, "authentication failed", http.StatusInternalServerError)
+			return
+		}
+
+		// Check for an existing session — if the user is already logged in,
+		// this is an account-linking flow rather than a login/signup.
+		if sess, ok := sessionUser(r); ok {
+			handleLinkProvider(w, r, pool, discord, sess, gothUser)
 			return
 		}
 
@@ -392,18 +414,20 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.
 		}
 
 		// Store Discord OAuth tokens (encrypted) for the channel picker.
-		if gothUser.Provider == "discord" && gothUser.AccessToken != "" {
+		if gothUser.Provider == "discord" && gothUser.AccessToken != "" && discord != nil {
 			if err := discord.StoreTokens(r.Context(), dbUser.ID, gothUser.AccessToken, gothUser.RefreshToken); err != nil {
 				log.Printf("failed to store discord tokens for user %s: %v", dbUser.ID, err)
 				// Non-fatal: user can still log in, channel picker will prompt re-auth.
 			}
 		}
 
+		// Use DB values for name/email (user may have edited them in settings).
+		// Fall back to OAuth values for new accounts where DB fields match OAuth.
 		userData, err := auth.SaveSession(r, w, auth.SessionUser{
 			UserID:    dbUser.ID.String(),
-			Email:     gothUser.Email,
-			Name:      gothUser.Name,
-			AvatarURL: gothUser.AvatarURL,
+			Email:     dbUser.Email,
+			Name:      dbUser.Name.String,
+			AvatarURL: dbUser.AvatarUrl.String,
 			Provider:  gothUser.Provider,
 		})
 		if err != nil {
@@ -422,8 +446,67 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.
 	}
 }
 
+// handleLinkProvider links an OAuth provider to the currently logged-in user.
+// If the provider is already linked to a different user, redirects with an error.
+func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, discord *handlers.DiscordHandler, sess auth.SessionUser, gothUser goth.User) {
+	ctx := r.Context()
+	q := sqlc.New(pool)
+
+	userID, err := uuid.Parse(sess.UserID)
+	if err != nil {
+		http.Error(w, "invalid session", http.StatusInternalServerError)
+		return
+	}
+
+	// Check if this provider identity is already linked to a user.
+	existing, err := q.FindUserByProvider(ctx, sqlc.FindUserByProviderParams{
+		Provider:   gothUser.Provider,
+		ProviderID: gothUser.UserID,
+	})
+	if err == nil {
+		// Provider is already linked to someone.
+		if existing.ID == userID {
+			// Already linked to this user — no-op, just redirect.
+			http.Redirect(w, r, "/?linked="+gothUser.Provider, http.StatusTemporaryRedirect)
+			return
+		}
+		// Linked to a different user — conflict.
+		http.Redirect(w, r, "/?link_error=provider_taken", http.StatusTemporaryRedirect)
+		return
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		log.Printf("handleLinkProvider: find user: %v", err)
+		http.Error(w, "database error", http.StatusInternalServerError)
+		return
+	}
+
+	// Provider is not linked to anyone — link it to the current user.
+	if err := q.LinkProvider(ctx, sqlc.LinkProviderParams{
+		UserID:     userID,
+		Provider:   gothUser.Provider,
+		ProviderID: gothUser.UserID,
+	}); err != nil {
+		log.Printf("handleLinkProvider: link provider: %v", err)
+		http.Error(w, "database error", http.StatusInternalServerError)
+		return
+	}
+
+	// Store Discord OAuth tokens (encrypted) for the channel picker.
+	if gothUser.Provider == "discord" && gothUser.AccessToken != "" && discord != nil {
+		if err := discord.StoreTokens(ctx, userID, gothUser.AccessToken, gothUser.RefreshToken); err != nil {
+			log.Printf("failed to store discord tokens for user %s: %v", userID, err)
+		}
+	}
+
+	http.Redirect(w, r, "/?linked="+gothUser.Provider, http.StatusTemporaryRedirect)
+}
+
 func beginAuthHandler(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
+	// Clear any cached OAuth session for this provider so gothic always
+	// starts a fresh redirect. Without this, gothic reuses stale OAuth
+	// data after unlink→re-link flows.
+	_ = gothic.Logout(w, withProvider(r, provider))
 	gothic.BeginAuthHandler(w, withProvider(r, provider))
 }
 

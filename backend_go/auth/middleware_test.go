@@ -127,7 +127,7 @@ func TestRequireUser_InvalidJSON(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 
 	assert.False(t, called)
-	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
 func TestUserFromContext_Missing(t *testing.T) {

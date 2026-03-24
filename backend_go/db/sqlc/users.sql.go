@@ -66,3 +66,30 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 	)
 	return i, err
 }
+
+const updateUserProfile = `-- name: UpdateUserProfile :one
+UPDATE users
+SET name = $2, email = $3
+WHERE id = $1
+RETURNING id, email, name, avatar_url, created_at, monitor_limit
+`
+
+type UpdateUserProfileParams struct {
+	ID    uuid.UUID   `json:"id"`
+	Name  pgtype.Text `json:"name"`
+	Email string      `json:"email"`
+}
+
+func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUserProfile, arg.ID, arg.Name, arg.Email)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Name,
+		&i.AvatarUrl,
+		&i.CreatedAt,
+		&i.MonitorLimit,
+	)
+	return i, err
+}

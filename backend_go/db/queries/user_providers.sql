@@ -22,3 +22,8 @@ UPDATE user_providers
 SET access_token = $3, refresh_token = $4
 WHERE user_id = $1 AND provider = $2;
 
+-- name: UnlinkProvider :execresult
+DELETE FROM user_providers up
+WHERE up.user_id = $1 AND up.provider = $2
+  AND (SELECT COUNT(*) FROM user_providers up2 WHERE up2.user_id = $1) > 1;
+

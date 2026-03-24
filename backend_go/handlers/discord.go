@@ -93,6 +93,14 @@ func (h *DiscordHandler) cacheUserGuilds(uid uuid.UUID, guilds []notify.Guild) {
 	}
 }
 
+// InvalidateUserCache removes the cached guild list for a user.
+// Called when a user unlinks their Discord provider.
+func (h *DiscordHandler) InvalidateUserCache(uid uuid.UUID) {
+	h.userGuildMu.Lock()
+	defer h.userGuildMu.Unlock()
+	delete(h.userGuildCache, uid)
+}
+
 // ListChannels returns guilds (with text channels) where both the bot and
 // the current user are members. If the user's Discord token is expired,
 // it attempts a refresh. If refresh also fails, returns 403 so the

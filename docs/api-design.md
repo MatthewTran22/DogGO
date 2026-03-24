@@ -162,6 +162,17 @@ DELETE    /api/servers/{id}          Unregister a server
 POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ```
 
+### Account Providers (Authenticated — requires OAuth session)
+
+```
+GET       /api/user/providers              List linked OAuth providers ([{provider, provider_id}])
+DELETE    /api/user/providers/{provider}   Unlink a provider (204 success, 404 not linked, 409 last provider)
+```
+
+- Linking a new provider is done via the standard OAuth flow (`/auth/{provider}`). If the user has an active session, the callback links the provider instead of creating a new account.
+- If the provider is already linked to a different user, the callback redirects with `?link_error=provider_taken`.
+- Unlinking the last provider is prevented atomically at the DB level — returns 409 "cannot unlink last provider".
+
 ### Discord (Authenticated — requires OAuth session)
 
 ```
@@ -237,6 +248,8 @@ backend_go/
 │   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier, recovery alert tests)
 │   ├── timers.go            # Per-monitor stale timers (StaleTimerManager, TimerQuerier interface, down alerts)
 │   ├── timers_test.go       # Timer manager unit tests (fire, reset, cancel, retry, concurrency, alerts)
+│   ├── providers.go         # Account provider management (ProviderHandler, list/unlink providers)
+│   ├── providers_test.go    # Provider handler unit tests (list, unlink, last-provider guard, disambiguation)
 │   ├── discord.go           # Discord channel picker (DiscordHandler, token storage/refresh, user guild filtering, per-user cache)
 │   ├── discord_test.go      # Discord handler unit tests (token refresh, cache isolation, intersection, StoreTokens)
 │   ├── slack.go             # Slack OAuth install, callback, channel listing (SlackHandler, SlackQuerier)
