@@ -11,6 +11,14 @@ on:
         required: false
         type: boolean
         default: false
+      image_prefix:
+        required: false
+        type: string
+        default: ""
+      rollback_on_failure:
+        required: false
+        type: boolean
+        default: true
     secrets:
       VM_IP:
         required: true
@@ -70,8 +78,8 @@ jobs:
     steps:
       - name: Set image names
         run: |
-          echo "APP_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA}" >> $GITHUB_ENV
-          echo "NGINX_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-nginx:sha-${GITHUB_SHA}" >> $GITHUB_ENV
+          echo "APP_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:${{ inputs.image_prefix }}sha-${GITHUB_SHA}" >> $GITHUB_ENV
+          echo "NGINX_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-nginx:${{ inputs.image_prefix }}sha-${GITHUB_SHA}" >> $GITHUB_ENV
 
       - name: Deploy to VM
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
@@ -280,7 +288,7 @@ jobs:
               ${{ env.APP_IMAGE }} ./smoketest
 
       - name: Rollback on failure
-        if: failure()
+        if: failure() && inputs.rollback_on_failure
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.VM_IP }}
