@@ -117,13 +117,22 @@ func main() {
 			URL:          baseURL + "/api/servers",
 			ExpectStatus: 401,
 		},
-		// --- Prometheus metrics ---
+		// --- Prometheus metrics: goroutines ---
 		{
 			Name:               "metrics",
 			Method:             "GET",
 			URL:                metricsURL + "/metrics",
 			ExpectStatus:       200,
 			ExpectBodyContains: "go_goroutines",
+		},
+		
+		// --- Prometheus metrics: timers ---
+		{
+			Name:               "metrics-active-timers",
+			Method:             "GET",
+			URL:                metricsURL + "/metrics",
+			ExpectStatus:       200,
+			ExpectBodyContains: "watchemgo_active_timers",
 		},
 	}
 

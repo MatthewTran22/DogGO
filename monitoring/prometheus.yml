@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+scrape_configs:
+  - job_name: watchemgo
+    static_configs:
+      - targets: ["watchemgo:9090"]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "(go_goroutines|go_memstats_.*|process_cpu_seconds_total|process_resident_memory_bytes|process_virtual_memory_bytes|watchemgo_.*)"
+        action: keep

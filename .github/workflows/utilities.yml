@@ -207,6 +207,21 @@ jobs:
             echo "Firewall rules applied:"
             sudo iptables -L DOCKER-USER -n -v --line-numbers
 
+      - name: Checkout repository
+        if: ${{ inputs.deploy_monitoring }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Copy monitoring config to VM
+        if: ${{ inputs.deploy_monitoring }}
+        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
+        with:
+          host: ${{ secrets.VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.VM_KEY }}
+          source: monitoring/
+          target: /home/ubuntu
+          mkdir: true
+
       - name: Deploy monitoring stack
         if: ${{ inputs.deploy_monitoring }}
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
@@ -215,26 +230,9 @@ jobs:
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
           script: |
-            # Generate prometheus.yml with the target VM IP
-            mkdir -p /home/ubuntu/monitoring
-            cat > /home/ubuntu/monitoring/prometheus.yml << 'PROMEOF'
-            global:
-              scrape_interval: 15s
-              evaluation_interval: 15s
-            scrape_configs:
-              - job_name: watchemgo
-                static_configs:
-                  - targets: ["TARGET_IP_PLACEHOLDER:9090"]
-                metric_relabel_configs:
-                  - source_labels: [__name__]
-                    regex: "(go_goroutines|go_memstats_.*|process_cpu_seconds_total|process_resident_memory_bytes|process_virtual_memory_bytes|watchemgo_.*)"
-                    action: keep
-            PROMEOF
-            # Strip heredoc indentation and inject the target VM IP
-            sed -i 's/^            //' /home/ubuntu/monitoring/prometheus.yml
-            sed -i "s/TARGET_IP_PLACEHOLDER/${{ secrets.MONITORING_VM_IP }}/g" /home/ubuntu/monitoring/prometheus.yml
-
             docker volume create grafana-data || true
+
+            # Prometheus config + Grafana provisioning files delivered via SCP — no inline generation needed
 
             # Stop and remove existing monitoring containers
             docker stop prometheus grafana || true
@@ -258,6 +256,9 @@ jobs:
               -e "GF_SECURITY_ADMIN_USER=${{ secrets.GF_ADMIN_USER }}" \
               -e "GF_SECURITY_ADMIN_PASSWORD=${{ secrets.GF_ADMIN_PASSWORD }}" \
               -v grafana-data:/var/lib/grafana \
+              -v /home/ubuntu/monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro \
+              -v /home/ubuntu/monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro \
+              -v /home/ubuntu/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro \
               grafana/grafana:latest
 
             echo "Monitoring stack deployed"
