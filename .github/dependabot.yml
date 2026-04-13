@@ -8,11 +8,17 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "America/Los_Angeles"
+    commit-message:
+      prefix: "deps"
+      include: "scope"
     labels:
       - "dependencies"
     assignees:
       - "vietnguyen2358"
       - "MatthewTran22"
+    ignore:
+      - dependency-name: "go"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
@@ -25,11 +31,17 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "America/Los_Angeles"
+    commit-message:
+      prefix: "deps"
+      include: "scope"
     labels:
       - "dependencies"
     assignees:
       - "vietnguyen2358"
       - "MatthewTran22"
+    ignore:
+      - dependency-name: "golang"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
@@ -42,6 +54,9 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "America/Los_Angeles"
+    commit-message:
+      prefix: "deps"
+      include: "scope"
     labels:
       - "dependencies"
     assignees:
@@ -59,6 +74,9 @@ updates:
       day: "monday"
       time: "09:00"
       timezone: "America/Los_Angeles"
+    commit-message:
+      prefix: "deps"
+      include: "scope"
     labels:
       - "dependencies"
     assignees:
