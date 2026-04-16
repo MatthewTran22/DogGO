@@ -5,7 +5,7 @@
 **WatchEmGo** is a server monitoring system using a heartbeat/dead-man's-switch pattern. Registered servers must ping WatchEmGo within a configurable interval. If a server goes silent, the system sends alert notifications.
 
 - **Domain:** doggo.ink
-- **Go version:** 1.23 (uses Go 1.22+ `http.ServeMux` pattern matching)
+- **Go version:** 1.25 (uses Go 1.22+ `http.ServeMux` pattern matching)
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` with `r.PathValue()` — no manual string parsing
 - **Auth:** OAuth via `goth`/`gothic` (Google, GitHub, Discord)
 - **Encryption:** AES-256-GCM tokens via `encrypt` package
