@@ -63,7 +63,7 @@ func TestInitAuth_SessionStoreOptions(t *testing.T) {
 	assert.Equal(t, "/", store.Options.Path)
 	assert.True(t, store.Options.HttpOnly)
 	assert.True(t, store.Options.Secure)
-	assert.Equal(t, 86400*30, store.Options.MaxAge)
+	assert.Equal(t, 86400*7, store.Options.MaxAge)
 }
 
 func TestInitAuth_FatalOnMissingSecret(t *testing.T) {

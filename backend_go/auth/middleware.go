@@ -80,7 +80,10 @@ func SaveSession(r *http.Request, w http.ResponseWriter, user SessionUser) ([]by
 		return nil, fmt.Errorf("marshal session user: %w", err)
 	}
 
-	session, _ := gothic.Store.New(r, "watchemgo_user")
+	session, err2 := gothic.Store.New(r, "watchemgo_user")
+	if err2 != nil {
+		return nil, fmt.Errorf("create session: %w", err2)
+	}
 	session.Values["user_data"] = string(data)
 	if err := session.Save(r, w); err != nil {
 		return nil, fmt.Errorf("save session: %w", err)

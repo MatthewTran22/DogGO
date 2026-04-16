@@ -47,7 +47,8 @@ func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 	require.NoError(t, db.RunMigrations(dbURL))
 
 	t.Cleanup(func() {
-		_, err := pool.Exec(ctx, "TRUNCATE monitors, user_providers, users CASCADE")
+		// alert_history has no FK to monitors, so it must be truncated explicitly.
+		_, err := pool.Exec(ctx, "TRUNCATE alert_history, monitors, user_providers, users CASCADE")
 		if err != nil {
 			t.Logf("cleanup truncate failed: %v", err)
 		}
@@ -251,20 +252,6 @@ func TestGetMonitorByID(t *testing.T) {
 
 	assert.Equal(t, created.ID, fetched.ID)
 	assert.Equal(t, created.ApiKey, fetched.ApiKey)
-	assert.Equal(t, created.Name, fetched.Name)
-}
-
-func TestGetMonitorByAPIKey(t *testing.T) {
-	q, _ := testSetup(t)
-	ctx := context.Background()
-
-	user := createTestUser(t, q, "mon-getkey@example.com")
-	created := createTestMonitor(t, q, user.ID, "api-key-svc")
-
-	fetched, err := q.GetMonitorByAPIKey(ctx, created.ApiKey)
-	require.NoError(t, err)
-
-	assert.Equal(t, created.ID, fetched.ID)
 	assert.Equal(t, created.Name, fetched.Name)
 }
 
@@ -545,10 +532,10 @@ func TestRotateAPIKey(t *testing.T) {
 	assert.NotEqual(t, uuid.Nil, newKey)
 	assert.NotEqual(t, created.ApiKey, newKey)
 
-	// Verify the new key is queryable.
-	fetched, err := q.GetMonitorByAPIKey(ctx, newKey)
+	// Verify the new key is set on the monitor.
+	fetched, err := q.GetMonitorByID(ctx, created.ID)
 	require.NoError(t, err)
-	assert.Equal(t, created.ID, fetched.ID)
+	assert.Equal(t, newKey, fetched.ApiKey)
 }
 
 func TestRecordHeartbeat(t *testing.T) {
@@ -602,39 +589,6 @@ func TestRecordHeartbeat(t *testing.T) {
 		assert.Equal(t, "active", row.Status, "status should remain active")
 		assert.Equal(t, "active", row.PreviousStatus, "previous_status should be 'active' (no recovery alert)")
 	})
-}
-
-func TestGetActiveMonitorsWithPing(t *testing.T) {
-	q, _ := testSetup(t)
-	ctx := context.Background()
-
-	user := createTestUser(t, q, "active-ping@example.com")
-
-	// Create two monitors: one pending (never pinged), one activated via heartbeat.
-	pending := createTestMonitor(t, q, user.ID, "pending-svc")
-	active := createTestMonitor(t, q, user.ID, "active-svc")
-
-	// Activate the second monitor via heartbeat.
-	_, err := q.RecordHeartbeat(ctx, active.ApiKey)
-	require.NoError(t, err)
-
-	monitors, err := q.GetActiveMonitorsWithPing(ctx)
-	require.NoError(t, err)
-
-	// The active monitor should be returned; the pending one should not.
-	var foundActive, foundPending bool
-	for _, m := range monitors {
-		if m.ID == active.ID {
-			foundActive = true
-			assert.Equal(t, "active", m.Status)
-			assert.True(t, m.LastPingAt.Valid)
-		}
-		if m.ID == pending.ID {
-			foundPending = true
-		}
-	}
-	assert.True(t, foundActive, "expected active monitor %s in results", active.ID)
-	assert.False(t, foundPending, "pending monitor %s should not appear in results", pending.ID)
 }
 
 // ---------------------------------------------------------------------------
@@ -699,86 +653,413 @@ func TestRotateAPIKey_WrongUser(t *testing.T) {
 	assert.Error(t, err) // no rows returned
 
 	// API key should be unchanged.
-	fetched, err := q.GetMonitorByAPIKey(ctx, monitor.ApiKey)
+	fetched, err := q.GetMonitorByID(ctx, monitor.ID)
 	require.NoError(t, err)
-	assert.Equal(t, monitor.ID, fetched.ID)
+	assert.Equal(t, monitor.ApiKey, fetched.ApiKey)
 }
 
-// TestUpdateMonitorStatus tests the IS NULL branch of the TOCTOU guard —
-// a newly created monitor has last_ping_at = NULL, so the update should succeed.
-func TestUpdateMonitorStatus(t *testing.T) {
+// ---------------------------------------------------------------------------
+// Alert Queue
+// ---------------------------------------------------------------------------
+
+func TestEnqueueAlert(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "mon-status@example.com")
-	created := createTestMonitor(t, q, user.ID, "status-svc")
+	user := createTestUser(t, q, "enqueue@example.com")
+	m := createTestMonitor(t, q, user.ID, "enqueue-svc")
 
-	require.NoError(t, q.UpdateMonitorStatus(ctx, sqlc.UpdateMonitorStatusParams{
-		ID:     created.ID,
-		Status: "down",
-	}))
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID: m.ID,
+		AlertType: "down",
+	})
+	require.NoError(t, err)
 
-	fetched, err := q.GetMonitorByID(ctx, created.ID)
+	assert.NotEqual(t, uuid.Nil, alert.ID)
+	assert.Equal(t, m.ID, alert.MonitorID)
+	assert.Equal(t, "down", alert.AlertType)
+	assert.Equal(t, "pending", alert.Status)
+	assert.Equal(t, int32(0), alert.RetryCount)
+	assert.Equal(t, int32(3), alert.MaxRetries)
+	assert.Equal(t, "", alert.ChannelsCompleted)
+	assert.False(t, alert.ErrorDetail.Valid)
+	assert.WithinDuration(t, time.Now(), alert.CreatedAt, 5*time.Second)
+}
+
+func TestDequeueAlerts(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "dequeue@example.com")
+	m := createTestMonitor(t, q, user.ID, "dequeue-svc")
+
+	// Enqueue 3 alerts.
+	for i := 0; i < 3; i++ {
+		_, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+			MonitorID: m.ID,
+			AlertType: "down",
+		})
+		require.NoError(t, err)
+	}
+
+	t.Run("batch dequeue", func(t *testing.T) {
+		dequeued, err := q.DequeueAlerts(ctx, 2)
+		require.NoError(t, err)
+		assert.Len(t, dequeued, 2)
+		for _, a := range dequeued {
+			assert.Equal(t, "processing", a.Status)
+		}
+
+		// Dequeue remaining.
+		remaining, err := q.DequeueAlerts(ctx, 10)
+		require.NoError(t, err)
+		assert.Len(t, remaining, 1)
+	})
+
+	t.Run("SKIP LOCKED", func(t *testing.T) {
+		// Enqueue a fresh alert for this sub-test.
+		alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+			MonitorID: m.ID,
+			AlertType: "down",
+		})
+		require.NoError(t, err)
+
+		// Begin a transaction and lock the alert row with FOR UPDATE.
+		tx, err := pool.Begin(ctx)
+		require.NoError(t, err)
+		defer tx.Rollback(ctx) //nolint:errcheck
+
+		_, err = tx.Exec(ctx, "SELECT id FROM alert_queue WHERE id = $1 FOR UPDATE", alert.ID)
+		require.NoError(t, err)
+
+		// Dequeue from a separate connection — the locked alert should be skipped.
+		dequeued, err := q.DequeueAlerts(ctx, 10)
+		require.NoError(t, err)
+		for _, a := range dequeued {
+			assert.NotEqual(t, alert.ID, a.ID, "locked alert should be skipped by SKIP LOCKED")
+		}
+	})
+}
+
+func TestCompleteAlert(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "complete@example.com")
+	m := createTestMonitor(t, q, user.ID, "complete-svc")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID: m.ID,
+		AlertType: "down",
+	})
+	require.NoError(t, err)
+
+	// Dequeue to move to processing.
+	dequeued, err := q.DequeueAlerts(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, dequeued, 1)
+	assert.Equal(t, alert.ID, dequeued[0].ID)
+
+	// Complete the alert.
+	rowsAffected, err := q.CompleteAlert(ctx, alert.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), rowsAffected)
+
+	// Verify it's gone from alert_queue.
+	var queueCount int
+	err = pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE id = $1", alert.ID).Scan(&queueCount)
+	require.NoError(t, err)
+	assert.Equal(t, 0, queueCount, "alert should be removed from alert_queue")
+
+	// Verify it's in alert_history with status='completed'.
+	var hist sqlc.AlertHistory
+	err = pool.QueryRow(ctx,
+		"SELECT id, monitor_id, alert_type, status, retry_count FROM alert_history WHERE id = $1",
+		alert.ID,
+	).Scan(&hist.ID, &hist.MonitorID, &hist.AlertType, &hist.Status, &hist.RetryCount)
+	require.NoError(t, err)
+	assert.Equal(t, alert.ID, hist.ID)
+	assert.Equal(t, m.ID, hist.MonitorID)
+	assert.Equal(t, "down", hist.AlertType)
+	assert.Equal(t, "completed", hist.Status)
+	assert.Equal(t, int32(0), hist.RetryCount)
+}
+
+func TestRetryAlert(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "retry@example.com")
+	m := createTestMonitor(t, q, user.ID, "retry-svc")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID: m.ID,
+		AlertType: "down",
+	})
+	require.NoError(t, err)
+
+	// Dequeue to move to processing.
+	_, err = q.DequeueAlerts(ctx, 1)
+	require.NoError(t, err)
+
+	// Retry the alert.
+	err = q.RetryAlert(ctx, sqlc.RetryAlertParams{
+		ID:          alert.ID,
+		ErrorDetail: pgtype.Text{String: "connection refused", Valid: true},
+	})
+	require.NoError(t, err)
+
+	// Verify retry_count incremented, status reset to pending, error_detail stored.
+	var status string
+	var retryCount int32
+	var errorDetail pgtype.Text
+	err = pool.QueryRow(ctx,
+		"SELECT status, retry_count, error_detail FROM alert_queue WHERE id = $1",
+		alert.ID,
+	).Scan(&status, &retryCount, &errorDetail)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", status)
+	assert.Equal(t, int32(1), retryCount)
+	assert.True(t, errorDetail.Valid)
+	assert.Equal(t, "connection refused", errorDetail.String)
+}
+
+func TestFailAlertFinal(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "fail@example.com")
+	m := createTestMonitor(t, q, user.ID, "fail-svc")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID: m.ID,
+		AlertType: "down",
+	})
+	require.NoError(t, err)
+
+	// Dequeue to move to processing.
+	_, err = q.DequeueAlerts(ctx, 1)
+	require.NoError(t, err)
+
+	// Permanently fail the alert.
+	rowsAffected, err := q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{
+		ID:          alert.ID,
+		ErrorDetail: pgtype.Text{String: "all channels exhausted", Valid: true},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), rowsAffected)
+
+	// Verify it's gone from alert_queue.
+	var queueCount int
+	err = pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE id = $1", alert.ID).Scan(&queueCount)
+	require.NoError(t, err)
+	assert.Equal(t, 0, queueCount)
+
+	// Verify it's in alert_history with status='failed'.
+	var hist sqlc.AlertHistory
+	err = pool.QueryRow(ctx,
+		"SELECT id, monitor_id, alert_type, status, retry_count, error_detail FROM alert_history WHERE id = $1",
+		alert.ID,
+	).Scan(&hist.ID, &hist.MonitorID, &hist.AlertType, &hist.Status, &hist.RetryCount, &hist.ErrorDetail)
+	require.NoError(t, err)
+	assert.Equal(t, alert.ID, hist.ID)
+	assert.Equal(t, "failed", hist.Status)
+	// FailAlertFinal does retry_count + 1 in the INSERT.
+	assert.Equal(t, int32(1), hist.RetryCount)
+	assert.True(t, hist.ErrorDetail.Valid)
+	assert.Equal(t, "all channels exhausted", hist.ErrorDetail.String)
+}
+
+func TestUpdateAlertChannelsCompleted(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "channels@example.com")
+	m := createTestMonitor(t, q, user.ID, "channels-svc")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID: m.ID,
+		AlertType: "down",
+	})
+	require.NoError(t, err)
+
+	// Dequeue to move to processing.
+	_, err = q.DequeueAlerts(ctx, 1)
+	require.NoError(t, err)
+
+	// Update channels_completed.
+	err = q.UpdateAlertChannelsCompleted(ctx, sqlc.UpdateAlertChannelsCompletedParams{
+		ID:                alert.ID,
+		ChannelsCompleted: "email,discord",
+	})
+	require.NoError(t, err)
+
+	// Verify the value persists.
+	var channelsCompleted string
+	err = pool.QueryRow(ctx,
+		"SELECT channels_completed FROM alert_queue WHERE id = $1",
+		alert.ID,
+	).Scan(&channelsCompleted)
+	require.NoError(t, err)
+	assert.Equal(t, "email,discord", channelsCompleted)
+}
+
+func TestResetStaleProcessingToRetry(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "stale-retry@example.com")
+	m := createTestMonitor(t, q, user.ID, "stale-retry-svc")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID: m.ID,
+		AlertType: "down",
+	})
+	require.NoError(t, err)
+
+	// Dequeue to move to processing.
+	_, err = q.DequeueAlerts(ctx, 1)
+	require.NoError(t, err)
+
+	// Backdate processed_at to >5 minutes ago so the stale check triggers.
+	// DequeueAlerts sets processed_at = now(), so we override it here.
+	_, err = pool.Exec(ctx,
+		"UPDATE alert_queue SET processed_at = now() - interval '10 minutes' WHERE id = $1",
+		alert.ID,
+	)
+	require.NoError(t, err)
+
+	// retry_count (0) < max_retries (3) — should be reset to pending.
+	rowsAffected, err := q.ResetStaleProcessingToRetry(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), rowsAffected)
+
+	// Verify status is back to pending.
+	var status string
+	err = pool.QueryRow(ctx, "SELECT status FROM alert_queue WHERE id = $1", alert.ID).Scan(&status)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", status)
+}
+
+func TestArchiveStaleProcessingFailed(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "stale-fail@example.com")
+	m := createTestMonitor(t, q, user.ID, "stale-fail-svc")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID: m.ID,
+		AlertType: "down",
+	})
+	require.NoError(t, err)
+
+	// Dequeue to move to processing.
+	_, err = q.DequeueAlerts(ctx, 1)
+	require.NoError(t, err)
+
+	// Set retry_count >= max_retries and backdate processed_at.
+	// DequeueAlerts sets processed_at = now(), so we override it here.
+	_, err = pool.Exec(ctx,
+		"UPDATE alert_queue SET retry_count = max_retries, processed_at = now() - interval '10 minutes' WHERE id = $1",
+		alert.ID,
+	)
+	require.NoError(t, err)
+
+	// Should be archived to alert_history.
+	rowsAffected, err := q.ArchiveStaleProcessingFailed(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), rowsAffected)
+
+	// Verify it's gone from alert_queue.
+	var queueCount int
+	err = pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE id = $1", alert.ID).Scan(&queueCount)
+	require.NoError(t, err)
+	assert.Equal(t, 0, queueCount)
+
+	// Verify it's in alert_history with status='failed'.
+	var histStatus string
+	err = pool.QueryRow(ctx, "SELECT status FROM alert_history WHERE id = $1", alert.ID).Scan(&histStatus)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", histStatus)
+}
+
+func TestFindMarkStaleAndEnqueueAlerts(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "stale-mark@example.com")
+	m := createTestMonitor(t, q, user.ID, "stale-mark-svc")
+
+	// Activate the monitor via heartbeat so status='active' and trigger_at is set.
+	_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+	require.NoError(t, err)
+
+	// Set trigger_at to the past so the stale check picks it up.
+	_, err = pool.Exec(ctx, "UPDATE monitors SET trigger_at = now() - interval '1 minute' WHERE id = $1", m.ID)
+	require.NoError(t, err)
+
+	// First call should mark the monitor down and enqueue an alert.
+	marked, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+	require.NoError(t, err)
+	require.Len(t, marked, 1)
+	assert.Equal(t, m.ID, marked[0].ID)
+	assert.Equal(t, m.Name, marked[0].Name)
+
+	// Verify monitor status changed to 'down'.
+	fetched, err := q.GetMonitorByID(ctx, m.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "down", fetched.Status)
+
+	// Verify alert enqueued in alert_queue.
+	var alertCount int
+	err = pool.QueryRow(ctx,
+		"SELECT count(*) FROM alert_queue WHERE monitor_id = $1 AND alert_type = 'down'",
+		m.ID,
+	).Scan(&alertCount)
+	require.NoError(t, err)
+	assert.Equal(t, 1, alertCount)
+
+	// Second call should return empty — already marked down.
+	marked2, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+	require.NoError(t, err)
+	assert.Empty(t, marked2)
 }
 
-// TestUpdateMonitorStatus_TOCTOUGuard exercises the last_ping_at <= $3 branch.
-// It verifies that a stale staleness check cannot overwrite a heartbeat that
-// arrived between the query and the status update.
-func TestUpdateMonitorStatus_TOCTOUGuard(t *testing.T) {
-	q, _ := testSetup(t)
+func TestFindMarkStaleAndEnqueueAlerts_SkipLocked(t *testing.T) {
+	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "mon-toctou@example.com")
+	user := createTestUser(t, q, "skip-locked@example.com")
 
-	t.Run("stale update blocked", func(t *testing.T) {
-		m := createTestMonitor(t, q, user.ID, "toctou-stale")
+	// Create two monitors, both active with trigger_at in the past.
+	m1 := createTestMonitor(t, q, user.ID, "skip-locked-1")
+	m2 := createTestMonitor(t, q, user.ID, "skip-locked-2")
 
-		// Record a heartbeat — this sets last_ping_at = now() and status = active.
-		updated, err := q.RecordHeartbeat(ctx, m.ApiKey)
-		require.NoError(t, err)
-		assert.Equal(t, "active", updated.Status)
+	_, err := q.RecordHeartbeat(ctx, m1.ApiKey)
+	require.NoError(t, err)
+	_, err = q.RecordHeartbeat(ctx, m2.ApiKey)
+	require.NoError(t, err)
 
-		// Simulate a stale staleness check: pass a LastPingAt older than the
-		// actual heartbeat. The guard (last_ping_at <= $3) should block this.
-		staleTime := updated.LastPingAt.Time.Add(-1 * time.Second)
-		require.NoError(t, q.UpdateMonitorStatus(ctx, sqlc.UpdateMonitorStatusParams{
-			ID:     m.ID,
-			Status: "down",
-			LastPingAt: pgtype.Timestamptz{
-				Time:  staleTime,
-				Valid: true,
-			},
-		}))
+	_, err = pool.Exec(ctx, "UPDATE monitors SET trigger_at = now() - interval '1 minute' WHERE id IN ($1, $2)", m1.ID, m2.ID)
+	require.NoError(t, err)
 
-		// Status should still be "active" — the stale update was silently ignored.
-		fetched, err := q.GetMonitorByID(ctx, m.ID)
-		require.NoError(t, err)
-		assert.Equal(t, "active", fetched.Status, "stale update should not overwrite a newer heartbeat")
-	})
+	// Lock m1 in a transaction.
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback(ctx) //nolint:errcheck
 
-	t.Run("current update succeeds", func(t *testing.T) {
-		m := createTestMonitor(t, q, user.ID, "toctou-current")
+	_, err = tx.Exec(ctx, "SELECT id FROM monitors WHERE id = $1 FOR UPDATE", m1.ID)
+	require.NoError(t, err)
 
-		// Record a heartbeat.
-		updated, err := q.RecordHeartbeat(ctx, m.ApiKey)
-		require.NoError(t, err)
-		assert.Equal(t, "active", updated.Status)
+	// FindMarkStaleAndEnqueueAlerts should skip m1 (locked) and only process m2.
+	marked, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+	require.NoError(t, err)
+	require.Len(t, marked, 1)
+	assert.Equal(t, m2.ID, marked[0].ID, "locked monitor should be skipped")
 
-		// Pass the exact last_ping_at from the heartbeat — the guard should allow this.
-		require.NoError(t, q.UpdateMonitorStatus(ctx, sqlc.UpdateMonitorStatusParams{
-			ID:     m.ID,
-			Status: "down",
-			LastPingAt: pgtype.Timestamptz{
-				Time:  updated.LastPingAt.Time,
-				Valid: true,
-			},
-		}))
-
-		// Status should now be "down".
-		fetched, err := q.GetMonitorByID(ctx, m.ID)
-		require.NoError(t, err)
-		assert.Equal(t, "down", fetched.Status, "current update should succeed")
-	})
+	// m1 should still be active.
+	fetched, err := q.GetMonitorByID(ctx, m1.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "active", fetched.Status, "locked monitor should remain active")
 }

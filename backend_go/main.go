@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -19,14 +18,12 @@ import (
 	"github.com/markbates/goth"
 	"github.com/markbates/goth/gothic"
 
-	"github.com/prometheus/client_golang/prometheus/promhttp"
-
 	"watchemgo/auth"
 	"watchemgo/db"
 	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
 	"watchemgo/handlers"
-	_ "watchemgo/metrics" // Register Prometheus metrics.
+	"watchemgo/metrics"
 	"watchemgo/notify"
 )
 
@@ -35,32 +32,6 @@ func main() {
 
 	if err := encrypt.Init(); err != nil {
 		log.Fatalf("Failed to initialize encryption: %v", err)
-	}
-
-	// Validate SMTP config early — before any defers — so log.Fatalf
-	// doesn't skip cleanup of resources allocated later.
-	smtpHost := os.Getenv("SMTP_HOST")
-	smtpPort := os.Getenv("SMTP_PORT")
-	smtpUser := os.Getenv("SMTP_USER")
-	smtpPass := os.Getenv("SMTP_PASS")
-	smtpFrom := os.Getenv("SMTP_FROM")
-	if smtpHost != "" {
-		var missing []string
-		if smtpPort == "" {
-			missing = append(missing, "SMTP_PORT")
-		}
-		if smtpUser == "" {
-			missing = append(missing, "SMTP_USER")
-		}
-		if smtpPass == "" {
-			missing = append(missing, "SMTP_PASS")
-		}
-		if smtpFrom == "" {
-			missing = append(missing, "SMTP_FROM")
-		}
-		if len(missing) > 0 {
-			log.Fatalf("SMTP_HOST is set but missing required SMTP vars: %v", missing)
-		}
 	}
 
 	// Run DB migrations
@@ -81,39 +52,22 @@ func main() {
 
 	queries := sqlc.New(pool)
 
-	var smtpAlerter notify.Alerter
-	if smtpHost != "" {
-		smtpAlerter = notify.NewSMTPAlerter(smtpHost, smtpPort, smtpUser, smtpPass, smtpFrom)
-		log.Println("SMTP alerter configured")
-	}
-
-	var discordAlerter *notify.DiscordAlerter
 	var discordClient *notify.DiscordClient
 	if discordToken := os.Getenv("DISCORD_BOT_TOKEN"); discordToken != "" {
 		discordHTTP := notify.NewDiscordHTTP(discordToken)
-		discordAlerter = notify.NewDiscordAlerter(discordHTTP)
 		discordClient = notify.NewDiscordClient(discordHTTP)
-		log.Println("Discord alerter configured")
+		log.Println("Discord client configured")
 	}
 
-	var slackAlerter *notify.SlackAlerter
 	var slackClient *notify.SlackClient
 	if slackID := os.Getenv("SLACK_CLIENT_ID"); slackID != "" {
 		slackHTTP := notify.NewSlackHTTP()
-		slackAlerter = notify.NewSlackAlerter(slackHTTP)
 		slackClient = notify.NewSlackClient(slackHTTP)
-		log.Println("Slack alerter configured")
+		log.Println("Slack client configured")
 	}
-
-	notifier := notify.NewNotificationService(smtpAlerter, discordAlerter, slackAlerter)
-
-	timerMgr := handlers.NewStaleTimerManager(queries, notifier)
-	timerMgr.LoadExisting(context.Background())
 
 	hb := &handlers.HeartbeatHandler{
 		Queries:   queries,
-		Timers:    timerMgr,
-		Notifier:  notifier,
 		MaxJitter: 5 * time.Second,
 	}
 	sweepCtx, sweepCancel := context.WithCancel(context.Background())
@@ -127,24 +81,7 @@ func main() {
 
 	// Dedicated Prometheus metrics server. Access is restricted via
 	// firewall rules (UFW/iptables) on the VM to allow only Prometheus.
-	metricsPort := os.Getenv("METRICS_PORT")
-	if metricsPort == ""{
-		metricsPort = "9090"
-	}
-	metricsMux := http.NewServeMux()
-	metricsMux.Handle("GET /metrics", promhttp.Handler())
-	metricsSrv := &http.Server{
-		Addr:         "0.0.0.0:" + metricsPort,
-		Handler:      metricsMux,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 10 * time.Second,
-	}
-	go func() {
-		log.Printf("Metrics server starting on 0.0.0.0:%s", metricsPort)
-		if err := metricsSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("Metrics server error: %v", err)
-		}
-	}()
+	metricsSrv := metrics.ServeMetrics("watchemgo", "9090", "0.0.0.0:")
 
 	mux := http.NewServeMux()
 
@@ -157,11 +94,10 @@ func main() {
 
 	// API routes
 	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
-	mux.HandleFunc("GET /api/heartbeat", hb.Ping)
 	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
 
 	// Server management routes (authenticated)
-	servers := &handlers.ServerHandler{Queries: queries, Timers: timerMgr, Pool: pool}
+	servers := &handlers.ServerHandler{Queries: queries, Pool: pool}
 	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
 	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
 	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
@@ -198,17 +134,21 @@ func main() {
 	mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", auth.RequireUser(slack.Uninstall))
 
 	// Auth routes
-	mux.HandleFunc("GET /auth/verify", verifyHandler)
 	mux.HandleFunc("/auth/{provider}/callback", callbackHandler(pool, discord))
 	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
 	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
 
+	// CSRF protection — exempt heartbeat (uses Bearer auth, not session cookies)
+	// and OAuth callbacks (cross-site redirects from providers).
+	handler := auth.CSRFProtect(mux, "/api/heartbeat", "/auth/")
+
 	srv := &http.Server{
-		Addr:         ":" + port,
-		Handler:      mux,
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 15 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:           ":" + port,
+		Handler:        handler,
+		ReadTimeout:    10 * time.Second,
+		WriteTimeout:   15 * time.Second,
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: 1 << 20,
 	}
 
 	// Start server in a goroutine so we can listen for shutdown signals.
@@ -228,10 +168,6 @@ func main() {
 
 	// Stop the rate-limiter sweep goroutine.
 	sweepCancel()
-
-	// Stop all per-monitor stale timers before draining HTTP requests
-	// and closing the pool.
-	timerMgr.StopAll()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {
@@ -313,24 +249,7 @@ func logoutHandler(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 }
 
-func verifyHandler(w http.ResponseWriter, r *http.Request) {
-	token := r.URL.Query().Get("token")
-	if token == "" {
-		http.Error(w, "missing token", http.StatusBadRequest)
-		return
-	}
 
-	plaintext, err := encrypt.Decrypt(token, 30*time.Second)
-	if err != nil {
-		http.Error(w, "invalid or expired token", http.StatusUnauthorized)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	if _, err := w.Write(plaintext); err != nil {
-		log.Printf("verifyHandler: failed to write response: %v", err)
-	}
-}
 
 // pgUserStore implements auth.UserStore by wrapping a *pgxpool.Pool.
 type pgUserStore struct {
@@ -423,7 +342,7 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.
 
 		// Use DB values for name/email (user may have edited them in settings).
 		// Fall back to OAuth values for new accounts where DB fields match OAuth.
-		userData, err := auth.SaveSession(r, w, auth.SessionUser{
+		_, err = auth.SaveSession(r, w, auth.SessionUser{
 			UserID:    dbUser.ID.String(),
 			Email:     dbUser.Email,
 			Name:      dbUser.Name.String,
@@ -436,13 +355,7 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.
 			return
 		}
 
-		token, err := encrypt.Encrypt(userData)
-		if err != nil {
-			http.Error(w, "encryption error", http.StatusInternalServerError)
-			return
-		}
-
-		http.Redirect(w, r, "/?token="+url.QueryEscape(token), http.StatusTemporaryRedirect)
+		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 	}
 }
 

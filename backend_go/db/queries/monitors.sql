@@ -11,10 +11,6 @@ WHERE id = $1;
 SELECT * FROM monitors
 WHERE id = $1 AND user_id = $2;
 
--- name: GetMonitorByAPIKey :one
-SELECT * FROM monitors
-WHERE api_key = $1;
-
 -- name: ListMonitorsByUserIDByCreated :many
 SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
 FROM monitors m
@@ -44,7 +40,12 @@ LIMIT $2 OFFSET $3;
 
 -- name: UpdateMonitor :one
 UPDATE monitors
-SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10
+SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
+    trigger_at = CASE
+        WHEN status = 'active' AND last_ping_at IS NOT NULL
+        THEN last_ping_at + make_interval(secs => $3 * ($4 + 1))
+        ELSE trigger_at
+    END
 WHERE id = $1 AND user_id = $11
 RETURNING *;
 
@@ -61,21 +62,18 @@ RETURNING api_key;
 -- name: RecordHeartbeat :one
 UPDATE monitors m
 SET last_ping_at = now(),
-    status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END
+    status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END,
+    trigger_at = now() + make_interval(secs => m.interval_sec * (m.grace_period + 1))
 FROM (SELECT id, status AS previous_status FROM monitors WHERE api_key = @api_key FOR UPDATE) prev
 WHERE m.api_key = @api_key AND m.id = prev.id
-RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, prev.previous_status;
-
--- name: GetActiveMonitorsWithPing :many
-SELECT * FROM monitors
-WHERE status = 'active'
-  AND last_ping_at IS NOT NULL;
+RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, prev.previous_status;
 
 -- name: GetUserNotificationInfo :one
 -- SYSTEM-ONLY: Called by heartbeat/timer handlers after the monitor has already
 -- been authenticated or resolved internally. Do NOT call with user-supplied
 -- monitor IDs in user-facing handlers without an ownership check.
-SELECT u.email,
+SELECT m.name AS monitor_name,
+       u.email,
        m.notify_email,
        m.notify_discord,
        m.discord_channel_id,
@@ -89,18 +87,33 @@ LEFT JOIN user_providers up ON up.user_id = u.id AND up.provider = 'discord'
 LEFT JOIN slack_installations si ON si.user_id = u.id AND si.team_id = m.slack_workspace_id
 WHERE m.id = $1;
 
--- name: UpdateMonitorStatus :exec
-UPDATE monitors
-SET status = $2
-WHERE id = $1
-  AND (last_ping_at IS NULL OR last_ping_at <= $3);
-
 -- name: CheckMonitorLimit :one
 SELECT u.monitor_limit,
        (SELECT count(*) FROM monitors WHERE user_id = u.id)::int AS monitor_count
 FROM users u
 WHERE u.id = $1
 FOR UPDATE OF u;
+
+-- name: FindMarkStaleAndEnqueueAlerts :many
+WITH marked AS (
+    UPDATE monitors m
+    SET status = 'down'
+    FROM (
+        SELECT id FROM monitors
+        WHERE status = 'active'
+          AND trigger_at IS NOT NULL
+          AND trigger_at < now()
+        FOR UPDATE SKIP LOCKED
+        LIMIT @batch_size
+    ) stale
+    WHERE m.id = stale.id AND m.trigger_at < now()
+    RETURNING m.id, m.name
+),
+enqueued AS (
+    INSERT INTO alert_queue (monitor_id, alert_type)
+    SELECT id, 'down' FROM marked
+)
+SELECT id, name FROM marked;
 
 -- name: GetMonitorUsage :one
 SELECT u.monitor_limit,

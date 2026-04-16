@@ -1,0 +1,93 @@
+# Architecture Decisions
+
+## Routing & Auth
+- Go 1.22+ enhanced `http.ServeMux` with `r.PathValue()` — no manual string parsing or third-party router.
+- `withProvider()` in main.go clones the request before injecting the `provider` query param for gothic. Never mutate `r.URL` directly.
+- Auth routes: `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`.
+- `auth.RequireUser` middleware wraps all `/api/` handlers. Session stores the **DB UUID** as `user_id`, not the OAuth provider's ID.
+
+## Handler Pattern
+- Handler structs hold interface dependencies (e.g., `Querier`, `HeartbeatQuerier`, `DiscordQuerier`) — enables unit testing with mocks, no database or third-party mock library needed. Same pattern in workers: `AlertQuerier`, `StaleQuerier`, `Notifier` interfaces in alertworker/stalechecker.
+- Tests inject `auth.SessionUser` via `auth.ContextWithUser` and set path params via `r.SetPathValue()`.
+- `TxBeginner` interface (satisfied by `*pgxpool.Pool`) for transactional operations. When `Pool` is nil (unit tests), falls back to non-transactional mode.
+
+## User & Account Linking
+- `callbackHandler` branches on session state: existing session = account-linking flow; no session = login/signup.
+- Email is never used for auto-linking — linking is always an explicit user action.
+- Unlinking last provider prevented by atomic SQL guard (`DELETE ... WHERE (SELECT COUNT(*) ...) > 1`).
+- Handler disambiguates 0 rows: if provider in list → last-provider guard (409); if not → wasn't linked (404).
+
+## Heartbeat & Monitoring
+- `POST /api/heartbeat` — unauthenticated, API key via `Authorization: Bearer <uuid>` header (not in URL path — keeps keys out of logs).
+- `api_key` only returned on Create and Rotate. List/Get/Update use `monitorResponse` which omits `api_key`.
+- `RecordHeartbeat` uses `UPDATE ... FROM (subquery)` to capture `previous_status` before update. (see gotchas.md for CTE-in-RETURNING caveat)
+- Recovery alert enqueued when `previous_status == "down"`.
+
+## DB-Driven Stale Checking (stalechecker process)
+- Replaced in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers).
+- Each monitor has `trigger_at = last_ping_at + interval_sec * (grace_period + 1)`.
+- `FindMarkStaleAndEnqueueAlerts` atomically marks stale monitors as "down" and enqueues "down" alerts in a single CTE query using `UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED LIMIT @batch_size)`.
+- **Batched processing:** Processes up to `batch_size` monitors per tick (default 100, set in `cmd/stalechecker/main.go`). Prevents a single tick from holding locks on all stale monitors at once.
+- **`FOR UPDATE SKIP LOCKED`:** Row-level locking allows multiple stalechecker instances to run concurrently without contention — each instance locks and processes a disjoint batch.
+- **TOCTOU re-check:** The outer `UPDATE` includes `AND m.trigger_at < now()` to guard against races where a heartbeat arrives between the subquery SELECT and the UPDATE, resetting `trigger_at` to the future.
+- Polls every POLL_INTERVAL (default 10s). 30-second context timeout per tick.
+- Partial index on `trigger_at` for efficient polling.
+
+## Alert Queue (alertworker process)
+- `alert_queue` table holds only in-flight alerts: pending and processing. No terminal-state rows accumulate.
+- Both heartbeat handler (recovery) and stale checker (down) enqueue into `alert_queue` rather than dispatching directly.
+- Failed alerts retried up to `max_retries` times via `RetryAlert` (increments retry_count, resets to pending).
+- **Per-channel retry tracking:** `channels_completed` TEXT column tracks which channels (e.g. "email,discord") already sent successfully. On retry, completed channels are skipped to prevent duplicate notifications. `UpdateAlertChannelsCompleted` persists newly succeeded channels before retry.
+- **Terminal-state archival:** Completed alerts (`CompleteAlert`) and permanently failed alerts (`FailAlertFinal`) are atomically moved from `alert_queue` to `alert_history` using a CTE (`WITH moved AS (DELETE ... RETURNING *) INSERT INTO alert_history ...`). This keeps `alert_queue` small and query-efficient.
+- **`alert_history` table:** Same columns as `alert_queue` plus `moved_at`. `monitor_id` has no FK to monitors — history survives monitor deletion. Indexed on `(monitor_id, created_at DESC)` and `(alert_type, created_at DESC)`. Retention/cleanup of `alert_history` is a future concern (tracked separately).
+- Stale processing recovery runs every poll tick (every POLL_INTERVAL, default 5s) as the first step of `processAlerts`. Two queries: `ArchiveStaleProcessingFailed` moves exhausted-retry alerts to history, then `ResetStaleProcessingToRetry` resets retryable alerts to pending. Both use `FOR UPDATE SKIP LOCKED` and are no-ops when nothing is stale.
+
+## Multi-Channel Notifications
+- `NotificationService` uses `ChannelAlerter` interface with adapter pattern (smtpChannel, discordChannel, slackChannel).
+- `NewNotificationService(smtp, discord, slack)` is nil-safe — nil args skipped.
+- Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), `notify_slack` (default false).
+- `GetUserNotificationInfo` joins users + monitors + user_providers + slack_installations in one query. Also returns `monitor_name` — alertworker uses this single query instead of separate `GetMonitorByID` + notification info calls.
+- Adding a new channel: (1) implement alerter, (2) add ChannelAlerter adapter, (3) add parameter to NewNotificationService.
+
+## Discord Integration
+- Reuses OAuth application as bot. `DiscordHTTP` embedded struct shared by alerter and client (DRY).
+- Bot guild/channel results cached 60s. User guild lists cached per-user 30s.
+- Token refresh: automatic on 401, persisted to DB (non-fatal on failure). If refresh fails → 403 `discord_reauth_required`.
+- Snowflake IDs validated as numeric-only before URL interpolation.
+- Channel picker filtered to guilds where both bot AND user are members.
+
+## Slack Integration
+- Per-workspace bot token (unlike Discord's single global token). Stored in `slack_installations` table.
+- Monitors reference specific workspace via `slack_workspace_id`.
+- Slack always returns HTTP 200 — must parse response body for `{"ok": false, "error": "..."}`.
+- Channel IDs validated: `^[A-Z0-9]{9,15}$`. Workspace IDs: `^[A-Z0-9]{1,20}$`.
+
+## Query-Level Ownership
+- User-facing mutating queries include `AND user_id = $N` — defense in depth at data layer.
+- `DeleteMonitor` uses `:execresult` for `RowsAffected()` to distinguish "not found" from "deleted".
+
+## Per-User Monitor Limit
+- `users.monitor_limit` column (nullable INTEGER, default 5). NULL = unlimited (grandfathered users).
+- `CheckMonitorLimit` uses `FOR UPDATE OF u` to lock user row, serializing concurrent creates.
+
+## Migrations
+- Embedded SQL migrations via `golang-migrate`, applied on app startup. No manual init.sql on deploy.
+- 000001 is idempotent (`IF NOT EXISTS`) because prod originally used manual init.sql.
+- `WaitForReady` dynamically determines the latest migration version from the embedded FS and polls `schema_migrations` (version + dirty) — no hardcoded table names tied to specific migrations.
+
+## CI/CD & Deployment
+- Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests, no auto-rollback).
+- Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM).
+- `utilities.yml` reusable workflow: accepts `image_prefix` and `rollback_on_failure` inputs. Deploys watchemgo + stalechecker + alertworker + nginx + optional monitoring stack (Prometheus + Grafana).
+- Path filters: CI runs only when `backend_go/**`, `nginx/**`, `db/**`, or `.github/workflows/**` changes.
+- `concurrency` group prevents overlapping deploys.
+- Firewall rules in DOCKER-USER iptables chain restrict monitoring ports (9090, 9091, 3000) to internal + monitoring VM only.
+
+**Docker containers** — each VM runs these on the `watchemgo-net` network:
+- **watchemgo** — main HTTP server (port 8080 internal, 9090 Prometheus metrics)
+- **nginx** — SSL termination + reverse proxy (ports 80, 443)
+- **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
+- **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
+- **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
+- **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)
+- **grafana** — dashboards (port 3000 external, only on deploy_monitoring VMs)

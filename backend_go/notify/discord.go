@@ -62,7 +62,10 @@ func (d *DiscordHTTP) setHeaders(req *http.Request) {
 
 // readError extracts an error message from a non-OK Discord API response.
 func (d *DiscordHTTP) readError(resp *http.Response) error {
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	if err != nil {
+		return fmt.Errorf("discord API error (status %d, body unreadable: %v)", resp.StatusCode, err)
+	}
 	return fmt.Errorf("discord API error (status %d): %s", resp.StatusCode, string(body))
 }
 
@@ -258,7 +261,8 @@ func NewDiscordClient(h *DiscordHTTP) *DiscordClient {
 func (c *DiscordClient) ListGuildChannels(ctx context.Context) ([]GuildChannels, error) {
 	c.mu.RLock()
 	if c.cache != nil && time.Since(c.cacheTime) < c.cacheTTL {
-		result := c.cache
+		result := make([]GuildChannels, len(c.cache))
+		copy(result, c.cache)
 		c.mu.RUnlock()
 		return result, nil
 	}
@@ -269,7 +273,8 @@ func (c *DiscordClient) ListGuildChannels(ctx context.Context) ([]GuildChannels,
 		// Double-check cache after winning the singleflight race.
 		c.mu.RLock()
 		if c.cache != nil && time.Since(c.cacheTime) < c.cacheTTL {
-			result := c.cache
+			result := make([]GuildChannels, len(c.cache))
+			copy(result, c.cache)
 			c.mu.RUnlock()
 			return result, nil
 		}
@@ -280,7 +285,11 @@ func (c *DiscordClient) ListGuildChannels(ctx context.Context) ([]GuildChannels,
 	if err != nil {
 		return nil, err
 	}
-	return v.([]GuildChannels), nil
+	result, ok := v.([]GuildChannels)
+	if !ok {
+		return nil, fmt.Errorf("internal error: unexpected cache type %T", v)
+	}
+	return result, nil
 }
 
 // fetchAllGuildChannels fetches guilds and their channels from the Discord API.

@@ -4,7 +4,9 @@
 //
 // Usage:
 //
-//	SMOKE_BASE_URL=http://watchemgo:8080 SMOKE_METRICS_URL=http://watchemgo:9090 ./smoketest
+//	SMOKE_BASE_URL=http://watchemgo:8080 SMOKE_METRICS_URL=http://watchemgo:9090 \
+//	SMOKE_STALECHECKER_URL=http://stalechecker:9100 SMOKE_ALERTWORKER_URL=http://alertworker:9200 \
+//	./smoketest
 package main
 
 import (
@@ -30,13 +32,9 @@ type smokeTest struct {
 
 func main() {
 	baseURL := os.Getenv("SMOKE_BASE_URL")
-	if baseURL == "" {
-		baseURL = "http://localhost:8080"
-	}
 	metricsURL := os.Getenv("SMOKE_METRICS_URL")
-	if metricsURL == "" {
-		metricsURL = "http://localhost:9090"
-	}
+	stalecheckerURL := os.Getenv("SMOKE_STALECHECKER_URL")
+	alertworkerURL := os.Getenv("SMOKE_ALERTWORKER_URL")
 
 	tests := []smokeTest{
 		// --- Infrastructure ---
@@ -99,13 +97,13 @@ func main() {
 		// --- Heartbeat error paths ---
 		{
 			Name:         "heartbeat-no-auth",
-			Method:       "GET",
+			Method:       "POST",
 			URL:          baseURL + "/api/heartbeat",
 			ExpectStatus: 401,
 		},
 		{
 			Name:         "heartbeat-bad-key",
-			Method:       "GET",
+			Method:       "POST",
 			URL:          baseURL + "/api/heartbeat",
 			Headers:      map[string]string{"Authorization": "Bearer 00000000-0000-0000-0000-000000000000"},
 			ExpectStatus: 404,
@@ -117,28 +115,35 @@ func main() {
 			URL:          baseURL + "/api/servers",
 			ExpectStatus: 401,
 		},
-		// --- Prometheus metrics: goroutines ---
+		// --- Prometheus metrics ---
 		{
-			Name:               "metrics",
+			Name:               "metrics-web",
 			Method:             "GET",
 			URL:                metricsURL + "/metrics",
 			ExpectStatus:       200,
 			ExpectBodyContains: "go_goroutines",
 		},
-		
-		// --- Prometheus metrics: timers ---
 		{
-			Name:               "metrics-active-timers",
+			Name:               "metrics-stalechecker",
 			Method:             "GET",
-			URL:                metricsURL + "/metrics",
+			URL:                stalecheckerURL + "/metrics",
 			ExpectStatus:       200,
-			ExpectBodyContains: "watchemgo_active_timers",
+			ExpectBodyContains: "go_goroutines",
+		},
+		{
+			Name:               "metrics-alertworker",
+			Method:             "GET",
+			URL:                alertworkerURL + "/metrics",
+			ExpectStatus:       200,
+			ExpectBodyContains: "go_goroutines",
 		},
 	}
 
 	fmt.Println("=== DogGO Smoke Tests ===")
-	fmt.Printf("Base URL:    %s\n", baseURL)
-	fmt.Printf("Metrics URL: %s\n\n", metricsURL)
+	fmt.Printf("Base URL:         %s\n", baseURL)
+	fmt.Printf("Metrics URL:      %s\n", metricsURL)
+	fmt.Printf("Stalechecker URL: %s\n", stalecheckerURL)
+	fmt.Printf("Alertworker URL:  %s\n\n", alertworkerURL)
 
 	// Wait for readiness before running the full suite.
 	if err := waitForReady(baseURL+"/health/ready", 60*time.Second); err != nil {

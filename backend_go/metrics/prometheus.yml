@@ -7,7 +7,21 @@ scrape_configs:
     static_configs:
       - targets: ["watchemgo:9090"]
     metric_relabel_configs:
-      # Keep Go runtime, process (CPU/memory), and WatchEmGo timer metrics.
+      # Keep Go runtime, process (CPU/memory), and WatchEmGo metrics.
+      - source_labels: [__name__]
+        regex: "(go_goroutines|go_memstats_.*|process_cpu_seconds_total|process_resident_memory_bytes|process_virtual_memory_bytes|watchemgo_.*)"
+        action: keep
+  - job_name: "stalechecker"
+    static_configs:
+      - targets: ["stalechecker:9100"]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "(go_goroutines|go_memstats_.*|process_cpu_seconds_total|process_resident_memory_bytes|process_virtual_memory_bytes|watchemgo_.*)"
+        action: keep
+  - job_name: "alertworker"
+    static_configs:
+      - targets: ["alertworker:9200"]
+    metric_relabel_configs:
       - source_labels: [__name__]
         regex: "(go_goroutines|go_memstats_.*|process_cpu_seconds_total|process_resident_memory_bytes|process_virtual_memory_bytes|watchemgo_.*)"
         action: keep

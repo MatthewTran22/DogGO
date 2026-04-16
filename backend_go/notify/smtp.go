@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strings"
 	"time"
@@ -68,6 +69,9 @@ func (s *SMTPAlerter) SendRecoveryAlert(ctx context.Context, monitorName, toEmai
 func (s *SMTPAlerter) send(ctx context.Context, toEmail, subject, body string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("context cancelled before sending alert: %w", err)
+	}
+	if _, err := mail.ParseAddress(toEmail); err != nil {
+		return fmt.Errorf("invalid recipient email address: %w", err)
 	}
 
 	msg := fmt.Sprintf(

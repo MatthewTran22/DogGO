@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,19 +23,19 @@ import (
 // --- mock ---
 
 type mockHeartbeatQuerier struct {
-	recordHeartbeatFn         func(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
-	getUserNotificationInfoFn func(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error)
+	recordHeartbeatFn func(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
+	enqueueAlertFn    func(ctx context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error)
 }
 
 func (m *mockHeartbeatQuerier) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 	return m.recordHeartbeatFn(ctx, apiKey)
 }
 
-func (m *mockHeartbeatQuerier) GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
-	if m.getUserNotificationInfoFn != nil {
-		return m.getUserNotificationInfoFn(ctx, id)
+func (m *mockHeartbeatQuerier) EnqueueAlert(ctx context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+	if m.enqueueAlertFn != nil {
+		return m.enqueueAlertFn(ctx, arg)
 	}
-	return sqlc.GetUserNotificationInfoRow{}, nil
+	return sqlc.AlertQueue{}, nil
 }
 
 // --- helpers ---
@@ -187,68 +189,6 @@ func TestPing_EmptyBearerToken(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "invalid api_key")
 }
 
-// --- Ping + timer integration ---
-
-func TestPing_ResetsTimer(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "active")
-
-	timerMgr := newTestMgr(&mockTimerQuerier{
-		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
-			return nil
-		},
-	})
-	defer timerMgr.StopAll()
-
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return monitor, nil
-			},
-		},
-		Timers: timerMgr,
-	}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Equal(t, 1, timerMgr.Len(), "timer should be scheduled after ping")
-}
-
-func TestPing_ReactivatesDownMonitor(t *testing.T) {
-	apiKey := uuid.New()
-	// RecordHeartbeat SQL transitions down→active and sets last_ping_at.
-	// The handler receives the post-transition monitor with previous_status="down".
-	monitor := activeHeartbeatRow(apiKey, "down")
-
-	timerMgr := newTestMgr(&mockTimerQuerier{
-		updateMonitorStatusFn: func(_ context.Context, _ sqlc.UpdateMonitorStatusParams) error {
-			return nil
-		},
-	})
-	defer timerMgr.StopAll()
-
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return monitor, nil
-			},
-		},
-		Timers: timerMgr,
-	}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-
-	var body map[string]string
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
-	assert.Equal(t, "active", body["status"])
-	assert.Equal(t, 1, timerMgr.Len(), "timer should be scheduled after reactivation")
-}
-
 func TestPing_JitterAddsDelay(t *testing.T) {
 	apiKey := uuid.New()
 	monitor := activeHeartbeatRow(apiKey, "active")
@@ -375,219 +315,82 @@ func TestPing_RateLimitPerAPIKey(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
-func TestPing_NilTimers_Safe(t *testing.T) {
+// --- Alert enqueue tests ---
+
+func TestPing_EnqueuesRecoveryAlert_WhenDownToActive(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "down")
+
+	var enqueuedParams sqlc.EnqueueAlertParams
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+				return monitor, nil
+			},
+			enqueueAlertFn: func(_ context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+				enqueuedParams = arg
+				return sqlc.AlertQueue{}, nil
+			},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, monitor.ID, enqueuedParams.MonitorID)
+	assert.Equal(t, "recovery", enqueuedParams.AlertType)
+}
+
+func TestPing_NoEnqueue_WhenActiveToActive(t *testing.T) {
 	apiKey := uuid.New()
 	monitor := activeHeartbeatRow(apiKey, "active")
 
+	enqueueCalled := false
 	hb := &HeartbeatHandler{
 		Queries: &mockHeartbeatQuerier{
 			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
+			enqueueAlertFn: func(_ context.Context, _ sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+				enqueueCalled = true
+				return sqlc.AlertQueue{}, nil
+			},
 		},
-		Timers: nil, // nil-safe
 	}
 
 	w := httptest.NewRecorder()
 	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
 
 	assert.Equal(t, http.StatusOK, w.Code)
+	assert.False(t, enqueueCalled, "should not enqueue alert for active→active")
 }
 
-// --- Recovery alert tests ---
-
-func TestPing_SendsRecoveryAlert_WhenDownToActive(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "down")
-
-	alertCalled := make(chan struct {
-		name  string
-		email string
-	}, 1)
-
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return monitor, nil
-			},
-			getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
-				return sqlc.GetUserNotificationInfoRow{
-					Email:       "user@example.com",
-					NotifyEmail: true,
-				}, nil
-			},
-		},
-		Notifier: newTestNotifier(&mockAlerter{
-			sendRecoveryAlertFn: func(_ context.Context, monitorName, toEmail string) error {
-				alertCalled <- struct {
-					name  string
-					email string
-				}{monitorName, toEmail}
-				return nil
-			},
-		}),
-	}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-
-	select {
-	case got := <-alertCalled:
-		assert.Equal(t, "prod-api", got.name)
-		assert.Equal(t, "user@example.com", got.email)
-	case <-time.After(1 * time.Second):
-		t.Fatal("expected recovery alert to be sent")
-	}
-}
-
-func TestPing_NoRecoveryAlert_WhenActiveToActive(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "active")
-
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return monitor, nil
-			},
-		},
-		Notifier: newTestNotifier(&mockAlerter{
-			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
-				t.Fatal("recovery alert should not be sent for active→active")
-				return nil
-			},
-		}),
-	}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-}
-
-func TestPing_NoRecoveryAlert_WhenNoChannelsEnabled(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "down")
-	monitor.NotifyEmail = false
-
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return monitor, nil
-			},
-			getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
-				return sqlc.GetUserNotificationInfoRow{
-					Email:       "user@example.com",
-					NotifyEmail: false,
-				}, nil
-			},
-		},
-		Notifier: newTestNotifier(&mockAlerter{
-			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
-				t.Fatal("recovery alert should not be sent when no channels are enabled")
-				return nil
-			},
-		}),
-	}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-}
-
-func TestPing_RecoveryAlert_NotificationInfoError_StillReturnsOK(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "down")
-
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return monitor, nil
-			},
-			getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
-				return sqlc.GetUserNotificationInfoRow{}, fmt.Errorf("user not found")
-			},
-		},
-		Notifier: newTestNotifier(&mockAlerter{
-			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
-				t.Fatal("recovery alert should not be sent when notification info lookup fails")
-				return nil
-			},
-		}),
-	}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-}
-
-func TestPing_RecoveryAlert_SMTPError_StillReturnsOK(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "down")
-
-	alertCalled := make(chan struct{}, 1)
-
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return monitor, nil
-			},
-			getUserNotificationInfoFn: func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
-				return sqlc.GetUserNotificationInfoRow{
-					Email:       "user@example.com",
-					NotifyEmail: true,
-				}, nil
-			},
-		},
-		Notifier: newTestNotifier(&mockAlerter{
-			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
-				alertCalled <- struct{}{}
-				return fmt.Errorf("SMTP connection refused")
-			},
-		}),
-	}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-
-	select {
-	case <-alertCalled:
-		// SMTP error was handled gracefully — response still 200.
-	case <-time.After(2 * time.Second):
-		t.Fatal("expected recovery alert to be attempted")
-	}
-}
-
-func TestPing_NoRecoveryAlert_WhenPendingToActive(t *testing.T) {
+func TestPing_NoEnqueue_WhenPendingToActive(t *testing.T) {
 	apiKey := uuid.New()
 	monitor := activeHeartbeatRow(apiKey, "pending")
 
+	enqueueCalled := false
 	hb := &HeartbeatHandler{
 		Queries: &mockHeartbeatQuerier{
 			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
-		},
-		Notifier: newTestNotifier(&mockAlerter{
-			sendRecoveryAlertFn: func(_ context.Context, _, _ string) error {
-				t.Fatal("recovery alert should not be sent for pending→active")
-				return nil
+			enqueueAlertFn: func(_ context.Context, _ sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+				enqueueCalled = true
+				return sqlc.AlertQueue{}, nil
 			},
-		}),
+		},
 	}
 
 	w := httptest.NewRecorder()
 	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
 
 	assert.Equal(t, http.StatusOK, w.Code)
+	assert.False(t, enqueueCalled, "should not enqueue alert for pending→active")
 }
 
-func TestPing_RecoveryAlert_NilNotifier_NoPanic(t *testing.T) {
+func TestPing_EnqueueError_StillReturnsOK(t *testing.T) {
 	apiKey := uuid.New()
 	monitor := activeHeartbeatRow(apiKey, "down")
 
@@ -596,8 +399,10 @@ func TestPing_RecoveryAlert_NilNotifier_NoPanic(t *testing.T) {
 			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 				return monitor, nil
 			},
+			enqueueAlertFn: func(_ context.Context, _ sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+				return sqlc.AlertQueue{}, fmt.Errorf("queue insert failed")
+			},
 		},
-		Notifier: nil,
 	}
 
 	w := httptest.NewRecorder()
@@ -708,4 +513,177 @@ func TestStartLimiterSweep_StopsOnContextCancel(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("sweep goroutine did not exit after context cancellation")
 	}
+}
+
+// --- Concurrent heartbeat & recovery enqueue tests ---
+
+func TestPing_ConcurrentHeartbeats_SafeRecoveryEnqueue(t *testing.T) {
+	apiKey := uuid.New()
+	monitorID := uuid.New()
+
+	// Track whether the first RecordHeartbeat has been served. The first call
+	// returns previous_status="down" (simulating the DB's FOR UPDATE atomicity),
+	// and all subsequent calls return "active".
+	var firstServed atomic.Bool
+	var enqueueCount atomic.Int32
+
+	mock := &mockHeartbeatQuerier{
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			prevStatus := "active"
+			if firstServed.CompareAndSwap(false, true) {
+				prevStatus = "down"
+			}
+			return sqlc.RecordHeartbeatRow{
+				ID:             monitorID,
+				ApiKey:         apiKey,
+				UserID:         uuid.New(),
+				Name:           "concurrent-test",
+				IntervalSec:    60,
+				GracePeriod:    3,
+				Status:         "active",
+				LastPingAt:     pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
+				CreatedAt:      time.Now().UTC(),
+				NotifyEmail:    true,
+				PreviousStatus: prevStatus,
+			}, nil
+		},
+		enqueueAlertFn: func(_ context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+			enqueueCount.Add(1)
+			assert.Equal(t, monitorID, arg.MonitorID)
+			assert.Equal(t, "recovery", arg.AlertType)
+			return sqlc.AlertQueue{}, nil
+		},
+	}
+
+	hb := &HeartbeatHandler{Queries: mock}
+
+	const numRequests = 10
+	var wg sync.WaitGroup
+	wg.Add(numRequests)
+	codes := make([]int, numRequests)
+
+	for i := range numRequests {
+		go func(idx int) {
+			defer wg.Done()
+			w := httptest.NewRecorder()
+			hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+			codes[idx] = w.Code
+		}(i)
+	}
+	wg.Wait()
+
+	for i, code := range codes {
+		assert.Equal(t, http.StatusOK, code, "request %d should return 200", i)
+	}
+	assert.Equal(t, int32(1), enqueueCount.Load(),
+		"exactly one recovery alert should be enqueued across all concurrent requests")
+}
+
+func TestPing_ConcurrentHeartbeats_NoEnqueueWhenActive(t *testing.T) {
+	apiKey := uuid.New()
+
+	var enqueueCount atomic.Int32
+
+	mock := &mockHeartbeatQuerier{
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return activeHeartbeatRow(apiKey, "active"), nil
+		},
+		enqueueAlertFn: func(_ context.Context, _ sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+			enqueueCount.Add(1)
+			return sqlc.AlertQueue{}, nil
+		},
+	}
+
+	hb := &HeartbeatHandler{Queries: mock}
+
+	const numRequests = 10
+	var wg sync.WaitGroup
+	wg.Add(numRequests)
+	codes := make([]int, numRequests)
+
+	for i := range numRequests {
+		go func(idx int) {
+			defer wg.Done()
+			w := httptest.NewRecorder()
+			hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+			codes[idx] = w.Code
+		}(i)
+	}
+	wg.Wait()
+
+	for i, code := range codes {
+		assert.Equal(t, http.StatusOK, code, "request %d should return 200", i)
+	}
+	assert.Equal(t, int32(0), enqueueCount.Load(),
+		"no recovery alerts should be enqueued when all transitions are active→active")
+}
+
+func TestPing_RecoveryEnqueue_OnlyOnDownToActive(t *testing.T) {
+	tests := []struct {
+		name           string
+		previousStatus string
+		wantEnqueue    bool
+	}{
+		{"down→active triggers enqueue", "down", true},
+		{"active→active no enqueue", "active", false},
+		{"pending→active no enqueue", "pending", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			apiKey := uuid.New()
+			monitor := activeHeartbeatRow(apiKey, tt.previousStatus)
+
+			var enqueueCalled atomic.Bool
+			hb := &HeartbeatHandler{
+				Queries: &mockHeartbeatQuerier{
+					recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+						return monitor, nil
+					},
+					enqueueAlertFn: func(_ context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+						enqueueCalled.Store(true)
+						assert.Equal(t, monitor.ID, arg.MonitorID)
+						assert.Equal(t, "recovery", arg.AlertType)
+						return sqlc.AlertQueue{}, nil
+					},
+				},
+			}
+
+			w := httptest.NewRecorder()
+			hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, tt.wantEnqueue, enqueueCalled.Load(),
+				"enqueue called mismatch for previous_status=%q", tt.previousStatus)
+		})
+	}
+}
+
+func TestPing_EnqueueFailure_StillReturns200(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "down")
+
+	var enqueueCalled atomic.Bool
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+				return monitor, nil
+			},
+			enqueueAlertFn: func(_ context.Context, _ sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+				enqueueCalled.Store(true)
+				return sqlc.AlertQueue{}, fmt.Errorf("simulated queue failure")
+			},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code, "heartbeat should succeed even when enqueue fails")
+	assert.True(t, enqueueCalled.Load(), "enqueue should have been attempted for down→active")
+
+	var body map[string]string
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
+	assert.Equal(t, "active", body["status"])
+	assert.Equal(t, monitor.ID.String(), body["monitor_id"])
 }

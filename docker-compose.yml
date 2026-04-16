@@ -14,13 +14,41 @@ services:
     networks:
       - watchemgo-net
 
-  nginx:
-    build: ./nginx
+  # nginx:
+  #   build: ./nginx
+  #   restart: always
+  #   ports:
+  #     - "80:80"
+  #   depends_on:
+  #     - watchemgo
+  #   networks:
+  #     - watchemgo-net
+
+  stalechecker:
+    build: ./backend_go
     restart: always
-    ports:
-      - "80:80"
+    command: ["./stalechecker"]
+    env_file:
+      - backend_go/.env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
+      POLL_INTERVAL: "10s"
     depends_on:
-      - watchemgo
+      - postgres
+    networks:
+      - watchemgo-net
+
+  alertworker:
+    build: ./backend_go
+    restart: always
+    command: ["./alertworker"]
+    env_file:
+      - backend_go/.env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
+      POLL_INTERVAL: "5s"
+    depends_on:
+      - postgres
     networks:
       - watchemgo-net
 

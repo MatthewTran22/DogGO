@@ -182,6 +182,8 @@ func (h *ProviderHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodySize)
+
 	var body struct {
 		Name  string `json:"name"`
 		Email string `json:"email"`
@@ -234,6 +236,8 @@ func (h *ProviderHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) 
 		Provider:  user.Provider,
 	}); err != nil {
 		log.Printf("ProviderHandler.UpdateProfile: save session: %v", err)
+		http.Error(w, "failed to save session", http.StatusInternalServerError)
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")

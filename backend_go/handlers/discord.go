@@ -50,7 +50,8 @@ type DiscordHandler struct {
 	userGuildMu    sync.RWMutex
 	userGuildCache map[uuid.UUID]userGuildCacheEntry
 
-	refreshGroup singleflight.Group // coalesces concurrent token refreshes per user
+	refreshGroup   singleflight.Group // coalesces concurrent token refreshes per user
+	refreshBackoff sync.Map           // map[uuid.UUID]time.Time — per-user backoff after refresh failure
 }
 
 func (h *DiscordHandler) userGuildTTL() time.Duration {
@@ -134,6 +135,15 @@ func (h *DiscordHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 		// Fetch user's guilds using their OAuth token.
 		userGuilds, err = h.Client.ListUserGuilds(r.Context(), accessToken)
 		if errors.Is(err, notify.ErrDiscordUnauthorized) {
+			// Check backoff — skip refresh if we recently failed.
+			if deadline, ok := h.refreshBackoff.Load(uid); ok {
+				if time.Now().Before(deadline.(time.Time)) {
+					writeReauthRequired(w)
+					return
+				}
+				h.refreshBackoff.Delete(uid)
+			}
+
 			// Token expired — refresh via singleflight so concurrent requests
 			// for the same user coalesce into a single Discord token exchange.
 			// Without this, the second request would fail because Discord
@@ -142,10 +152,12 @@ func (h *DiscordHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 				return h.refreshAndRetry(r, uid, refreshToken)
 			})
 			if sfErr != nil {
+				h.refreshBackoff.Store(uid, time.Now().Add(30*time.Second))
 				log.Printf("discord: token refresh failed for user %s: %v", uid, sfErr)
 				writeReauthRequired(w)
 				return
 			}
+			h.refreshBackoff.Delete(uid)
 			userGuilds = v.([]notify.Guild) //nolint:errcheck // singleflight returns our type
 		} else if err != nil {
 			log.Printf("discord: failed to list user guilds: %v", err)

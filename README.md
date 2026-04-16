@@ -23,19 +23,19 @@ DogGO is a web-based service designed to monitor public and private services and
 - **OAuth login:** Users authenticate via Google, GitHub, or Discord using the `goth` library.
 - **Dashboard:** A web-based UI for creating, editing, deleting, and viewing monitors with real-time status, search, sort, and pagination.
 - **Multi-channel alerts:** Notifications on monitor down and recovery events are dispatched via Email (SMTP), Discord (bot DMs and channel messages), and Slack (per-workspace bot tokens).
-- **Per-monitor stale timers:** Each monitor gets its own in-memory timer instead of a global polling loop, enabling accurate per-monitor grace periods.
+- **DB-driven stale checking:** A dedicated `stalechecker` process polls Postgres for monitors whose grace period has expired, marking them "down" and enqueueing alerts atomically. Supports multiple concurrent instances via `FOR UPDATE SKIP LOCKED`.
 - **API key security:** Keys are shown only once on creation or rotation and never returned on read operations.
 - **CI/CD pipeline:** Automated lint, test, Docker build, canary deploy with smoke tests, and matrix rollout to multiple VMs via GitHub Actions.
 
 ### Not Yet Included
 
-- A cenrtalized database
+- A centralized database
 - Load balancing
 - An optimized monitoring core that can utilize multiple VMs
 
 ## Prerequisites
 
-- [Go](https://go.dev/dl/) v1.23+
+- [Go](https://go.dev/dl/) v1.25+
 - [Docker](https://docs.docker.com/get-docker/)
 - [Git](https://git-scm.com/downloads)
 - OAuth credentials for at least one provider (Google, GitHub, or Discord)

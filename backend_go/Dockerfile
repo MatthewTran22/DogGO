@@ -9,6 +9,8 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o watchemgo .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o smoketest ./cmd/smoketest
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o stalechecker ./cmd/stalechecker
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o alertworker ./cmd/alertworker
 
 # Runtime stage
 FROM alpine:latest
@@ -17,6 +19,8 @@ WORKDIR /app
 
 COPY --from=builder /app/watchemgo .
 COPY --from=builder /app/smoketest .
+COPY --from=builder /app/stalechecker .
+COPY --from=builder /app/alertworker .
 COPY --from=builder /app/static ./static
 
 EXPOSE 8080

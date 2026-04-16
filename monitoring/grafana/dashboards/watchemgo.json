@@ -19,28 +19,28 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Active Timers",
+      "title": "Stale Monitors Detected (rate/5m)",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "expr": "watchemgo_active_timers", "refId": "A" }],
-      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] }
+      "targets": [{ "expr": "rate(watchemgo_stale_checks_total[5m])", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] }
     },
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Timers Fired (rate/5m)",
+      "title": "Alerts Enqueued (rate/5m)",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "expr": "rate(watchemgo_timers_fired_total[5m])", "refId": "A" }],
+      "targets": [{ "expr": "rate(watchemgo_alerts_enqueued_total[5m])", "refId": "A" }],
       "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] }
     },
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Timer Retries (rate/5m)",
+      "title": "Alerts Processed (rate/5m)",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [{ "expr": "rate(watchemgo_timer_retries_total[5m])", "refId": "A" }],
+      "targets": [{ "expr": "rate(watchemgo_alerts_processed_total[5m])", "refId": "A" }],
       "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] }
     },
     {

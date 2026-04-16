@@ -11,27 +11,17 @@ let searchDebounce = null;
 let appConfig = {};
 const POLL_INTERVAL = 10000;
 
+function getCsrfToken() {
+  var match = document.cookie.match(new RegExp('(^| )__Host-csrf_token=([^;]+)'));
+  return match ? decodeURIComponent(match[2]) : '';
+}
+
 // ── Initialization ──
 
 async function init() {
   const params = new URLSearchParams(window.location.search);
-  const token = params.get('token');
-
   const linked = params.get('linked');
   const linkError = params.get('link_error');
-
-  if (token) {
-    window.history.replaceState({}, '', '/');
-    document.getElementById('login-status').textContent = 'Verifying...';
-
-    try {
-      const res = await fetch('/auth/verify?token=' + encodeURIComponent(token));
-      if (!res.ok) throw new Error('Token invalid or expired');
-    } catch {
-      document.getElementById('login-status').textContent = 'Login failed — token invalid or expired';
-      return;
-    }
-  }
 
   if (linked || linkError) {
     window.history.replaceState({}, '', '/');
@@ -77,7 +67,7 @@ function showDashboard() {
 
   document.getElementById('dash-user-name').textContent = currentUser.name || 'User';
   const avatar = document.getElementById('dash-avatar');
-  if (currentUser.avatar_url) {
+  if (currentUser.avatar_url && currentUser.avatar_url.startsWith('https://')) {
     avatar.src = currentUser.avatar_url;
     avatar.style.display = '';
   } else {
@@ -419,10 +409,10 @@ function renderServerCard(server) {
       '</div>' +
     '</div>' +
     '<div class="server-details">' +
-      '<span class="server-detail-item"><span class="server-detail-label">Interval:</span> ' + interval + '</span>' +
-      '<span class="server-detail-item"><span class="server-detail-label">Grace:</span> ' + grace + ' missed</span>' +
-      '<span class="server-detail-item"><span class="server-detail-label">Last ping:</span> <span class="last-ping-value">' + lastPing + '</span></span>' +
-      '<span class="server-detail-item"><span class="server-detail-label">Created:</span> ' + created + '</span>' +
+      '<span class="server-detail-item"><span class="server-detail-label">Interval:</span> ' + escapeHTML(interval) + '</span>' +
+      '<span class="server-detail-item"><span class="server-detail-label">Grace:</span> ' + escapeHTML(String(grace)) + ' missed</span>' +
+      '<span class="server-detail-item"><span class="server-detail-label">Last ping:</span> <span class="last-ping-value">' + escapeHTML(lastPing) + '</span></span>' +
+      '<span class="server-detail-item"><span class="server-detail-label">Created:</span> ' + escapeHTML(created) + '</span>' +
       renderNotifyBadges(server) +
     '</div>';
 
@@ -482,7 +472,7 @@ async function submitAddServer() {
   try {
     const res = await fetch('/api/servers', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
       body: JSON.stringify({
         name: name,
         interval_sec: interval,
@@ -597,7 +587,7 @@ async function confirmDeleteServer() {
   btn.textContent = 'Deleting...';
 
   try {
-    const res = await fetch('/api/servers/' + pendingDelete.id, { method: 'DELETE' });
+    const res = await fetch('/api/servers/' + pendingDelete.id, { method: 'DELETE', headers: { 'X-CSRF-Token': getCsrfToken() } });
 
     if (res.status === 401) {
       closeDeleteModal();
@@ -650,7 +640,7 @@ async function confirmRotateKey() {
   btn.textContent = 'Rotating...';
 
   try {
-    const res = await fetch('/api/servers/' + pendingRotate.id + '/rotate', { method: 'POST' });
+    const res = await fetch('/api/servers/' + pendingRotate.id + '/rotate', { method: 'POST', headers: { 'X-CSRF-Token': getCsrfToken() } });
 
     if (res.status === 401) {
       closeRotateConfirmModal();
@@ -740,7 +730,7 @@ async function submitEditServer() {
 
     const res = await fetch('/api/servers/' + pendingEdit.id, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
       body: JSON.stringify({
         name: name,
         interval_sec: interval,
@@ -1307,7 +1297,7 @@ function updateMonitorUsage(data) {
 
 function copyText(elementId) {
   const el = document.getElementById(elementId);
-  const text = el.textContent || el.innerText;
+  const text = el.dataset.fullKey || el.textContent || el.innerText;
   navigator.clipboard.writeText(text).then(function() {
     const container = el.closest('.code-block, .quickstart-code-block');
     const btn = container ? container.querySelector('.btn-copy') : null;
@@ -1402,7 +1392,7 @@ async function saveProfile() {
   try {
     var res = await fetch('/api/user', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
       body: JSON.stringify({ name: name, email: email }),
     });
     if (!res.ok) {
@@ -1510,7 +1500,7 @@ async function unlinkProvider(provider) {
   errEl.classList.remove('show');
 
   try {
-    var res = await fetch('/api/user/providers/' + encodeURIComponent(provider), { method: 'DELETE' });
+    var res = await fetch('/api/user/providers/' + encodeURIComponent(provider), { method: 'DELETE', headers: { 'X-CSRF-Token': getCsrfToken() } });
     if (res.status === 204) {
       // Clear cached data for the unlinked provider.
       if (provider === 'discord') discordGuilds = null;
@@ -1578,7 +1568,7 @@ async function confirmDeleteAccount() {
   btn.textContent = 'Deleting...';
 
   try {
-    var res = await fetch('/api/user', { method: 'DELETE' });
+    var res = await fetch('/api/user', { method: 'DELETE', headers: { 'X-CSRF-Token': getCsrfToken() } });
     if (!res.ok) {
       var text = await res.text();
       throw new Error(text || 'Failed to delete account');

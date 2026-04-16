@@ -3,6 +3,7 @@ package sqlc
 // Methods to satisfy notify.NotificationInfoLike so the notify package
 // can build AlertContext without importing sqlc.
 
+func (r GetUserNotificationInfoRow) GetMonitorName() string      { return r.MonitorName }
 func (r GetUserNotificationInfoRow) GetEmail() string            { return r.Email }
 func (r GetUserNotificationInfoRow) GetNotifyEmail() bool        { return r.NotifyEmail }
 func (r GetUserNotificationInfoRow) GetNotifyDiscord() bool      { return r.NotifyDiscord }

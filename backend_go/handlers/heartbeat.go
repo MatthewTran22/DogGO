@@ -16,7 +16,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"watchemgo/db/sqlc"
-	"watchemgo/notify"
+	"watchemgo/metrics"
 )
 
 const (
@@ -30,7 +30,7 @@ const (
 // *sqlc.Queries satisfies this interface.
 type HeartbeatQuerier interface {
 	RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
-	GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error)
+	EnqueueAlert(ctx context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error)
 }
 
 // limiterEntry pairs a rate limiter with the last time it was used.
@@ -43,9 +43,7 @@ type limiterEntry struct {
 
 type HeartbeatHandler struct {
 	Queries   HeartbeatQuerier
-	Timers    *StaleTimerManager          // nil-safe: if nil, no timers are scheduled.
-	Notifier  *notify.NotificationService // nil-safe: if nil, no recovery alerts are sent.
-	MaxJitter time.Duration               // Maximum random delay before DB write to spread thundering-herd bursts. Zero disables jitter.
+	MaxJitter time.Duration // Maximum random delay before DB write to spread thundering-herd bursts. Zero disables jitter.
 	limiters  sync.Map
 }
 
@@ -152,68 +150,22 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 	// Key is valid — create or refresh its rate limiter for subsequent requests.
 	h.touchLimiter(apiKey)
 
-	mon := rowToMonitor(row)
-
-	if h.Timers != nil {
-		h.Timers.ScheduleFromMonitor(mon)
-	}
-
 	if row.PreviousStatus == "down" {
-		h.sendRecoveryAlert(mon)
+		enqCtx, enqCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer enqCancel()
+		if _, err := h.Queries.EnqueueAlert(enqCtx, sqlc.EnqueueAlertParams{
+			MonitorID: row.ID,
+			AlertType: "recovery",
+		}); err != nil {
+			log.Printf("ERROR heartbeat: failed to enqueue recovery alert for monitor %s — alert lost: %v", row.ID, err)
+			metrics.AlertsEnqueueFailedTotal.WithLabelValues("recovery").Inc()
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
-		"status":     mon.Status,
-		"monitor_id": mon.ID.String(),
+		"status":     row.Status,
+		"monitor_id": row.ID.String(),
 	})
-}
-
-// rowToMonitor converts a RecordHeartbeatRow to a Monitor for use with
-// ScheduleFromMonitor and other code that expects sqlc.Monitor.
-func rowToMonitor(r sqlc.RecordHeartbeatRow) sqlc.Monitor {
-	return sqlc.Monitor{
-		ID:               r.ID,
-		ApiKey:           r.ApiKey,
-		UserID:           r.UserID,
-		Name:             r.Name,
-		IntervalSec:      r.IntervalSec,
-		GracePeriod:      r.GracePeriod,
-		Status:           r.Status,
-		LastPingAt:       r.LastPingAt,
-		CreatedAt:        r.CreatedAt,
-		NotifyEmail:      r.NotifyEmail,
-		NotifyDiscord:    r.NotifyDiscord,
-		DiscordChannelID: r.DiscordChannelID,
-		NotifySlack:      r.NotifySlack,
-		SlackChannelID:   r.SlackChannelID,
-		SlackWorkspaceID: r.SlackWorkspaceID,
-	}
-}
-
-// sendRecoveryAlert looks up the monitor owner's notification info and sends
-// a recovery notification to all enabled channels. Errors are logged but not
-// retried — best-effort delivery.
-// The FROM subquery in RecordHeartbeat uses SELECT ... FOR UPDATE to lock the row,
-// preventing concurrent heartbeats from both reading previous_status="down"
-// and sending duplicate recovery alerts.
-//
-// Uses a detached context (not the request context) so that the DB lookup
-// and alert sends are not cancelled when the HTTP client disconnects.
-func (h *HeartbeatHandler) sendRecoveryAlert(mon sqlc.Monitor) {
-	if h.Notifier == nil {
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	info, err := h.Queries.GetUserNotificationInfo(ctx, mon.ID)
-	if err != nil {
-		log.Printf("heartbeat: recovery alert: failed to get notification info for monitor %s: %v", mon.ID, err)
-		return
-	}
-
-	h.Notifier.SendRecoveryAlert(ctx, notify.NewAlertContext(mon.Name, info))
 }
 
 // parseBearer extracts a UUID from the "Authorization: Bearer <uuid>" header.

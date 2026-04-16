@@ -5,27 +5,41 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// Timer metrics — instrumented by StaleTimerManager in handlers/timers.go.
+// Stale checker metrics — instrumented by the stalechecker process.
 
-// ActiveTimers tracks the current number of scheduled stale timers.
-var ActiveTimers = promauto.NewGauge(prometheus.GaugeOpts{
+// StaleChecksTotal counts stale monitors detected and marked as down.
+var StaleChecksTotal = promauto.NewCounter(prometheus.CounterOpts{
 	Namespace: "watchemgo",
-	Name:      "active_timers",
-	Help:      "Number of currently scheduled stale-check timers.",
+	Name:      "stale_checks_total",
+	Help:      "Total monitors detected as stale and marked down.",
 })
 
-// TimersFired counts the total number of timers that fired and successfully
-// marked a monitor as down.
-var TimersFired = promauto.NewCounter(prometheus.CounterOpts{
-	Namespace: "watchemgo",
-	Name:      "timers_fired_total",
-	Help:      "Total timers that fired and marked a monitor as down.",
-})
+// Alert queue metrics — instrumented by stalechecker and alertworker processes.
 
-// TimerRetries counts the total number of retry attempts after a failed
-// UpdateMonitorStatus call in a timer callback.
-var TimerRetries = promauto.NewCounter(prometheus.CounterOpts{
+// AlertsEnqueuedTotal counts alerts added to the queue, labeled by alert_type.
+var AlertsEnqueuedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "watchemgo",
-	Name:      "timer_retries_total",
-	Help:      "Total retry attempts for failed timer DB updates.",
+	Name:      "alerts_enqueued_total",
+	Help:      "Total alerts enqueued for processing.",
+}, []string{"alert_type"})
+
+// AlertsProcessedTotal counts alerts successfully processed, labeled by alert_type.
+var AlertsProcessedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "watchemgo",
+	Name:      "alerts_processed_total",
+	Help:      "Total alerts successfully processed.",
+}, []string{"alert_type"})
+
+// AlertsEnqueueFailedTotal counts alerts that failed to enqueue (alert silently lost).
+var AlertsEnqueueFailedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "watchemgo",
+	Name:      "alerts_enqueue_failed_total",
+	Help:      "Total alerts that failed to enqueue (monitor marked down but alert lost).",
+}, []string{"alert_type"})
+
+// AlertsFailedTotal counts alerts that exhausted retries.
+var AlertsFailedTotal = promauto.NewCounter(prometheus.CounterOpts{
+	Namespace: "watchemgo",
+	Name:      "alerts_failed_total",
+	Help:      "Total alerts that failed after exhausting retries.",
 })
