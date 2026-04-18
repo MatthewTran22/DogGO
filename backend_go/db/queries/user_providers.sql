@@ -17,6 +17,11 @@ WHERE user_id = $1;
 SELECT access_token, refresh_token FROM user_providers
 WHERE user_id = $1 AND provider = 'discord';
 
+-- name: GetProviderTokens :one
+-- This query introduces technical debt because both GetDiscordTokens and the query below may retrieve Discord tokens. Please create a PR to address this in the future
+SELECT access_token, refresh_token FROM user_providers
+WHERE user_id = $1 AND provider = $2;
+
 -- name: UpdateProviderTokens :exec
 UPDATE user_providers
 SET access_token = $3, refresh_token = $4

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -74,6 +75,11 @@ func main() {
 	defer sweepCancel()
 	hb.StartLimiterSweep(sweepCtx)
 
+	// Server-scoped tracker for goroutines handlers spawn for fire-and-forget
+	// background work. Drained during graceful shutdown so SIGTERM doesn't
+	// orphan in-flight upstream calls (e.g. OAuth token revocation).
+	var bgTasks sync.WaitGroup
+
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -113,7 +119,7 @@ func main() {
 	}
 	mux.HandleFunc("GET /api/discord/channels", auth.RequireUser(discord.ListChannels))
 
-	providers := &handlers.ProviderHandler{Queries: queries, Discord: discord}
+	providers := &handlers.ProviderHandler{Queries: queries, Discord: discord, BgTasks: &bgTasks}
 	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
 	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
 	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))
@@ -176,6 +182,17 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("Shutdown error: %v", err)
 	}
+
+	// Drain handler-spawned background goroutines, bounded by the remaining
+	// shutdown budget so a hung upstream can't wedge the process forever.
+	done := make(chan struct{})
+	go func() { bgTasks.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-shutdownCtx.Done():
+		log.Println("Shutdown: background tasks did not finish in time")
+	}
+
 	shutdownCancel()
 	log.Println("Server stopped")
 }
@@ -332,13 +349,7 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.
 			return
 		}
 
-		// Store Discord OAuth tokens (encrypted) for the channel picker.
-		if gothUser.Provider == "discord" && gothUser.AccessToken != "" && discord != nil {
-			if err := discord.StoreTokens(r.Context(), dbUser.ID, gothUser.AccessToken, gothUser.RefreshToken); err != nil {
-				log.Printf("failed to store discord tokens for user %s: %v", dbUser.ID, err)
-				// Non-fatal: user can still log in, channel picker will prompt re-auth.
-			}
-		}
+		storeOAuthTokens(r.Context(), pool, discord, dbUser.ID, gothUser)
 
 		// Use DB values for name/email (user may have edited them in settings).
 		// Fall back to OAuth values for new accounts where DB fields match OAuth.
@@ -380,11 +391,11 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 		// Provider is already linked to someone.
 		if existing.ID == userID {
 			// Already linked to this user — no-op, just redirect.
-			http.Redirect(w, r, "/?linked="+gothUser.Provider, http.StatusTemporaryRedirect)
+			http.Redirect(w, r, handlers.LinkRedirectURL(w, r,"/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
 			return
 		}
 		// Linked to a different user — conflict.
-		http.Redirect(w, r, "/?link_error=provider_taken", http.StatusTemporaryRedirect)
+		http.Redirect(w, r, handlers.LinkRedirectURL(w, r,"/?link_error=provider_taken"), http.StatusTemporaryRedirect)
 		return
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -404,23 +415,46 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 		return
 	}
 
-	// Store Discord OAuth tokens (encrypted) for the channel picker.
-	if gothUser.Provider == "discord" && gothUser.AccessToken != "" && discord != nil {
-		if err := discord.StoreTokens(ctx, userID, gothUser.AccessToken, gothUser.RefreshToken); err != nil {
-			log.Printf("failed to store discord tokens for user %s: %v", userID, err)
+	storeOAuthTokens(ctx, pool, discord, userID, gothUser)
+
+	http.Redirect(w, r, handlers.LinkRedirectURL(w, r,"/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
+}
+
+// storeOAuthTokens encrypts and persists OAuth tokens for providers that need
+// them. Discord tokens enable channel picker guild filtering; GitHub tokens
+// enable upstream grant revocation on unlink.
+func storeOAuthTokens(ctx context.Context, pool *pgxpool.Pool, discord *handlers.DiscordHandler, uid uuid.UUID, gothUser goth.User) {
+	if gothUser.AccessToken == "" {
+		return
+	}
+	switch gothUser.Provider {
+	case "discord":
+		if discord != nil {
+			if err := discord.StoreTokens(ctx, uid, gothUser.AccessToken, gothUser.RefreshToken); err != nil {
+				log.Printf("failed to store discord tokens for user %s: %v", uid, err)
+			}
+		}
+	case "github":
+		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, "github", gothUser.AccessToken); err != nil {
+			log.Printf("failed to store github tokens for user %s: %v", uid, err)
+		}
+	case "google":
+		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, "google", gothUser.AccessToken); err != nil {
+			log.Printf("failed to store google tokens for user %s: %v", uid, err)
 		}
 	}
-
-	http.Redirect(w, r, "/?linked="+gothUser.Provider, http.StatusTemporaryRedirect)
 }
 
 func beginAuthHandler(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
+	// If the link flow was initiated from the monitors page, stash a
+	// short-lived cookie so the callback knows where to send the user.
+	handlers.SetLinkReturnTo(w, r.URL.Query().Get("return_to"))
 	// Clear any cached OAuth session for this provider so gothic always
 	// starts a fresh redirect. Without this, gothic reuses stale OAuth
 	// data after unlink→re-link flows.
 	_ = gothic.Logout(w, withProvider(r, provider))
-	gothic.BeginAuthHandler(w, withProvider(r, provider))
+	gothic.BeginAuthHandler(&handlers.ConsentRewriter{ResponseWriter: w}, withProvider(r, provider))
 }
 
 func meHandler(w http.ResponseWriter, r *http.Request) {

@@ -135,7 +135,7 @@ func TestSlackCallback_Success(t *testing.T) {
 	h.Callback(rec, req)
 
 	assert.Equal(t, http.StatusTemporaryRedirect, rec.Code)
-	assert.Equal(t, "/", rec.Header().Get("Location"))
+	assert.Equal(t, "/?linked=slack", rec.Header().Get("Location"))
 	assert.Equal(t, testUserID, storedParams.UserID)
 	assert.Equal(t, "T12345", storedParams.TeamID)
 	assert.Equal(t, "Test Workspace", storedParams.TeamName)

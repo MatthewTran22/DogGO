@@ -28,6 +28,16 @@ func InitAuth() {
 
 	gothic.Store = store
 
+	googleProvider := google.New(
+		os.Getenv("GOOGLE_CLIENT_ID"),
+		os.Getenv("GOOGLE_CLIENT_SECRET"),
+		os.Getenv("GOOGLE_CALLBACK_URL"),
+		"email", "profile",
+	)
+	// Force Google to re-show the consent screen on every /auth/google so
+	// that an unlink → re-link round-trip always hits a real auth page
+	// instead of silently reusing the prior grant.
+	googleProvider.SetPrompt("consent")
 	if os.Getenv("GOOGLE_CLIENT_ID") == "" || os.Getenv("GOOGLE_CLIENT_SECRET") == "" {
 		log.Println("WARNING: Google OAuth credentials not configured")
 	}
@@ -39,12 +49,7 @@ func InitAuth() {
 	}
 
 	goth.UseProviders(
-		google.New(
-			os.Getenv("GOOGLE_CLIENT_ID"),
-			os.Getenv("GOOGLE_CLIENT_SECRET"),
-			os.Getenv("GOOGLE_CALLBACK_URL"),
-			"email", "profile",
-		),
+		googleProvider,
 		github.New(
 			os.Getenv("GH_CLIENT_ID"),
 			os.Getenv("GH_CLIENT_SECRET"),

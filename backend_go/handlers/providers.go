@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,6 +17,7 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
+	"watchemgo/encrypt"
 )
 
 const (
@@ -28,6 +31,7 @@ var emailRegex = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 // *sqlc.Queries satisfies this interface.
 type ProviderQuerier interface {
 	GetProvidersByUserID(ctx context.Context, userID uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error)
+	GetProviderTokens(ctx context.Context, arg sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error)
 	UnlinkProvider(ctx context.Context, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (sqlc.User, error)
 	UpdateUserProfile(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error)
@@ -38,6 +42,7 @@ type ProviderQuerier interface {
 type ProviderHandler struct {
 	Queries ProviderQuerier
 	Discord *DiscordHandler // nil-safe: if nil, no Discord cache to invalidate.
+	BgTasks *sync.WaitGroup // nil-safe: if nil, skip tracking (tests).
 }
 
 // validProviders is the set of OAuth providers the system supports.
@@ -98,6 +103,19 @@ func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Fetch the stored OAuth token BEFORE deleting the row so we can revoke
+	// the grant at the upstream provider afterwards. This forces a real
+	// consent screen on the next re-link instead of a silent re-authorization
+	// with the same cached token.
+	tokens, tokErr := h.Queries.GetProviderTokens(r.Context(), sqlc.GetProviderTokensParams{
+		UserID:   userID,
+		Provider: provider,
+	})
+	if tokErr != nil {
+		// Not fatal — if we can't read the token we still unlink locally.
+		log.Printf("ProviderHandler.Unlink: fetch tokens: %v", tokErr)
+	}
+
 	result, err := h.Queries.UnlinkProvider(r.Context(), sqlc.UnlinkProviderParams{
 		UserID:   userID,
 		Provider: provider,
@@ -126,6 +144,43 @@ func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 
 		http.Error(w, "provider not linked", http.StatusNotFound)
 		return
+	}
+
+	// Best-effort upstream revocation: decrypt the stored access token and
+	// call the provider's revoke endpoint. Failures are logged but do not
+	// fail the unlink request — the DB row is already gone. Fire-and-forget
+	// so the handler returns immediately; graceful shutdown drains BgTasks
+	// before exiting so SIGTERM doesn't orphan the HTTP call mid-flight.
+	if tokErr == nil && tokens.AccessToken.Valid && tokens.AccessToken.String != "" {
+		if h.BgTasks != nil {
+			h.BgTasks.Add(1)
+		}
+		go func(provider string, encryptedToken string) {
+			if h.BgTasks != nil {
+				defer h.BgTasks.Done()
+			}
+			plaintext, decErr := encrypt.DecryptNoTTL(encryptedToken)
+			if decErr != nil {
+				log.Printf("ProviderHandler.Unlink: decrypt token: %v", decErr)
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if revErr := auth.RevokeProviderToken(ctx, provider, string(plaintext)); revErr != nil {
+				log.Printf("ProviderHandler.Unlink: upstream revoke: %v", revErr)
+			}
+		}(provider, tokens.AccessToken.String)
+	}
+
+	// Clear the gothic session cookie for this specific provider so the
+	// browser no longer carries stale OAuth state that would let the next
+	// re-link skip the consent screen.
+	r2 := r.Clone(r.Context())
+	q := r2.URL.Query()
+	q.Set("provider", provider)
+	r2.URL.RawQuery = q.Encode()
+	if logoutErr := gothic.Logout(w, r2); logoutErr != nil {
+		log.Printf("ProviderHandler.Unlink: gothic logout: %v", logoutErr)
 	}
 
 	// Invalidate backend caches for the unlinked provider.
