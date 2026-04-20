@@ -86,7 +86,8 @@ func main() {
 	}
 	rdb := redis.NewClient(opts)
 
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		_ = rdb.Close()
 		log.Fatalf("Failed to connect to Redis: %v", err)
