@@ -71,6 +71,7 @@ type GetProviderTokensRow struct {
 	RefreshToken pgtype.Text `json:"refresh_token"`
 }
 
+// This query introduces technical debt because both GetDiscordTokens and the query below may retrieve Discord tokens. Please create a PR to address this in the future
 func (q *Queries) GetProviderTokens(ctx context.Context, arg GetProviderTokensParams) (GetProviderTokensRow, error) {
 	row := q.db.QueryRow(ctx, getProviderTokens, arg.UserID, arg.Provider)
 	var i GetProviderTokensRow

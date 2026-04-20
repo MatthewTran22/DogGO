@@ -17,7 +17,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 ## Process Architecture
 
-The system runs as 3 independent processes sharing a PostgreSQL database:
+The system runs as 4 independent processes sharing a PostgreSQL database:
 
 ### 1. `watchemgo` (main HTTP server)
 
@@ -27,7 +27,7 @@ The user-facing web server. Handles OAuth login, server CRUD, channel pickers, h
 - **Metrics port:** `METRICS_PORT` env var (default `9090`) — Prometheus metrics at `/metrics`
 - **Migrations:** Runs `db.RunMigrations()` on startup
 - **Key env vars:** `SESSION_SECRET` (also used by `encrypt.Init()` as fallback), `DATABASE_URL`, `ENCRYPT_KEY` (optional override), OAuth provider credentials (`GOOGLE_*`, `GH_*`, `DISCORD_*`, `SLACK_*`)
-- **Graceful shutdown:** On SIGINT/SIGTERM, cancels the rate-limiter sweep goroutine, shuts down the metrics server, then drains HTTP requests via `srv.Shutdown()`, then closes the DB pool.
+- **Graceful shutdown:** On SIGINT/SIGTERM, shuts down the metrics server, then drains HTTP requests via `srv.Shutdown()`, then closes the DB pool.
 
 ### 2. `stalechecker` (`cmd/stalechecker/main.go`)
 
@@ -52,6 +52,20 @@ A headless worker that consumes the `alert_queue` table and dispatches notificat
 - **Stale processing recovery:** Each tick runs `ArchiveStaleProcessingFailed` (archives exhausted-retry alerts stuck in `processing` for >5 min) and `ResetStaleProcessingToRetry` (resets retryable alerts stuck in `processing` back to `pending`).
 - **No migrations:** Waits for schema readiness via `db.WaitForReady()` (60s timeout) instead of running migrations itself
 
+### 4. `ratelimiter` (`cmd/ratelimiter/main.go`)
+
+A standalone reverse proxy that rate-limits heartbeat requests using a Postgres-backed sliding window before forwarding to the main watchemgo server. Nginx routes `/api/heartbeat` to this service; all other traffic goes directly to watchemgo.
+
+- **Port:** `PORT` env var (default `8081`)
+- **Metrics port:** `METRICS_PORT` env var (default `9300`) — exposes `watchemgo_ratelimit_checks_total`, `watchemgo_ratelimit_exceeded_total`, `watchemgo_ratelimit_forwarded_total`
+- **Upstream:** `UPSTREAM_URL` env var (default `http://watchemgo:8080`)
+- **Rate limit:** `RATE_LIMIT` env var (default `10` requests per minute per API key)
+- **Key hashing:** Bearer tokens are SHA-256 hashed before storage — raw API keys never stored in the rate limit table
+- **Sliding window:** 1-minute buckets via `date_trunc('minute', now())`. Atomic upsert+check in single DB round-trip (`INSERT ... ON CONFLICT ... RETURNING request_count`)
+- **Fail-open:** On DB error, requests are forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues)
+- **Background cleanup:** Sweeps expired rate limit windows every 1 minute
+- **No migrations:** Waits for schema readiness via `db.WaitForReady()` (60s timeout) instead of running migrations itself
+
 ### Shared Worker Scaffolding (`workerutil/workerutil.go`)
 
 Both `stalechecker` and `alertworker` use the `workerutil.Run()` function, which provides the common lifecycle: environment validation (`DATABASE_URL` required), DB connection, schema readiness wait, metrics server startup, signal handling (SIGINT/SIGTERM), and the ticker loop. Each worker supplies a `Config` with its name, default poll interval, default metrics port, and a `Setup` function that returns the per-tick callback.
@@ -60,7 +74,7 @@ Both `stalechecker` and `alertworker` use the `workerutil.Run()` function, which
 
 ## Database Schema
 
-Eight tables, defined in `backend_go/db/migrations/`:
+Nine tables, defined in `backend_go/db/migrations/`:
 
 ### `users` — created on first OAuth login
 
@@ -165,6 +179,19 @@ Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rota
 - **Unique constraint:** `(user_id, team_id)` — one installation per workspace per user
 - **Multi-workspace:** A single user can install the bot in multiple Slack workspaces. Each workspace gets its own bot token. The `GetUserNotificationInfo` query joins `slack_installations` via `monitors.slack_workspace_id` to look up the correct per-workspace token for alerts.
 - **Migration 000008:** Migrated existing Slack data from `user_providers` (provider=`slack`) into this table, then removed Slack entries from `user_providers`.
+
+### `rate_limits` — Postgres-backed rate limiting for heartbeat endpoint
+
+| Column | Type | Purpose |
+|---|---|---|
+| `key_hash` | `BYTEA` (PK) | SHA-256 hash of the Bearer token (raw API keys never stored) |
+| `window_start` | `TIMESTAMPTZ` (PK) | Start of the 1-minute sliding window bucket (`date_trunc('minute', now())`) |
+| `request_count` | `INTEGER` (default 1) | Number of requests in this window |
+
+- **Primary key:** `(key_hash, window_start)` — one row per key per minute
+- **Index:** `idx_rate_limits_window` on `window_start` for efficient cleanup
+- **Cleanup:** Expired windows (older than 5 minutes) are swept every 1 minute by the ratelimiter process
+- **Shared state:** Unlike in-memory rate limiting, all instances share the same Postgres state — rate limits are enforced across all VMs
 
 ### Multi-Server Per User
 
@@ -301,12 +328,14 @@ backend_go/
 │   │   └── main.go          # Post-deployment smoke test binary (15 endpoint checks)
 │   ├── stalechecker/
 │   │   └── main.go          # DB-driven stale monitor checker — polls for expired trigger_at, marks "down", enqueues alerts. Metrics on :9100
-│   └── alertworker/
-│       └── main.go          # Alert queue consumer — dispatches notifications via NotificationService (email/Discord/Slack). Metrics on :9200
+│   ├── alertworker/
+│   │   └── main.go          # Alert queue consumer — dispatches notifications via NotificationService (email/Discord/Slack). Metrics on :9200
+│   └── ratelimiter/
+│       └── main.go          # Heartbeat rate limiter reverse proxy — Postgres-backed sliding window, forwards to watchemgo. Metrics on :9300
 ├── workerutil/
 │   └── workerutil.go        # Shared worker scaffolding (DB connect, schema readiness wait, ticker loop, signal handling, metrics server)
 ├── metrics/
-│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alerts_enqueue_failed_total)
+│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alerts_enqueue_failed_total, ratelimit_checks_total, ratelimit_exceeded_total, ratelimit_forwarded_total)
 │   └── server.go            # Dedicated Prometheus /metrics HTTP server (ServeMetrics)
 ├── auth/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord)
@@ -318,13 +347,14 @@ backend_go/
 ├── db/
 │   ├── pool.go              # pgxpool.Pool connection helper + WaitForReady (schema readiness polling for workers)
 │   ├── migrate.go           # Embedded migrations via golang-migrate
-│   ├── migrations/          # SQL migration files (000001-000010)
+│   ├── migrations/          # SQL migration files (000001-000012)
 │   │   ├── ...
 │   │   ├── 000009_alert_queue_and_trigger.{up,down}.sql  # trigger_at column + alert_queue table
 │   │   └── 000010_alert_history.{up,down}.sql            # alert_history table
 │   ├── queries/             # SQL query files for sqlc codegen
 │   │   ├── monitors.sql     # Monitor CRUD, stale detection (FindMarkStaleAndEnqueueAlerts), heartbeat, usage
 │   │   ├── alert_queue.sql  # Alert queue operations (enqueue, dequeue, complete, retry, fail, stale recovery)
+│   │   ├── rate_limits.sql  # Rate limit queries (upsert+check sliding window, cleanup expired windows)
 │   │   ├── users.sql        # User queries
 │   │   ├── user_providers.sql  # Provider linking queries
 │   │   └── slack_installations.sql  # Slack workspace queries
@@ -343,7 +373,7 @@ backend_go/
 ├── handlers/
 │   ├── servers.go           # Server CRUD + key rotation (ServerHandler struct, Querier interface)
 │   ├── servers_test.go      # Handler unit tests (mock Querier)
-│   ├── heartbeat.go         # Heartbeat endpoint (HeartbeatHandler, HeartbeatQuerier interface, recovery alert enqueueing, rate limiting)
+│   ├── heartbeat.go         # Heartbeat endpoint (HeartbeatHandler, HeartbeatQuerier interface, recovery alert enqueueing)
 │   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier, recovery alert enqueueing tests)
 │   ├── providers.go         # Account provider management (ProviderHandler, list/unlink providers)
 │   ├── providers_test.go    # Provider handler unit tests (list, unlink, last-provider guard, disambiguation)

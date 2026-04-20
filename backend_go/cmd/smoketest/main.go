@@ -35,6 +35,7 @@ func main() {
 	metricsURL := os.Getenv("SMOKE_METRICS_URL")
 	stalecheckerURL := os.Getenv("SMOKE_STALECHECKER_URL")
 	alertworkerURL := os.Getenv("SMOKE_ALERTWORKER_URL")
+	ratelimiterURL := os.Getenv("SMOKE_RATELIMITER_URL")
 
 	tests := []smokeTest{
 		// --- Infrastructure ---
@@ -137,13 +138,21 @@ func main() {
 			ExpectStatus:       200,
 			ExpectBodyContains: "go_goroutines",
 		},
+		{
+			Name:               "metrics-ratelimiter",
+			Method:             "GET",
+			URL:                ratelimiterURL + "/metrics",
+			ExpectStatus:       200,
+			ExpectBodyContains: "go_goroutines",
+		},
 	}
 
 	fmt.Println("=== DogGO Smoke Tests ===")
 	fmt.Printf("Base URL:         %s\n", baseURL)
 	fmt.Printf("Metrics URL:      %s\n", metricsURL)
 	fmt.Printf("Stalechecker URL: %s\n", stalecheckerURL)
-	fmt.Printf("Alertworker URL:  %s\n\n", alertworkerURL)
+	fmt.Printf("Alertworker URL:  %s\n", alertworkerURL)
+	fmt.Printf("Ratelimiter URL:  %s\n\n", ratelimiterURL)
 
 	// Wait for readiness before running the full suite.
 	if err := waitForReady(baseURL+"/health/ready", 60*time.Second); err != nil {

@@ -52,6 +52,23 @@ services:
     networks:
       - watchemgo-net
 
+  ratelimiter:
+    build: ./backend_go
+    restart: always
+    command: ["./ratelimiter"]
+    env_file:
+      - backend_go/.env
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
+      UPSTREAM_URL: "http://watchemgo:8080"
+    ports:
+      - "8081:8081"
+    depends_on:
+      - postgres
+      - watchemgo
+    networks:
+      - watchemgo-net
+
   postgres:
     image: postgres:17-alpine
     restart: always

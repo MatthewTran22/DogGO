@@ -71,9 +71,6 @@ func main() {
 		Queries:   queries,
 		MaxJitter: 5 * time.Second,
 	}
-	sweepCtx, sweepCancel := context.WithCancel(context.Background())
-	defer sweepCancel()
-	hb.StartLimiterSweep(sweepCtx)
 
 	// Server-scoped tracker for goroutines handlers spawn for fire-and-forget
 	// background work. Drained during graceful shutdown so SIGTERM doesn't
@@ -171,9 +168,6 @@ func main() {
 	<-sigChan
 
 	log.Println("Shutting down gracefully...")
-
-	// Stop the rate-limiter sweep goroutine.
-	sweepCancel()
 
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := metricsSrv.Shutdown(shutdownCtx); err != nil {

@@ -19,9 +19,20 @@
 
 ## Heartbeat & Monitoring
 - `POST /api/heartbeat` — unauthenticated, API key via `Authorization: Bearer <uuid>` header (not in URL path — keeps keys out of logs).
+- **Rate limiting handled by the `ratelimiter` proxy** (see below) — not in the heartbeat handler itself. Nginx routes `/api/heartbeat` to the ratelimiter, which checks a Postgres-backed sliding window before forwarding to watchemgo.
 - `api_key` only returned on Create and Rotate. List/Get/Update use `monitorResponse` which omits `api_key`.
 - `RecordHeartbeat` uses `UPDATE ... FROM (subquery)` to capture `previous_status` before update. (see gotchas.md for CTE-in-RETURNING caveat)
 - Recovery alert enqueued when `previous_status == "down"`.
+
+## Rate Limiter Proxy (ratelimiter process)
+- Standalone reverse proxy (`cmd/ratelimiter/`) sitting between nginx and watchemgo for heartbeat traffic only.
+- **Flow:** `nginx → ratelimiter:8081 → watchemgo:8080` (heartbeat only). All other traffic goes directly `nginx → watchemgo:8080`.
+- **Postgres-backed sliding window:** `rate_limits` table keyed by `(key_hash, window_start)`. `key_hash` is `SHA-256(bearer_token)` stored as 32-byte `BYTEA` — raw API keys never stored in the rate limit table.
+- **Atomic upsert+check:** `INSERT ... ON CONFLICT ... DO UPDATE SET request_count = request_count + 1 RETURNING request_count`. Single DB round-trip per request.
+- **1-minute window buckets:** `window_start = date_trunc('minute', now())`. Default limit: 10 requests/minute per API key (configurable via `RATE_LIMIT` env var).
+- **Fail-open on DB error:** If the rate limit DB call fails, the request is forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues).
+- **Background cleanup:** Goroutine sweeps expired `rate_limits` rows every 1 minute (`CleanupOldRateLimits` deletes windows older than 5 minutes).
+- **Shared state across instances:** Unlike the old in-memory approach, all VMs share the same Postgres rate limit state — a key flooding one VM is rate-limited across all.
 
 ## DB-Driven Stale Checking (stalechecker process)
 - Replaced in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers).
@@ -78,7 +89,7 @@
 ## CI/CD & Deployment
 - Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests, no auto-rollback).
 - Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM).
-- `utilities.yml` reusable workflow: accepts `image_prefix` and `rollback_on_failure` inputs. Deploys watchemgo + stalechecker + alertworker + nginx + optional monitoring stack (Prometheus + Grafana).
+- `utilities.yml` reusable workflow: accepts `image_prefix` and `rollback_on_failure` inputs. Deploys watchemgo + stalechecker + alertworker + ratelimiter + nginx + optional monitoring stack (Prometheus + Grafana).
 - Path filters: CI runs only when `backend_go/**`, `nginx/**`, `db/**`, or `.github/workflows/**` changes.
 - `concurrency` group prevents overlapping deploys.
 - Firewall rules in DOCKER-USER iptables chain restrict monitoring ports (9090, 9091, 3000) to internal + monitoring VM only.
@@ -88,6 +99,7 @@
 - **nginx** — SSL termination + reverse proxy (ports 80, 443)
 - **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
 - **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
+- **ratelimiter** — reverse proxy for heartbeat rate limiting via Postgres sliding window (port 8081 internal, 9300 Prometheus metrics)
 - **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
 - **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)
 - **grafana** — dashboards (port 3000 external, only on deploy_monitoring VMs)
