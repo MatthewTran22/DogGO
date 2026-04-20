@@ -10,7 +10,9 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/joho/godotenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -169,6 +171,34 @@ func TestHeartbeatHandler_FailOpen_ForwardsOnDBError(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code, "should forward to upstream on DB error")
 	assert.Contains(t, w.Body.String(), "monitor_id")
 	assert.Equal(t, int32(1), calls.Load(), "upstream should be called exactly once")
+}
+
+func TestRunCleanup_StopsOnContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// runCleanup uses cleanupInterval (1 min) ticker, but we cancel
+		// immediately so it should exit via ctx.Done() without ticking.
+		runCleanup(ctx, &mockRateLimitCleaner{})
+	}()
+
+	cancel()
+
+	select {
+	case <-done:
+		// Goroutine exited after cancellation — success.
+	case <-time.After(2 * time.Second):
+		t.Fatal("runCleanup goroutine did not exit after context cancellation")
+	}
+}
+
+// mockRateLimitCleaner implements rateLimitCleaner for unit tests.
+type mockRateLimitCleaner struct{}
+
+func (m *mockRateLimitCleaner) CleanupOldRateLimits(_ context.Context) (pgconn.CommandTag, error) {
+	return pgconn.NewCommandTag("DELETE 0"), nil
 }
 
 // ---------------------------------------------------------------------------

@@ -138,13 +138,16 @@ func main() {
 			ExpectStatus:       200,
 			ExpectBodyContains: "go_goroutines",
 		},
-		{
+	}
+
+	if ratelimiterURL != "" {
+		tests = append(tests, smokeTest{
 			Name:               "metrics-ratelimiter",
 			Method:             "GET",
 			URL:                ratelimiterURL + "/metrics",
 			ExpectStatus:       200,
 			ExpectBodyContains: "go_goroutines",
-		},
+		})
 	}
 
 	fmt.Println("=== DogGO Smoke Tests ===")

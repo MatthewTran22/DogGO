@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"watchemgo/db"
 	"watchemgo/db/sqlc"
 	"watchemgo/metrics"
@@ -189,8 +191,13 @@ func parseBearer(r *http.Request) (string, bool) {
 	return token, true
 }
 
+// rateLimitCleaner is the interface used by runCleanup. *sqlc.Queries satisfies it.
+type rateLimitCleaner interface {
+	CleanupOldRateLimits(ctx context.Context) (pgconn.CommandTag, error)
+}
+
 // runCleanup periodically deletes expired rate limit windows from the database.
-func runCleanup(ctx context.Context, queries *sqlc.Queries) {
+func runCleanup(ctx context.Context, queries rateLimitCleaner) {
 	ticker := time.NewTicker(cleanupInterval)
 	defer ticker.Stop()
 
