@@ -4,12 +4,12 @@
 
 **WatchEmGo** is a server monitoring system using a heartbeat/dead-man's-switch pattern. Registered servers must ping WatchEmGo within a configurable interval. If a server goes silent, the system sends alert notifications. Domain: doggo.ink. Go 1.25 with Go 1.22+ ServeMux pattern matching (`r.PathValue()`). OAuth via goth/gothic (Google, GitHub, Discord). AES-256-GCM encryption via `encrypt` package. Docker deployment on 3 VMs via GitHub Actions.
 
-**Architecture:** 4 processes (watchemgo, stalechecker, alertworker, ratelimiter) sharing one Postgres DB, migrations, sqlc queries, and encrypt layer. See `.claude/rules/architecture.md` for details; env vars table below for ports and intervals.
+**Architecture:** 4 processes (watchemgo, stalechecker, alertworker share Postgres; ratelimiter uses Redis). See `.claude/rules/architecture.md` for details; env vars table below for ports and intervals.
 
 ## Build & Test Commands
 
 ```bash
-# Run all services locally (watchemgo + stalechecker + alertworker + ratelimiter + postgres)
+# Run all services locally (watchemgo + stalechecker + alertworker + ratelimiter + redis + postgres)
 # Requires backend_go/.env with SESSION_SECRET and POSTGRES_PASSWORD
 POSTGRES_PASSWORD=localdev docker compose up --build
 
@@ -59,6 +59,7 @@ After every code change, run these before considering the task complete:
 | `SLACK_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x (OAuth install) | | x (alerts) | |
 | `SMTP_HOST`/`PORT`/`USER`/`PASS`/`FROM` | | | x | |
 | `POLL_INTERVAL` | | x (default 10s) | x (default 5s) | |
+| `REDIS_URL` | | | | x (default `redis://localhost:6379/0`) |
 | `UPSTREAM_URL` | | | | x (default `http://watchemgo:8080`) |
 | `RATE_LIMIT` | | | | x (default 10/min) |
 | `METRICS_PORT` | 9090 | 9100 | 9200 | 9300 |

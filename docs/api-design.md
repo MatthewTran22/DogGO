@@ -54,17 +54,17 @@ A headless worker that consumes the `alert_queue` table and dispatches notificat
 
 ### 4. `ratelimiter` (`cmd/ratelimiter/main.go`)
 
-A standalone reverse proxy that rate-limits heartbeat requests using a Postgres-backed sliding window before forwarding to the main watchemgo server. Nginx routes `/api/heartbeat` to this service; all other traffic goes directly to watchemgo.
+A standalone reverse proxy that rate-limits heartbeat requests using Redis before forwarding to the main watchemgo server. Nginx routes `/api/heartbeat` to this service (with watchemgo as fallback); all other traffic goes directly to watchemgo.
 
 - **Port:** `PORT` env var (default `8081`)
 - **Metrics port:** `METRICS_PORT` env var (default `9300`) — exposes `watchemgo_ratelimit_checks_total`, `watchemgo_ratelimit_exceeded_total`, `watchemgo_ratelimit_forwarded_total`
 - **Upstream:** `UPSTREAM_URL` env var (default `http://watchemgo:8080`)
+- **Redis:** `REDIS_URL` env var (default `redis://localhost:6379/0`)
 - **Rate limit:** `RATE_LIMIT` env var (default `10` requests per minute per API key)
-- **Key hashing:** Bearer tokens are SHA-256 hashed before storage — raw API keys never stored in the rate limit table
-- **Sliding window:** 1-minute buckets via `date_trunc('minute', now())`. Atomic upsert+check in single DB round-trip (`INSERT ... ON CONFLICT ... RETURNING request_count`)
-- **Fail-open:** On DB error, requests are forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues)
-- **Background cleanup:** Sweeps expired rate limit windows every 1 minute
-- **No migrations:** Waits for schema readiness via `db.WaitForReady()` (60s timeout) instead of running migrations itself
+- **Key hashing:** Bearer tokens are SHA-256 hashed — stored as Redis keys `rl:<sha256_hex>` with 60-second TTL
+- **Atomic increment:** Lua script (`INCR` + `EXPIRE`) ensures the key always gets a TTL. No cleanup goroutine needed — Redis TTL handles expiration natively
+- **Fail-open:** On Redis error, requests are forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues)
+- **No database dependency:** Unlike the other processes, the ratelimiter does not connect to Postgres
 
 ### Shared Worker Scaffolding (`workerutil/workerutil.go`)
 
@@ -74,7 +74,7 @@ Both `stalechecker` and `alertworker` use the `workerutil.Run()` function, which
 
 ## Database Schema
 
-Nine tables, defined in `backend_go/db/migrations/`:
+Eight active tables (plus one deprecated), defined in `backend_go/db/migrations/`:
 
 ### `users` — created on first OAuth login
 
@@ -180,18 +180,9 @@ Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rota
 - **Multi-workspace:** A single user can install the bot in multiple Slack workspaces. Each workspace gets its own bot token. The `GetUserNotificationInfo` query joins `slack_installations` via `monitors.slack_workspace_id` to look up the correct per-workspace token for alerts.
 - **Migration 000008:** Migrated existing Slack data from `user_providers` (provider=`slack`) into this table, then removed Slack entries from `user_providers`.
 
-### `rate_limits` — Postgres-backed rate limiting for heartbeat endpoint
+### `rate_limits` — deprecated (migration 000012)
 
-| Column | Type | Purpose |
-|---|---|---|
-| `key_hash` | `BYTEA` (PK) | SHA-256 hash of the Bearer token (raw API keys never stored) |
-| `window_start` | `TIMESTAMPTZ` (PK) | Start of the 1-minute sliding window bucket (`date_trunc('minute', now())`) |
-| `request_count` | `INTEGER` (default 1) | Number of requests in this window |
-
-- **Primary key:** `(key_hash, window_start)` — one row per key per minute
-- **Index:** `idx_rate_limits_window` on `window_start` for efficient cleanup
-- **Cleanup:** Expired windows (older than 5 minutes) are swept every 1 minute by the ratelimiter process
-- **Shared state:** Unlike in-memory rate limiting, all instances share the same Postgres state — rate limits are enforced across all VMs
+> **Note:** This table is no longer used. The ratelimiter process was migrated from Postgres to Redis. The table remains in the schema because the migration has already been applied in production.
 
 ### Multi-Server Per User
 
@@ -331,7 +322,7 @@ backend_go/
 │   ├── alertworker/
 │   │   └── main.go          # Alert queue consumer — dispatches notifications via NotificationService (email/Discord/Slack). Metrics on :9200
 │   └── ratelimiter/
-│       └── main.go          # Heartbeat rate limiter reverse proxy — Postgres-backed sliding window, forwards to watchemgo. Metrics on :9300
+│       └── main.go          # Heartbeat rate limiter reverse proxy — Redis-backed, forwards to watchemgo. Metrics on :9300
 ├── workerutil/
 │   └── workerutil.go        # Shared worker scaffolding (DB connect, schema readiness wait, ticker loop, signal handling, metrics server)
 ├── metrics/
@@ -354,7 +345,6 @@ backend_go/
 │   ├── queries/             # SQL query files for sqlc codegen
 │   │   ├── monitors.sql     # Monitor CRUD, stale detection (FindMarkStaleAndEnqueueAlerts), heartbeat, usage
 │   │   ├── alert_queue.sql  # Alert queue operations (enqueue, dequeue, complete, retry, fail, stale recovery)
-│   │   ├── rate_limits.sql  # Rate limit queries (upsert+check sliding window, cleanup expired windows)
 │   │   ├── users.sql        # User queries
 │   │   ├── user_providers.sql  # Provider linking queries
 │   │   └── slack_installations.sql  # Slack workspace queries

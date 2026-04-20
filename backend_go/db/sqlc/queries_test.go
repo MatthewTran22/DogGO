@@ -2,7 +2,6 @@ package sqlc_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"testing"
@@ -48,8 +47,8 @@ func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 	require.NoError(t, db.RunMigrations(dbURL))
 
 	t.Cleanup(func() {
-		// alert_history and rate_limits have no FK to other tables, so they must be truncated explicitly.
-		_, err := pool.Exec(ctx, "TRUNCATE rate_limits, alert_history, monitors, user_providers, users CASCADE")
+		// alert_history has no FK to other tables, so it must be truncated explicitly.
+		_, err := pool.Exec(ctx, "TRUNCATE alert_history, monitors, user_providers, users CASCADE")
 		if err != nil {
 			t.Logf("cleanup truncate failed: %v", err)
 		}
@@ -1025,113 +1024,6 @@ func TestFindMarkStaleAndEnqueueAlerts(t *testing.T) {
 	marked2, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
 	require.NoError(t, err)
 	assert.Empty(t, marked2)
-}
-
-// ---------------------------------------------------------------------------
-// Rate Limits
-// ---------------------------------------------------------------------------
-
-func TestCheckAndIncrementRateLimit_FirstRequest(t *testing.T) {
-	q, _ := testSetup(t)
-	ctx := context.Background()
-
-	keyHash := sha256Hash("test-api-key-1")
-
-	count, err := q.CheckAndIncrementRateLimit(ctx, keyHash)
-	require.NoError(t, err)
-	assert.Equal(t, int32(1), count, "first request should return count=1")
-}
-
-func TestCheckAndIncrementRateLimit_Increments(t *testing.T) {
-	q, _ := testSetup(t)
-	ctx := context.Background()
-
-	keyHash := sha256Hash("test-api-key-2")
-
-	for i := int32(1); i <= 5; i++ {
-		count, err := q.CheckAndIncrementRateLimit(ctx, keyHash)
-		require.NoError(t, err)
-		assert.Equal(t, i, count, "request %d should return count=%d", i, i)
-	}
-}
-
-func TestCheckAndIncrementRateLimit_IndependentKeys(t *testing.T) {
-	q, _ := testSetup(t)
-	ctx := context.Background()
-
-	keyA := sha256Hash("key-a")
-	keyB := sha256Hash("key-b")
-
-	// Increment keyA 3 times.
-	for range 3 {
-		_, err := q.CheckAndIncrementRateLimit(ctx, keyA)
-		require.NoError(t, err)
-	}
-
-	// keyB should start at 1, independent of keyA.
-	count, err := q.CheckAndIncrementRateLimit(ctx, keyB)
-	require.NoError(t, err)
-	assert.Equal(t, int32(1), count, "keyB should have its own counter")
-
-	// keyA should continue from 3.
-	count, err = q.CheckAndIncrementRateLimit(ctx, keyA)
-	require.NoError(t, err)
-	assert.Equal(t, int32(4), count, "keyA should continue incrementing")
-}
-
-func TestCleanupOldRateLimits(t *testing.T) {
-	q, pool := testSetup(t)
-	ctx := context.Background()
-
-	keyHash := sha256Hash("cleanup-key")
-
-	// Insert a rate limit entry, then backdate it to >5 minutes ago.
-	_, err := q.CheckAndIncrementRateLimit(ctx, keyHash)
-	require.NoError(t, err)
-
-	_, err = pool.Exec(ctx,
-		"UPDATE rate_limits SET window_start = now() - interval '10 minutes' WHERE key_hash = $1",
-		keyHash,
-	)
-	require.NoError(t, err)
-
-	// Insert a fresh entry with a different key that should survive cleanup.
-	freshHash := sha256Hash("fresh-key")
-	_, err = q.CheckAndIncrementRateLimit(ctx, freshHash)
-	require.NoError(t, err)
-
-	// Run cleanup.
-	result, err := q.CleanupOldRateLimits(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), result.RowsAffected(), "should delete 1 old entry")
-
-	// Verify old entry is gone.
-	var oldCount int
-	err = pool.QueryRow(ctx, "SELECT count(*) FROM rate_limits WHERE key_hash = $1", keyHash).Scan(&oldCount)
-	require.NoError(t, err)
-	assert.Equal(t, 0, oldCount, "old entry should be cleaned up")
-
-	// Verify fresh entry survives.
-	var freshCount int
-	err = pool.QueryRow(ctx, "SELECT count(*) FROM rate_limits WHERE key_hash = $1", freshHash).Scan(&freshCount)
-	require.NoError(t, err)
-	assert.Equal(t, 1, freshCount, "fresh entry should survive cleanup")
-}
-
-func TestCleanupOldRateLimits_NothingToClean(t *testing.T) {
-	q, _ := testSetup(t)
-	ctx := context.Background()
-
-	// No entries — cleanup should be a no-op.
-	result, err := q.CleanupOldRateLimits(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), result.RowsAffected())
-}
-
-// sha256Hash returns the SHA-256 hash of s as a byte slice.
-func sha256Hash(s string) []byte {
-	h := sha256.Sum256([]byte(s))
-	return h[:]
 }
 
 func TestFindMarkStaleAndEnqueueAlerts_SkipLocked(t *testing.T) {

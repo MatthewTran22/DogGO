@@ -26,13 +26,12 @@
 
 ## Rate Limiter Proxy (ratelimiter process)
 - Standalone reverse proxy (`cmd/ratelimiter/`) sitting between nginx and watchemgo for heartbeat traffic only.
-- **Flow:** `nginx → ratelimiter:8081 → watchemgo:8080` (heartbeat only). All other traffic goes directly `nginx → watchemgo:8080`.
-- **Postgres-backed sliding window:** `rate_limits` table keyed by `(key_hash, window_start)`. `key_hash` is `SHA-256(bearer_token)` stored as 32-byte `BYTEA` — raw API keys never stored in the rate limit table.
-- **Atomic upsert+check:** `INSERT ... ON CONFLICT ... DO UPDATE SET request_count = request_count + 1 RETURNING request_count`. Single DB round-trip per request.
-- **1-minute window buckets:** `window_start = date_trunc('minute', now())`. Default limit: 10 requests/minute per API key (configurable via `RATE_LIMIT` env var).
-- **Fail-open on DB error:** If the rate limit DB call fails, the request is forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues).
-- **Background cleanup:** Goroutine sweeps expired `rate_limits` rows every 1 minute (`CleanupOldRateLimits` deletes windows older than 5 minutes).
-- **Shared state across instances:** Unlike the old in-memory approach, all VMs share the same Postgres rate limit state — a key flooding one VM is rate-limited across all.
+- **Flow:** `nginx → ratelimiter:8081 → watchemgo:8080` (heartbeat only). All other traffic goes directly `nginx → watchemgo:8080`. Nginx upstream block falls back to watchemgo directly if the ratelimiter is down.
+- **Redis-backed rate limiter:** Keys stored as `rl:<sha256_hex>` with 60-second TTL. Raw API keys are never stored — only their SHA-256 hash.
+- **Atomic increment via Lua script:** `INCR` + `EXPIRE` in a single Lua script ensures the key always gets a TTL, even if the process crashes between operations.
+- **60-second sliding window:** Default limit: 10 requests/minute per API key (configurable via `RATE_LIMIT` env var). TTL-based expiration — no cleanup goroutine needed.
+- **Fail-open on Redis error:** If Redis is unreachable, the request is forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues).
+- **Shared state across instances:** All VMs share the same Redis instance — a key flooding one VM is rate-limited across all.
 
 ## DB-Driven Stale Checking (stalechecker process)
 - Replaced in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers).
@@ -99,7 +98,8 @@
 - **nginx** — SSL termination + reverse proxy (ports 80, 443)
 - **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
 - **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
-- **ratelimiter** — reverse proxy for heartbeat rate limiting via Postgres sliding window (port 8081 internal, 9300 Prometheus metrics)
+- **ratelimiter** — reverse proxy for heartbeat rate limiting via Redis (port 8081 internal, 9300 Prometheus metrics)
+- **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume)
 - **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
 - **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)
 - **grafana** — dashboards (port 3000 external, only on deploy_monitoring VMs)

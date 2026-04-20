@@ -184,12 +184,21 @@ jobs:
               -e "POLL_INTERVAL=5s" \
               ${{ env.APP_IMAGE }} ./alertworker
 
+            # Start Redis for rate limiter (only if not already running)
+            if ! docker ps -q -f name=^redis$ | grep -q .; then
+              docker run -d \
+                --name redis \
+                --restart always \
+                --network watchemgo-net \
+                redis:7-alpine
+            fi
+
             # Run rate limiter proxy container
             docker run -d \
               --name ratelimiter \
               --restart always \
               --network watchemgo-net \
-              -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+              -e "REDIS_URL=redis://redis:6379/0" \
               -e "UPSTREAM_URL=http://watchemgo:8080" \
               ${{ env.APP_IMAGE }} ./ratelimiter
 
@@ -404,11 +413,20 @@ jobs:
               -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
               "$PREV_APP" ./alertworker
 
+            # Start Redis for rate limiter (only if not already running)
+            if ! docker ps -q -f name=^redis$ | grep -q .; then
+              docker run -d \
+                --name redis \
+                --restart always \
+                --network watchemgo-net \
+                redis:7-alpine
+            fi
+
             docker run -d \
               --name ratelimiter \
               --restart always \
               --network watchemgo-net \
-              -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+              -e "REDIS_URL=redis://redis:6379/0" \
               -e "UPSTREAM_URL=http://watchemgo:8080" \
               "$PREV_APP" ./ratelimiter
 

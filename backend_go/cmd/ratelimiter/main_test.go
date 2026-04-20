@@ -12,52 +12,41 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/joho/godotenv"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"watchemgo/db"
-	"watchemgo/db/sqlc"
 )
 
-func init() {
-	// go test sets cwd to the package dir (cmd/ratelimiter/), so .env is two levels up.
-	_ = godotenv.Load("../../.env")
-}
-
-func databaseURL() string {
-	if u := os.Getenv("DATABASE_URL"); u != "" {
+func redisURL() string {
+	if u := os.Getenv("REDIS_URL"); u != "" {
 		return u
 	}
-	return fmt.Sprintf("postgres://watchemgo:%s@localhost:5432/watchemgo?sslmode=disable", os.Getenv("POSTGRES_PASSWORD"))
+	return "redis://localhost:6379/0"
 }
 
-// systemTestSetup connects to Postgres, runs migrations, returns *sqlc.Queries,
-// and registers a cleanup that truncates rate_limits after the test.
-// Skips the test if Postgres is not available.
-func systemTestSetup(t *testing.T) *sqlc.Queries {
+// systemTestSetup connects to Redis, returns a *redisRateLimiter,
+// and registers a cleanup that flushes the test database.
+// Skips the test if Redis is not available.
+func systemTestSetup(t *testing.T) *redisRateLimiter {
 	t.Helper()
 
-	ctx := context.Background()
-	dbURL := databaseURL()
-
-	pool, err := db.Connect(ctx, dbURL)
+	opts, err := redis.ParseURL(redisURL())
 	if err != nil {
-		t.Skipf("skipping: cannot connect to Postgres: %v", err)
+		t.Skipf("skipping: invalid REDIS_URL: %v", err)
 	}
 
-	require.NoError(t, db.RunMigrations(dbURL))
+	client := redis.NewClient(opts)
+	ctx := context.Background()
+	if err := client.Ping(ctx).Err(); err != nil {
+		t.Skipf("skipping: cannot connect to Redis: %v", err)
+	}
 
 	t.Cleanup(func() {
-		_, err := pool.Exec(ctx, "TRUNCATE rate_limits")
-		if err != nil {
-			t.Logf("cleanup truncate failed: %v", err)
-		}
-		pool.Close()
+		client.FlushDB(ctx)
+		_ = client.Close()
 	})
 
-	return sqlc.New(pool)
+	return &redisRateLimiter{client: client, window: 60 * time.Second}
 }
 
 // mockUpstream creates an httptest.Server that records call count and returns
@@ -115,7 +104,6 @@ func TestParseBearer_WhitespaceToken(t *testing.T) {
 }
 
 func TestHeartbeatHandler_NoAuth(t *testing.T) {
-	// No proxy or queries needed — handler should reject before touching them.
 	handler := heartbeatHandler(nil, nil, 10)
 
 	w := httptest.NewRecorder()
@@ -138,10 +126,9 @@ func TestHeartbeatHandler_BadScheme(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// Unit tests — mock rate limit checker (no Postgres needed)
+// Unit tests — mock rate limit checker (no Redis needed)
 // ---------------------------------------------------------------------------
 
-// mockRateLimitChecker implements rateLimitChecker for unit tests.
 type mockRateLimitChecker struct {
 	fn func(ctx context.Context, keyHash []byte) (int32, error)
 }
@@ -150,7 +137,7 @@ func (m *mockRateLimitChecker) CheckAndIncrementRateLimit(ctx context.Context, k
 	return m.fn(ctx, keyHash)
 }
 
-func TestHeartbeatHandler_FailOpen_ForwardsOnDBError(t *testing.T) {
+func TestHeartbeatHandler_FailOpen_ForwardsOnRedisError(t *testing.T) {
 	upstream, calls := mockUpstream(t, http.StatusOK, `{"status":"active","monitor_id":"test"}`)
 	upstreamURL, _ := url.Parse(upstream.URL)
 	proxy := httputil.NewSingleHostReverseProxy(upstreamURL)
@@ -168,77 +155,46 @@ func TestHeartbeatHandler_FailOpen_ForwardsOnDBError(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer some-api-key")
 	handler(w, r)
 
-	assert.Equal(t, http.StatusOK, w.Code, "should forward to upstream on DB error")
+	assert.Equal(t, http.StatusOK, w.Code, "should forward to upstream on Redis error")
 	assert.Contains(t, w.Body.String(), "monitor_id")
 	assert.Equal(t, int32(1), calls.Load(), "upstream should be called exactly once")
 }
 
-func TestRunCleanup_StopsOnContextCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		// runCleanup uses cleanupInterval (1 min) ticker, but we cancel
-		// immediately so it should exit via ctx.Done() without ticking.
-		runCleanup(ctx, &mockRateLimitCleaner{})
-	}()
-
-	cancel()
-
-	select {
-	case <-done:
-		// Goroutine exited after cancellation — success.
-	case <-time.After(2 * time.Second):
-		t.Fatal("runCleanup goroutine did not exit after context cancellation")
-	}
-}
-
-// mockRateLimitCleaner implements rateLimitCleaner for unit tests.
-type mockRateLimitCleaner struct{}
-
-func (m *mockRateLimitCleaner) CleanupOldRateLimits(_ context.Context) (pgconn.CommandTag, error) {
-	return pgconn.NewCommandTag("DELETE 0"), nil
-}
-
 // ---------------------------------------------------------------------------
-// System tests — require a running Postgres (skipped otherwise)
+// System tests — require a running Redis (skipped otherwise)
 // ---------------------------------------------------------------------------
 
 func TestSystem_FullChain_ForwardsToUpstream(t *testing.T) {
-	queries := systemTestSetup(t)
+	rl := systemTestSetup(t)
 
-	// Mock upstream returns 404 (simulating watchemgo with unknown API key).
 	upstream, calls := mockUpstream(t, http.StatusNotFound, `monitor not found`)
 	upstreamURL, _ := url.Parse(upstream.URL)
 	proxy := httputil.NewSingleHostReverseProxy(upstreamURL)
 
-	handler := heartbeatHandler(queries, proxy, 10)
+	handler := heartbeatHandler(rl, proxy, 10)
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/heartbeat", nil)
 	r.Header.Set("Authorization", "Bearer 00000000-0000-0000-0000-000000000000")
 	handler(w, r)
 
-	// Rate limit check should pass (first request), then forward to upstream.
 	assert.Equal(t, http.StatusNotFound, w.Code, "should forward upstream response")
 	assert.Contains(t, w.Body.String(), "monitor not found")
 	assert.Equal(t, int32(1), calls.Load(), "upstream should be called exactly once")
 }
 
 func TestSystem_FullChain_RateLimitExceeded(t *testing.T) {
-	queries := systemTestSetup(t)
+	rl := systemTestSetup(t)
 
 	upstream, calls := mockUpstream(t, http.StatusOK, `{"status":"active","monitor_id":"test"}`)
 	upstreamURL, _ := url.Parse(upstream.URL)
 	proxy := httputil.NewSingleHostReverseProxy(upstreamURL)
 
 	limit := int32(5)
-	handler := heartbeatHandler(queries, proxy, limit)
+	handler := heartbeatHandler(rl, proxy, limit)
 
 	token := "Bearer rate-limit-test-key-12345"
 
-	// Send requests up to the limit — all should be forwarded.
 	for i := int32(1); i <= limit; i++ {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/api/heartbeat", nil)
@@ -248,7 +204,6 @@ func TestSystem_FullChain_RateLimitExceeded(t *testing.T) {
 	}
 	assert.Equal(t, limit, calls.Load(), "all %d requests should reach upstream", limit)
 
-	// Next request should be rate-limited — NOT forwarded.
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/heartbeat", nil)
 	r.Header.Set("Authorization", token)
@@ -260,16 +215,15 @@ func TestSystem_FullChain_RateLimitExceeded(t *testing.T) {
 }
 
 func TestSystem_FullChain_IndependentKeys(t *testing.T) {
-	queries := systemTestSetup(t)
+	rl := systemTestSetup(t)
 
 	upstream, calls := mockUpstream(t, http.StatusOK, `{"status":"active"}`)
 	upstreamURL, _ := url.Parse(upstream.URL)
 	proxy := httputil.NewSingleHostReverseProxy(upstreamURL)
 
 	limit := int32(3)
-	handler := heartbeatHandler(queries, proxy, limit)
+	handler := heartbeatHandler(rl, proxy, limit)
 
-	// Exhaust limit for key A.
 	for i := int32(1); i <= limit+1; i++ {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodPost, "/api/heartbeat", nil)
@@ -277,31 +231,47 @@ func TestSystem_FullChain_IndependentKeys(t *testing.T) {
 		handler(w, r)
 	}
 
-	// Key B should still work — independent counter.
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/heartbeat", nil)
 	r.Header.Set("Authorization", "Bearer key-bbb")
 	handler(w, r)
 
 	assert.Equal(t, http.StatusOK, w.Code, "key B should not be rate-limited")
-	// limit requests for key A forwarded + 1 for key B = limit + 1 total upstream calls.
 	assert.Equal(t, limit+1, calls.Load())
 }
 
 func TestSystem_FullChain_NoAuth_NeverHitsUpstream(t *testing.T) {
-	queries := systemTestSetup(t)
+	rl := systemTestSetup(t)
 
 	upstream, calls := mockUpstream(t, http.StatusOK, `should not reach here`)
 	upstreamURL, _ := url.Parse(upstream.URL)
 	proxy := httputil.NewSingleHostReverseProxy(upstreamURL)
 
-	handler := heartbeatHandler(queries, proxy, 10)
+	handler := heartbeatHandler(rl, proxy, 10)
 
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/api/heartbeat", nil)
-	// No Authorization header.
 	handler(w, r)
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	assert.Equal(t, int32(0), calls.Load(), "upstream should never be called without auth")
+}
+
+// ---------------------------------------------------------------------------
+// Redis rate limiter unit test
+// ---------------------------------------------------------------------------
+
+func TestRedisRateLimiter_CheckAndIncrement(t *testing.T) {
+	rl := systemTestSetup(t)
+
+	ctx := context.Background()
+	keyHash := []byte("test-key-hash-for-unit-test-0000")
+
+	count, err := rl.CheckAndIncrementRateLimit(ctx, keyHash)
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), count)
+
+	count, err = rl.CheckAndIncrementRateLimit(ctx, keyHash)
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), count)
 }
