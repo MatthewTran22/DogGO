@@ -23,3 +23,10 @@ scrape_configs:
       - source_labels: [__name__]
         regex: "(go_goroutines|go_memstats_.*|process_cpu_seconds_total|process_resident_memory_bytes|process_virtual_memory_bytes|watchemgo_.*)"
         action: keep
+  - job_name: 'ratelimiter'
+    static_configs:
+      - targets: ['ratelimiter:9300']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: "(go_goroutines|go_memstats_.*|process_cpu_seconds_total|process_resident_memory_bytes|process_virtual_memory_bytes|watchemgo_.*)"
+        action: keep

@@ -142,6 +142,12 @@ func main() {
 
 	if ratelimiterURL != "" {
 		tests = append(tests, smokeTest{
+			Name:               "ratelimiter-health",
+			Method:             "GET",
+			URL:                ratelimiterURL + "/health",
+			ExpectStatus:       200,
+			ExpectBodyContains: `"status":"ok"`,
+		}, smokeTest{
 			Name:               "metrics-ratelimiter",
 			Method:             "GET",
 			URL:                ratelimiterURL + "/metrics",
