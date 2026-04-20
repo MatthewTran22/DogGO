@@ -19,7 +19,7 @@
 
 ## Heartbeat & Monitoring
 - `POST /api/heartbeat` — unauthenticated, API key via `Authorization: Bearer <uuid>` header (not in URL path — keeps keys out of logs).
-- **Rate limiting handled by the `ratelimiter` proxy** (see below) — not in the heartbeat handler itself. Nginx routes `/api/heartbeat` to the ratelimiter, which checks a Postgres-backed sliding window before forwarding to watchemgo.
+- **Rate limiting handled by the `ratelimiter` proxy** (see below) — not in the heartbeat handler itself. Nginx routes `/api/heartbeat` to the ratelimiter, which checks a Redis-backed counter before forwarding to watchemgo.
 - `api_key` only returned on Create and Rotate. List/Get/Update use `monitorResponse` which omits `api_key`.
 - `RecordHeartbeat` uses `UPDATE ... FROM (subquery)` to capture `previous_status` before update. (see gotchas.md for CTE-in-RETURNING caveat)
 - Recovery alert enqueued when `previous_status == "down"`.
