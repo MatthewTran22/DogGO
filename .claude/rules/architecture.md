@@ -31,7 +31,7 @@
 - **Atomic increment via Lua script:** `INCR` + `EXPIRE` in a single Lua script ensures the key always gets a TTL, even if the process crashes between operations.
 - **60-second sliding window:** Default limit: 10 requests/minute per API key (configurable via `RATE_LIMIT` env var). TTL-based expiration — no cleanup goroutine needed.
 - **Fail-open on Redis error:** If Redis is unreachable, the request is forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues).
-- **Shared state across instances:** All VMs share the same Redis instance — a key flooding one VM is rate-limited across all.
+- **Shared state across instances:** Currently each VM runs its own Redis instance (per-VM rate limiting only). Consolidating to a shared Redis instance so rate limits apply across all VMs is planned for a future PR.
 
 ## DB-Driven Stale Checking (stalechecker process)
 - Replaced in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers).
