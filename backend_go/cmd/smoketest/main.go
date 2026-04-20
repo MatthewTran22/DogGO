@@ -6,7 +6,7 @@
 //
 //	SMOKE_BASE_URL=http://watchemgo:8080 SMOKE_METRICS_URL=http://watchemgo:9090 \
 //	SMOKE_STALECHECKER_URL=http://stalechecker:9100 SMOKE_ALERTWORKER_URL=http://alertworker:9200 \
-//	./smoketest
+//	SMOKE_RATELIMITER_URL=http://ratelimiter:9300 ./smoketest
 package main
 
 import (
@@ -31,6 +31,24 @@ type smokeTest struct {
 }
 
 func main() {
+	required := []string{
+		"SMOKE_BASE_URL",
+		"SMOKE_METRICS_URL",
+		"SMOKE_STALECHECKER_URL",
+		"SMOKE_ALERTWORKER_URL",
+		"SMOKE_RATELIMITER_URL",
+	}
+	var missing []string
+	for _, env := range required {
+		if os.Getenv(env) == "" {
+			missing = append(missing, env)
+		}
+	}
+	if len(missing) > 0 {
+		fmt.Fprintf(os.Stderr, "missing required env vars: %s\n", strings.Join(missing, ", "))
+		os.Exit(1)
+	}
+
 	baseURL := os.Getenv("SMOKE_BASE_URL")
 	metricsURL := os.Getenv("SMOKE_METRICS_URL")
 	stalecheckerURL := os.Getenv("SMOKE_STALECHECKER_URL")
@@ -140,21 +158,19 @@ func main() {
 		},
 	}
 
-	if ratelimiterURL != "" {
-		tests = append(tests, smokeTest{
-			Name:               "ratelimiter-health",
-			Method:             "GET",
-			URL:                ratelimiterURL + "/health",
-			ExpectStatus:       200,
-			ExpectBodyContains: `"status":"ok"`,
-		}, smokeTest{
-			Name:               "metrics-ratelimiter",
-			Method:             "GET",
-			URL:                ratelimiterURL + "/metrics",
-			ExpectStatus:       200,
-			ExpectBodyContains: "go_goroutines",
-		})
-	}
+	tests = append(tests, smokeTest{
+		Name:               "ratelimiter-health",
+		Method:             "GET",
+		URL:                ratelimiterURL + "/health",
+		ExpectStatus:       200,
+		ExpectBodyContains: `"status":"ok"`,
+	}, smokeTest{
+		Name:               "metrics-ratelimiter",
+		Method:             "GET",
+		URL:                ratelimiterURL + "/metrics",
+		ExpectStatus:       200,
+		ExpectBodyContains: "go_goroutines",
+	})
 
 	fmt.Println("=== DogGO Smoke Tests ===")
 	fmt.Printf("Base URL:         %s\n", baseURL)
