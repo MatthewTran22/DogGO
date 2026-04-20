@@ -8,6 +8,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -274,4 +275,39 @@ func TestRedisRateLimiter_CheckAndIncrement(t *testing.T) {
 	count, err = rl.CheckAndIncrementRateLimit(ctx, keyHash)
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), count)
+}
+
+func TestRedisRateLimiter_ConcurrentIncrements(t *testing.T) {
+	rl := systemTestSetup(t)
+
+	ctx := context.Background()
+	keyHash := []byte("test-concurrent-key-hash-000000")
+
+	const goroutines = 50
+	var wg sync.WaitGroup
+	counts := make([]int32, goroutines)
+
+	wg.Add(goroutines)
+	for i := range goroutines {
+		go func(idx int) {
+			defer wg.Done()
+			count, err := rl.CheckAndIncrementRateLimit(ctx, keyHash)
+			require.NoError(t, err)
+			counts[idx] = count
+		}(i)
+	}
+	wg.Wait()
+
+	// Every goroutine should get a unique count from 1..goroutines.
+	seen := make(map[int32]bool, goroutines)
+	for _, c := range counts {
+		assert.False(t, seen[c], "duplicate count %d — atomic increment violated", c)
+		seen[c] = true
+	}
+	assert.Equal(t, goroutines, len(seen), "expected %d unique counts", goroutines)
+
+	// Final count in Redis should equal total goroutines.
+	final, err := rl.CheckAndIncrementRateLimit(ctx, keyHash)
+	require.NoError(t, err)
+	assert.Equal(t, int32(goroutines+1), final)
 }
