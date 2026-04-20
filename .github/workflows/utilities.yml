@@ -122,8 +122,8 @@ jobs:
             # Stop and remove app + nginx + workers only (NOT postgres)
             docker stop nginx watchemgo || true
             docker rm nginx watchemgo || true
-            docker stop stalechecker alertworker || true
-            docker rm stalechecker alertworker || true
+            docker stop stalechecker alertworker ratelimiter || true
+            docker rm stalechecker alertworker ratelimiter || true
 
             # Run app container
             docker run -d \
@@ -184,6 +184,15 @@ jobs:
               -e "POLL_INTERVAL=5s" \
               ${{ env.APP_IMAGE }} ./alertworker
 
+            # Run rate limiter proxy container
+            docker run -d \
+              --name ratelimiter \
+              --restart always \
+              --network watchemgo-net \
+              -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+              -e "UPSTREAM_URL=http://watchemgo:8080" \
+              ${{ env.APP_IMAGE }} ./ratelimiter
+
             # Clean up old images (runs after containers start so current images are protected)
             docker image prune -f
 
@@ -209,24 +218,25 @@ jobs:
             sudo iptables -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 
             # Allow Docker bridge/internal networks to reach monitoring/metrics ports
-            sudo iptables -A DOCKER-USER -s 172.16.0.0/12 -p tcp -m multiport --dports 9090,9091,9100,9200,3000 -j RETURN
+            sudo iptables -A DOCKER-USER -s 172.16.0.0/12 -p tcp -m multiport --dports 9090,9091,9100,9200,9300,3000 -j RETURN
 
             # Allow this VM's own IP to reach monitoring/metrics ports
-            sudo iptables -A DOCKER-USER -s ${{ secrets.VM_IP }} -p tcp -m multiport --dports 9090,9091,9100,9200,3000 -j RETURN
+            sudo iptables -A DOCKER-USER -s ${{ secrets.VM_IP }} -p tcp -m multiport --dports 9090,9091,9100,9200,9300,3000 -j RETURN
 
             # Allow the monitoring VM (Prometheus) to scrape this VM's metrics
             if [ -n "${{ secrets.MONITORING_VM_IP }}" ]; then
-              sudo iptables -A DOCKER-USER -s ${{ secrets.MONITORING_VM_IP }} -p tcp -m multiport --dports 9090,9100,9200 -j RETURN
+              sudo iptables -A DOCKER-USER -s ${{ secrets.MONITORING_VM_IP }} -p tcp -m multiport --dports 9090,9100,9200,9300 -j RETURN
             fi
 
             # Allow localhost
-            sudo iptables -A DOCKER-USER -s 127.0.0.0/8 -p tcp -m multiport --dports 9090,9091,9100,9200,3000 -j RETURN
+            sudo iptables -A DOCKER-USER -s 127.0.0.0/8 -p tcp -m multiport --dports 9090,9091,9100,9200,9300,3000 -j RETURN
 
             # DROP all other traffic to monitoring/metrics ports
             sudo iptables -A DOCKER-USER -p tcp --dport 9090 -j DROP
             sudo iptables -A DOCKER-USER -p tcp --dport 9091 -j DROP
             sudo iptables -A DOCKER-USER -p tcp --dport 9100 -j DROP
             sudo iptables -A DOCKER-USER -p tcp --dport 9200 -j DROP
+            sudo iptables -A DOCKER-USER -p tcp --dport 9300 -j DROP
             sudo iptables -A DOCKER-USER -p tcp --dport 3000 -j DROP
 
             # RETURN for all non-monitoring traffic (don't break other containers)
@@ -237,6 +247,7 @@ jobs:
             sudo ufw deny 9091/tcp comment "prometheus-deny-public" 2>/dev/null || true
             sudo ufw deny 9100/tcp comment "stalechecker-metrics-deny-public" 2>/dev/null || true
             sudo ufw deny 9200/tcp comment "alertworker-metrics-deny-public" 2>/dev/null || true
+            sudo ufw deny 9300/tcp comment "ratelimiter-metrics-deny-public" 2>/dev/null || true
             sudo ufw deny 3000/tcp comment "grafana-deny-public" 2>/dev/null || true
 
             echo "Firewall rules applied:"
@@ -313,6 +324,7 @@ jobs:
               -e "SMOKE_METRICS_URL=http://watchemgo:9090" \
               -e "SMOKE_STALECHECKER_URL=http://stalechecker:9100" \
               -e "SMOKE_ALERTWORKER_URL=http://alertworker:9200" \
+              -e "SMOKE_RATELIMITER_URL=http://ratelimiter:9300" \
               ${{ env.APP_IMAGE }} ./smoketest
 
       - name: Rollback on failure
@@ -335,8 +347,8 @@ jobs:
 
             docker stop nginx watchemgo || true
             docker rm nginx watchemgo || true
-            docker stop stalechecker alertworker || true
-            docker rm stalechecker alertworker || true
+            docker stop stalechecker alertworker ratelimiter || true
+            docker rm stalechecker alertworker ratelimiter || true
 
             docker run -d \
               --name watchemgo \
@@ -391,6 +403,14 @@ jobs:
               -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
               -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
               "$PREV_APP" ./alertworker
+
+            docker run -d \
+              --name ratelimiter \
+              --restart always \
+              --network watchemgo-net \
+              -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+              -e "UPSTREAM_URL=http://watchemgo:8080" \
+              "$PREV_APP" ./ratelimiter
 
             echo "Rollback complete"
             docker ps

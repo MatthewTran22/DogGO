@@ -130,10 +130,16 @@ func main() {
 	log.Println("ratelimiter: shutdown complete")
 }
 
+// rateLimitChecker is the interface used by heartbeatHandler to check rate
+// limits. *sqlc.Queries satisfies this interface.
+type rateLimitChecker interface {
+	CheckAndIncrementRateLimit(ctx context.Context, keyHash []byte) (int32, error)
+}
+
 // heartbeatHandler returns an HTTP handler that rate-limits heartbeat requests
 // using a Postgres-backed sliding window, then forwards allowed requests to
 // the upstream reverse proxy.
-func heartbeatHandler(queries *sqlc.Queries, proxy *httputil.ReverseProxy, limit int32) http.HandlerFunc {
+func heartbeatHandler(queries rateLimitChecker, proxy *httputil.ReverseProxy, limit int32) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, ok := parseBearer(r)
 		if !ok {

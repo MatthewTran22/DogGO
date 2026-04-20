@@ -136,6 +136,42 @@ func TestHeartbeatHandler_BadScheme(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// Unit tests — mock rate limit checker (no Postgres needed)
+// ---------------------------------------------------------------------------
+
+// mockRateLimitChecker implements rateLimitChecker for unit tests.
+type mockRateLimitChecker struct {
+	fn func(ctx context.Context, keyHash []byte) (int32, error)
+}
+
+func (m *mockRateLimitChecker) CheckAndIncrementRateLimit(ctx context.Context, keyHash []byte) (int32, error) {
+	return m.fn(ctx, keyHash)
+}
+
+func TestHeartbeatHandler_FailOpen_ForwardsOnDBError(t *testing.T) {
+	upstream, calls := mockUpstream(t, http.StatusOK, `{"status":"active","monitor_id":"test"}`)
+	upstreamURL, _ := url.Parse(upstream.URL)
+	proxy := httputil.NewSingleHostReverseProxy(upstreamURL)
+
+	mock := &mockRateLimitChecker{
+		fn: func(_ context.Context, _ []byte) (int32, error) {
+			return 0, fmt.Errorf("connection refused")
+		},
+	}
+
+	handler := heartbeatHandler(mock, proxy, 10)
+
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/heartbeat", nil)
+	r.Header.Set("Authorization", "Bearer some-api-key")
+	handler(w, r)
+
+	assert.Equal(t, http.StatusOK, w.Code, "should forward to upstream on DB error")
+	assert.Contains(t, w.Body.String(), "monitor_id")
+	assert.Equal(t, int32(1), calls.Load(), "upstream should be called exactly once")
+}
+
+// ---------------------------------------------------------------------------
 // System tests — require a running Postgres (skipped otherwise)
 // ---------------------------------------------------------------------------
 
