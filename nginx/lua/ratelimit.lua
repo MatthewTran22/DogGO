@@ -35,13 +35,12 @@ local rate_limit
 local rate_limit_window = 60
 
 function _M.init()
-    local redis_url = os.getenv("REDIS_URL") or "redis://localhost:6379/0"
-    redis_host, redis_port, redis_db = parse_redis_url(redis_url)
+    redis_host, redis_port, redis_db = parse_redis_url(os.getenv("REDIS_URL"))
 
-    rate_limit = tonumber(os.getenv("RATE_LIMIT") or "10")
+    rate_limit = tonumber(os.getenv("RATE_LIMIT"))
     if not rate_limit or rate_limit <= 0 then
-        ngx.log(ngx.ERR, "invalid RATE_LIMIT, defaulting to 10")
-        rate_limit = 10
+        ngx.log(ngx.ERR, "RATE_LIMIT env var is missing or invalid")
+        return
     end
 
     ngx.log(ngx.NOTICE, "ratelimit: redis=", redis_host, ":", redis_port, "/", redis_db,
