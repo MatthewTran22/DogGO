@@ -191,7 +191,6 @@ jobs:
                 --restart always \
                 --network watchemgo-net \
                 --memory 128m \
-                --cpus 0.5 \
                 redis:7-alpine
             fi
 
@@ -201,7 +200,6 @@ jobs:
               --restart always \
               --network watchemgo-net \
               --memory 128m \
-              --cpus 0.5 \
               -e "REDIS_URL=redis://redis:6379/0" \
               -e "UPSTREAM_URL=http://watchemgo:8080" \
               ${{ env.APP_IMAGE }} ./ratelimiter
