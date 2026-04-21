@@ -20,21 +20,13 @@ local function parse_redis_url(url)
     if not url or url == "" then
         return "127.0.0.1", 6379, 0
     end
-    local host, port, db = url:match("redis://([^:]+):(%d+)/(%d+)")
-    if host then
-        return host, tonumber(port), tonumber(db)
+    local host = url:match("redis://([^:/]+)")
+    if not host then
+        return "127.0.0.1", 6379, 0
     end
-    -- Try without db
-    host, port = url:match("redis://([^:]+):(%d+)")
-    if host then
-        return host, tonumber(port), 0
-    end
-    -- Try host only
-    host = url:match("redis://([^:/]+)")
-    if host then
-        return host, 6379, 0
-    end
-    return "127.0.0.1", 6379, 0
+    local port = tonumber(url:match(":(%d+)", 9)) or 6379   -- skip "redis://" (8 chars)
+    local db   = tonumber(url:match("/(%d+)$"))      or 0
+    return host, port, db
 end
 
 -- Module-level config, set once at init time.
