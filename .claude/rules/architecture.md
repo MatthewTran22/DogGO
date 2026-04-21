@@ -27,6 +27,7 @@
 ## Rate Limiter Proxy (ratelimiter process)
 - Standalone reverse proxy (`cmd/ratelimiter/`) sitting between nginx and watchemgo for heartbeat traffic only.
 - **Flow:** `nginx → ratelimiter:8081 → watchemgo:8080` (heartbeat only). All other traffic goes directly `nginx → watchemgo:8080`. No nginx fallback — if the ratelimiter is down, heartbeat requests return 503 (rate limiting must not be bypassed).
+- **Latency tradeoff:** The extra hop (`nginx → ratelimiter → watchemgo`) adds ~1-2ms per heartbeat request compared to the direct path (`nginx → watchemgo`). Acceptable for heartbeats (typically sent every 30-300s) but would not be suitable for latency-sensitive user-facing endpoints — those go direct.
 - **Redis-backed rate limiter:** Keys stored as `rl:<sha256_hex>` with 60-second TTL. Raw API keys are never stored — only their SHA-256 hash.
 - **Atomic increment via Lua script:** `INCR` + `EXPIRE` in a single Lua script ensures the key always gets a TTL, even if the process crashes between operations.
 - **60-second sliding window:** Default limit: 10 requests/minute per API key (configurable via `RATE_LIMIT` env var). TTL-based expiration — no cleanup goroutine needed.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -275,6 +276,34 @@ func TestRedisRateLimiter_CheckAndIncrement(t *testing.T) {
 	count, err = rl.CheckAndIncrementRateLimit(ctx, keyHash)
 	require.NoError(t, err)
 	assert.Equal(t, int32(2), count)
+}
+
+func TestRedisRateLimiter_TTLIsSet(t *testing.T) {
+	opts, err := redis.ParseURL(redisURL())
+	if err != nil {
+		t.Skipf("skipping: invalid REDIS_URL: %v", err)
+	}
+	client := redis.NewClient(opts)
+	ctx := context.Background()
+	if err := client.Ping(ctx).Err(); err != nil {
+		t.Skipf("skipping: cannot connect to Redis: %v", err)
+	}
+	t.Cleanup(func() {
+		client.FlushDB(ctx)
+		_ = client.Close()
+	})
+
+	window := 10 * time.Second
+	rl := &redisRateLimiter{client: client, window: window}
+	keyHash := []byte("test-ttl-key-hash-0000000000000")
+
+	_, err = rl.CheckAndIncrementRateLimit(ctx, keyHash)
+	require.NoError(t, err)
+
+	key := "rl:" + hex.EncodeToString(keyHash)
+	ttl := client.TTL(ctx, key).Val()
+	assert.Greater(t, ttl, time.Duration(0), "key should have a positive TTL")
+	assert.LessOrEqual(t, ttl, window, "TTL should not exceed the window duration")
 }
 
 func TestRedisRateLimiter_ConcurrentIncrements(t *testing.T) {

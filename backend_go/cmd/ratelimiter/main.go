@@ -86,16 +86,20 @@ func main() {
 	}
 	rdb := redis.NewClient(opts)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := rdb.Ping(ctx).Err(); err != nil {
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	pingErr := rdb.Ping(pingCtx).Err()
+	pingCancel()
+	if pingErr != nil {
 		_ = rdb.Close()
-		log.Fatalf("Failed to connect to Redis: %v", err)
+		log.Fatalf("Failed to connect to Redis: %v", pingErr)
 	}
 	defer func() { _ = rdb.Close() }()
 
 	rl := &redisRateLimiter{client: rdb, window: rateLimitWindow}
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
+	proxy.Transport = &http.Transport{
+		MaxIdleConnsPerHost: 100,
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/heartbeat", heartbeatHandler(rl, proxy, int32(rateLimit)))
