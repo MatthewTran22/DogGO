@@ -43,26 +43,3 @@ var AlertsFailedTotal = promauto.NewCounter(prometheus.CounterOpts{
 	Name:      "alerts_failed_total",
 	Help:      "Total alerts that failed after exhausting retries.",
 })
-
-// Rate limiter metrics — instrumented by the ratelimiter process.
-
-// RateLimitChecksTotal counts total rate limit checks performed.
-var RateLimitChecksTotal = promauto.NewCounter(prometheus.CounterOpts{
-	Namespace: "watchemgo",
-	Name:      "ratelimit_checks_total",
-	Help:      "Total rate limit checks performed.",
-})
-
-// RateLimitExceededTotal counts requests rejected due to rate limit.
-var RateLimitExceededTotal = promauto.NewCounter(prometheus.CounterOpts{
-	Namespace: "watchemgo",
-	Name:      "ratelimit_exceeded_total",
-	Help:      "Total requests rejected by rate limiter (429).",
-})
-
-// RateLimitForwardedTotal counts requests forwarded to upstream.
-var RateLimitForwardedTotal = promauto.NewCounter(prometheus.CounterOpts{
-	Namespace: "watchemgo",
-	Name:      "ratelimit_forwarded_total",
-	Help:      "Total requests forwarded to upstream after passing rate limit.",
-})

@@ -122,8 +122,8 @@ jobs:
             # Stop and remove app + nginx + workers only (NOT postgres)
             docker stop nginx watchemgo || true
             docker rm nginx watchemgo || true
-            docker stop stalechecker alertworker ratelimiter || true
-            docker rm stalechecker alertworker ratelimiter || true
+            docker stop stalechecker alertworker || true
+            docker rm stalechecker alertworker || true
 
             # Run app container
             docker run -d \
@@ -148,14 +148,28 @@ jobs:
               -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
               ${{ env.APP_IMAGE }}
 
-            # Run nginx container
+            # Start Redis for rate limiter (only if not already running)
+            if ! docker ps -q -f name=^redis$ | grep -q .; then
+              docker run -d \
+                --name redis \
+                --restart always \
+                --network watchemgo-net \
+                --memory 128m \
+                redis:7-alpine
+            fi
+
+            # Run nginx (OpenResty) container with rate limiting
             docker run -d \
               --name nginx \
               --restart always \
               --network watchemgo-net \
               -p 80:80 \
               -p 443:443 \
+              -p 9300:9300 \
+              --memory 128m \
               -v /etc/letsencrypt:/etc/letsencrypt:ro \
+              -e "REDIS_URL=redis://redis:6379/0" \
+              -e "RATE_LIMIT=10" \
               ${{ env.NGINX_IMAGE }}
 
             # Run stale checker container
@@ -183,26 +197,6 @@ jobs:
               -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
               -e "POLL_INTERVAL=5s" \
               ${{ env.APP_IMAGE }} ./alertworker
-
-            # Start Redis for rate limiter (only if not already running)
-            if ! docker ps -q -f name=^redis$ | grep -q .; then
-              docker run -d \
-                --name redis \
-                --restart always \
-                --network watchemgo-net \
-                --memory 128m \
-                redis:7-alpine
-            fi
-
-            # Run rate limiter proxy container
-            docker run -d \
-              --name ratelimiter \
-              --restart always \
-              --network watchemgo-net \
-              --memory 128m \
-              -e "REDIS_URL=redis://redis:6379/0" \
-              -e "UPSTREAM_URL=http://watchemgo:8080" \
-              ${{ env.APP_IMAGE }} ./ratelimiter
 
             # Clean up old images (runs after containers start so current images are protected)
             docker image prune -f
@@ -335,7 +329,7 @@ jobs:
               -e "SMOKE_METRICS_URL=http://watchemgo:9090" \
               -e "SMOKE_STALECHECKER_URL=http://stalechecker:9100" \
               -e "SMOKE_ALERTWORKER_URL=http://alertworker:9200" \
-              -e "SMOKE_RATELIMITER_URL=http://ratelimiter:9300" \
+              -e "SMOKE_NGINX_METRICS_URL=http://nginx:9300" \
               ${{ env.APP_IMAGE }} ./smoketest
 
       - name: Rollback on failure
@@ -358,8 +352,8 @@ jobs:
 
             docker stop nginx watchemgo || true
             docker rm nginx watchemgo || true
-            docker stop stalechecker alertworker ratelimiter || true
-            docker rm stalechecker alertworker ratelimiter || true
+            docker stop stalechecker alertworker || true
+            docker rm stalechecker alertworker || true
 
             docker run -d \
               --name watchemgo \
@@ -383,13 +377,27 @@ jobs:
               -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
               "$PREV_APP"
 
+            # Start Redis for rate limiter (only if not already running)
+            if ! docker ps -q -f name=^redis$ | grep -q .; then
+              docker run -d \
+                --name redis \
+                --restart always \
+                --network watchemgo-net \
+                --memory 128m \
+                redis:7-alpine
+            fi
+
             docker run -d \
               --name nginx \
               --restart always \
               --network watchemgo-net \
               -p 80:80 \
               -p 443:443 \
+              -p 9300:9300 \
+              --memory 128m \
               -v /etc/letsencrypt:/etc/letsencrypt:ro \
+              -e "REDIS_URL=redis://redis:6379/0" \
+              -e "RATE_LIMIT=10" \
               "$PREV_NGINX"
 
             docker run -d \
@@ -414,23 +422,6 @@ jobs:
               -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
               -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
               "$PREV_APP" ./alertworker
-
-            # Start Redis for rate limiter (only if not already running)
-            if ! docker ps -q -f name=^redis$ | grep -q .; then
-              docker run -d \
-                --name redis \
-                --restart always \
-                --network watchemgo-net \
-                redis:7-alpine
-            fi
-
-            docker run -d \
-              --name ratelimiter \
-              --restart always \
-              --network watchemgo-net \
-              -e "REDIS_URL=redis://redis:6379/0" \
-              -e "UPSTREAM_URL=http://watchemgo:8080" \
-              "$PREV_APP" ./ratelimiter
 
             echo "Rollback complete"
             docker ps

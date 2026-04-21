@@ -4,7 +4,7 @@
 
 **WatchEmGo** is a server monitoring system using a heartbeat/dead-man's-switch pattern. Registered servers must ping WatchEmGo within a configurable interval. If a server goes silent, the system sends alert notifications. Domain: doggo.ink. Go 1.25 with Go 1.22+ ServeMux pattern matching (`r.PathValue()`). OAuth via goth/gothic (Google, GitHub, Discord). AES-256-GCM encryption via `encrypt` package. Docker deployment on 3 VMs via GitHub Actions.
 
-**Architecture:** 4 processes (watchemgo, stalechecker, alertworker share Postgres; ratelimiter uses Redis). See `.claude/rules/architecture.md` for details; env vars table below for ports and intervals.
+**Architecture:** 3 Go processes (watchemgo, stalechecker, alertworker share Postgres) + nginx/OpenResty with Lua rate limiting via Redis. See `.claude/rules/architecture.md` for details; env vars table below for ports and intervals.
 
 ## Build & Test Commands
 
@@ -48,21 +48,22 @@ After every code change, run these before considering the task complete:
 
 **Per-process env vars:**
 
-| Variable | watchemgo | stalechecker | alertworker | ratelimiter |
-|---|:---:|:---:|:---:|:---:|
-| `PORT` (default 8080) | x | | | x (default 8081) |
-| `ENCRYPT_KEY` (optional; falls back to `SESSION_SECRET`) | x | | x | |
-| `GOOGLE_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x | | | |
-| `GH_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x | | | |
-| `DISCORD_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x | | | |
-| `DISCORD_BOT_TOKEN` | x (channel picker) | | x (alerts) | |
-| `SLACK_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x (OAuth install) | | x (alerts) | |
-| `SMTP_HOST`/`PORT`/`USER`/`PASS`/`FROM` | | | x | |
-| `POLL_INTERVAL` | | x (default 10s) | x (default 5s) | |
-| `REDIS_URL` | | | | x (default `redis://localhost:6379/0`) |
-| `UPSTREAM_URL` | | | | x (default `http://watchemgo:8080`) |
-| `RATE_LIMIT` | | | | x (default 10/min) |
-| `METRICS_PORT` | 9090 | 9100 | 9200 | 9300 |
+| Variable | watchemgo | stalechecker | alertworker |
+|---|:---:|:---:|:---:|
+| `PORT` (default 8080) | x | | |
+| `ENCRYPT_KEY` (optional; falls back to `SESSION_SECRET`) | x | | x |
+| `GOOGLE_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x | | |
+| `GH_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x | | |
+| `DISCORD_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x | | |
+| `DISCORD_BOT_TOKEN` | x (channel picker) | | x (alerts) |
+| `SLACK_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x (OAuth install) | | x (alerts) |
+| `SMTP_HOST`/`PORT`/`USER`/`PASS`/`FROM` | | | x |
+| `POLL_INTERVAL` | | x (default 10s) | x (default 5s) |
+| `METRICS_PORT` | 9090 | 9100 | 9200 |
+
+**Nginx/OpenResty env vars (Docker only, not Go):**
+- `REDIS_URL` — Redis connection for rate limiting (default `redis://localhost:6379/0`)
+- `RATE_LIMIT` — Max heartbeat requests per minute per API key (default 10)
 
 ## Documentation Structure
 

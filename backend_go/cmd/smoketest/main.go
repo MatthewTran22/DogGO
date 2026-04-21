@@ -6,7 +6,7 @@
 //
 //	SMOKE_BASE_URL=http://watchemgo:8080 SMOKE_METRICS_URL=http://watchemgo:9090 \
 //	SMOKE_STALECHECKER_URL=http://stalechecker:9100 SMOKE_ALERTWORKER_URL=http://alertworker:9200 \
-//	SMOKE_RATELIMITER_URL=http://ratelimiter:9300 ./smoketest
+//	SMOKE_NGINX_METRICS_URL=http://nginx:9300 ./smoketest
 package main
 
 import (
@@ -36,7 +36,7 @@ func main() {
 		"SMOKE_METRICS_URL",
 		"SMOKE_STALECHECKER_URL",
 		"SMOKE_ALERTWORKER_URL",
-		"SMOKE_RATELIMITER_URL",
+		"SMOKE_NGINX_METRICS_URL",
 	}
 	var missing []string
 	for _, env := range required {
@@ -53,7 +53,7 @@ func main() {
 	metricsURL := os.Getenv("SMOKE_METRICS_URL")
 	stalecheckerURL := os.Getenv("SMOKE_STALECHECKER_URL")
 	alertworkerURL := os.Getenv("SMOKE_ALERTWORKER_URL")
-	ratelimiterURL := os.Getenv("SMOKE_RATELIMITER_URL")
+	nginxMetricsURL := os.Getenv("SMOKE_NGINX_METRICS_URL")
 
 	tests := []smokeTest{
 		// --- Infrastructure ---
@@ -159,17 +159,11 @@ func main() {
 	}
 
 	tests = append(tests, smokeTest{
-		Name:               "ratelimiter-health",
+		Name:               "metrics-nginx-ratelimit",
 		Method:             "GET",
-		URL:                ratelimiterURL + "/health",
+		URL:                nginxMetricsURL + "/metrics",
 		ExpectStatus:       200,
-		ExpectBodyContains: `"status":"ok"`,
-	}, smokeTest{
-		Name:               "metrics-ratelimiter",
-		Method:             "GET",
-		URL:                ratelimiterURL + "/metrics",
-		ExpectStatus:       200,
-		ExpectBodyContains: "go_goroutines",
+		ExpectBodyContains: "watchemgo_ratelimit_checks_total",
 	})
 
 	fmt.Println("=== DogGO Smoke Tests ===")
@@ -177,7 +171,7 @@ func main() {
 	fmt.Printf("Metrics URL:      %s\n", metricsURL)
 	fmt.Printf("Stalechecker URL: %s\n", stalecheckerURL)
 	fmt.Printf("Alertworker URL:  %s\n", alertworkerURL)
-	fmt.Printf("Ratelimiter URL:  %s\n\n", ratelimiterURL)
+	fmt.Printf("Nginx Metrics URL: %s\n\n", nginxMetricsURL)
 
 	// Wait for readiness before running the full suite.
 	if err := waitForReady(baseURL+"/health/ready", 60*time.Second); err != nil {

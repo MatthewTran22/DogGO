@@ -19,19 +19,21 @@
 
 ## Heartbeat & Monitoring
 - `POST /api/heartbeat` — unauthenticated, API key via `Authorization: Bearer <uuid>` header (not in URL path — keeps keys out of logs).
-- **Rate limiting handled by the `ratelimiter` proxy** (see below) — not in the heartbeat handler itself. Nginx routes `/api/heartbeat` to the ratelimiter, which checks a Redis-backed counter before forwarding to watchemgo.
+- **Rate limiting handled by OpenResty Lua** (see below) — not in the heartbeat handler itself. OpenResty checks a Redis-backed counter before forwarding to watchemgo.
 - `api_key` only returned on Create and Rotate. List/Get/Update use `monitorResponse` which omits `api_key`.
 - `RecordHeartbeat` uses `UPDATE ... FROM (subquery)` to capture `previous_status` before update. (see gotchas.md for CTE-in-RETURNING caveat)
 - Recovery alert enqueued when `previous_status == "down"`.
 
-## Rate Limiter Proxy (ratelimiter process)
-- Standalone reverse proxy (`cmd/ratelimiter/`) sitting between nginx and watchemgo for heartbeat traffic only.
-- **Flow:** `nginx → ratelimiter:8081 → watchemgo:8080` (heartbeat only). All other traffic goes directly `nginx → watchemgo:8080`. No nginx fallback — if the ratelimiter is down, heartbeat requests return 503 (rate limiting must not be bypassed).
-- **Latency tradeoff:** The extra hop (`nginx → ratelimiter → watchemgo`) adds ~1-2ms per heartbeat request compared to the direct path (`nginx → watchemgo`). Acceptable for heartbeats (typically sent every 30-300s) but would not be suitable for latency-sensitive user-facing endpoints — those go direct.
+## Rate Limiter (OpenResty Lua)
+- Rate limiting runs as Lua scripts inside OpenResty (the nginx container), not a separate process.
+- **Flow:** `nginx/OpenResty:443 (Lua rate check) → watchemgo:8080` (heartbeat only). All other traffic goes directly to watchemgo. No extra hop — rate limiting happens in the proxy layer itself.
+- **Latency tradeoff:** Eliminated. The previous Go ratelimiter proxy added an extra network hop (`nginx → ratelimiter → watchemgo`). With OpenResty, rate limiting runs in-process before `proxy_pass`.
 - **Redis-backed rate limiter:** Keys stored as `rl:<sha256_hex>` with 60-second TTL. Raw API keys are never stored — only their SHA-256 hash.
-- **Atomic increment via Lua script:** `INCR` + `EXPIRE` in a single Lua script ensures the key always gets a TTL, even if the process crashes between operations.
+- **Atomic increment via Lua-in-Redis script:** `INCR` + `EXPIRE` in a single Redis Lua script ensures the key always gets a TTL, even if the process crashes between operations.
 - **60-second sliding window:** Default limit: 10 requests/minute per API key (configurable via `RATE_LIMIT` env var). TTL-based expiration — no cleanup goroutine needed.
 - **Fail-open on Redis error:** If Redis is unreachable, the request is forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues).
+- **Metrics on port 9300:** `lua-resty-prometheus` exposes `watchemgo_ratelimit_checks_total`, `watchemgo_ratelimit_exceeded_total`, `watchemgo_ratelimit_forwarded_total`. Prometheus scrape config and firewall rules unchanged.
+- **Connection pooling:** `lua-resty-redis` uses cosocket connection pooling (keepalive). No separate transport tuning needed.
 - **Shared state across instances:** Currently each VM runs its own Redis instance (per-VM rate limiting only). Consolidating to a shared Redis instance so rate limits apply across all VMs is planned for a future PR.
 
 ## DB-Driven Stale Checking (stalechecker process)
@@ -89,17 +91,16 @@
 ## CI/CD & Deployment
 - Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests, no auto-rollback).
 - Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM).
-- `utilities.yml` reusable workflow: accepts `image_prefix` and `rollback_on_failure` inputs. Deploys watchemgo + stalechecker + alertworker + ratelimiter + nginx + optional monitoring stack (Prometheus + Grafana).
+- `utilities.yml` reusable workflow: accepts `image_prefix` and `rollback_on_failure` inputs. Deploys watchemgo + stalechecker + alertworker + nginx + optional monitoring stack (Prometheus + Grafana).
 - Path filters: CI runs only when `backend_go/**`, `nginx/**`, `db/**`, or `.github/workflows/**` changes.
 - `concurrency` group prevents overlapping deploys.
 - Firewall rules in DOCKER-USER iptables chain restrict monitoring ports (9090, 9091, 3000) to internal + monitoring VM only.
 
 **Docker containers** — each VM runs these on the `watchemgo-net` network:
 - **watchemgo** — main HTTP server (port 8080 internal, 9090 Prometheus metrics)
-- **nginx** — SSL termination + reverse proxy (ports 80, 443)
+- **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis (ports 80, 443, 9300 Prometheus metrics)
 - **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
 - **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
-- **ratelimiter** — reverse proxy for heartbeat rate limiting via Redis (port 8081 internal, 9300 Prometheus metrics)
 - **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume)
 - **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
 - **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)
