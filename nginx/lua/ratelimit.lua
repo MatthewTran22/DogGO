@@ -16,13 +16,14 @@ return count
 
 -- Parse REDIS_URL into host, port, db components.
 -- Supports redis://host:port/db format.
+-- Returns host, port, db on success; nil, err_msg on failure.
 local function parse_redis_url(url)
     if not url or url == "" then
-        return "127.0.0.1", 6379, 0
+        return nil, "REDIS_URL is missing or empty"
     end
     local host = url:match("redis://([^:/]+)")
     if not host then
-        return "127.0.0.1", 6379, 0
+        return nil, "REDIS_URL is malformed (expected redis://host[:port][/db])"
     end
     local port = tonumber(url:match(":(%d+)", 9)) or 6379   -- skip "redis://" (8 chars)
     local db   = tonumber(url:match("/(%d+)$"))      or 0
@@ -35,12 +36,15 @@ local rate_limit
 local rate_limit_window = 60
 
 function _M.init()
-    redis_host, redis_port, redis_db = parse_redis_url(os.getenv("REDIS_URL"))
+    local host, port_or_err, db = parse_redis_url(os.getenv("REDIS_URL"))
+    if not host then
+        error("ratelimit: " .. port_or_err)
+    end
+    redis_host, redis_port, redis_db = host, port_or_err, db
 
     rate_limit = tonumber(os.getenv("RATE_LIMIT"))
     if not rate_limit or rate_limit <= 0 then
-        ngx.log(ngx.ERR, "RATE_LIMIT env var is missing or invalid")
-        return
+        error("ratelimit: RATE_LIMIT env var is missing or invalid")
     end
 
     ngx.log(ngx.NOTICE, "ratelimit: redis=", redis_host, ":", redis_port, "/", redis_db,
