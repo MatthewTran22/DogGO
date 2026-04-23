@@ -21,8 +21,8 @@ services:
       - "80:80"
       - "9300:9300"
     environment:
-      REDIS_URL: "redis://redis:6379/0"
-      RATE_LIMIT: "10"
+      REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
+      RATE_LIMIT: ${RATE_LIMIT:?RATE_LIMIT is required}
     volumes:
       - ./nginx/nginx.local.conf:/etc/nginx/conf.d/nginx.conf:ro
     depends_on:

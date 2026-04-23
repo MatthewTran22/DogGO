@@ -17,7 +17,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 ## Process Architecture
 
-The system runs as 4 independent processes sharing a PostgreSQL database:
+The system runs as 3 independent processes sharing a PostgreSQL database, plus a rate limiter embedded in the nginx/OpenResty proxy:
 
 ### 1. `watchemgo` (main HTTP server)
 
@@ -52,19 +52,18 @@ A headless worker that consumes the `alert_queue` table and dispatches notificat
 - **Stale processing recovery:** Each tick runs `ArchiveStaleProcessingFailed` (archives exhausted-retry alerts stuck in `processing` for >5 min) and `ResetStaleProcessingToRetry` (resets retryable alerts stuck in `processing` back to `pending`).
 - **No migrations:** Waits for schema readiness via `db.WaitForReady()` (60s timeout) instead of running migrations itself
 
-### 4. `ratelimiter` (`cmd/ratelimiter/main.go`)
+### 4. Rate limiter (OpenResty Lua, `nginx/lua/ratelimit.lua`)
 
-A standalone reverse proxy that rate-limits heartbeat requests using Redis before forwarding to the main watchemgo server. Nginx routes `/api/heartbeat` to this service (with watchemgo as fallback); all other traffic goes directly to watchemgo.
+Rate limiting runs as a Lua module inside the nginx/OpenResty container — **not a separate process**. The `access_by_lua_block` phase checks a Redis-backed counter before `proxy_pass` forwards the request to watchemgo. Only `/api/heartbeat` is rate limited; all other traffic passes through untouched. Replaces the former standalone Go `ratelimiter` process — eliminates the extra network hop and container.
 
-- **Port:** `PORT` env var (default `8081`)
-- **Metrics port:** `METRICS_PORT` env var (default `9300`) — exposes `watchemgo_ratelimit_checks_total`, `watchemgo_ratelimit_exceeded_total`, `watchemgo_ratelimit_forwarded_total`
-- **Upstream:** `UPSTREAM_URL` env var (default `http://watchemgo:8080`)
-- **Redis:** `REDIS_URL` env var (default `redis://localhost:6379/0`)
-- **Rate limit:** `RATE_LIMIT` env var (default `10` requests per minute per API key)
-- **Key hashing:** Bearer tokens are SHA-256 hashed — stored as Redis keys `rl:<sha256_hex>` with 60-second TTL
-- **Atomic increment:** Lua script (`INCR` + `EXPIRE`) ensures the key always gets a TTL. No cleanup goroutine needed — Redis TTL handles expiration natively
-- **Fail-open:** On Redis error, requests are forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues)
-- **No database dependency:** Unlike the other processes, the ratelimiter does not connect to Postgres
+- **Metrics port:** `9300` (hardcoded in `nginx.conf`) — exposes `watchemgo_ratelimit_checks_total`, `watchemgo_ratelimit_exceeded_total`, `watchemgo_ratelimit_forwarded_total`
+- **Redis:** `REDIS_URL` env var on the nginx container. **Required** — no code-level default. Nginx startup fails if missing or malformed. Local dev sources it from the top-level `.env` file (interpolated by `docker-compose.yml`); CI/CD sources it from GitHub Actions repo variable `vars.REDIS_URL` (injected in `.github/workflows/utilities.yml`). Reference value: `redis://redis:6379/0`. See `.env.example`.
+- **Rate limit:** `RATE_LIMIT` env var on the nginx container. **Required** — no code-level default. Nginx startup fails if missing or invalid. Local dev sources it from the top-level `.env` file; CI/CD sources it from GitHub Actions repo variable `vars.RATE_LIMIT`. Reference value: `10` (requests per minute per API key). See `.env.example`.
+- **Key hashing:** Bearer tokens are SHA-256 hashed — stored as Redis keys `rl:<sha256_hex>` with 60-second TTL. Raw API keys never touch Redis.
+- **Atomic increment:** Redis-side Lua script (`INCR` + `EXPIRE`) ensures the key always gets a TTL, even if nginx crashes between operations. No cleanup goroutine needed — Redis TTL handles expiration natively.
+- **Fail-open:** On Redis connect or eval error, the request is forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues).
+- **Connection pooling:** `lua-resty-redis` cosocket keepalive pool — no per-request connect overhead.
+- **Per-VM scope:** Each VM currently runs its own Redis instance, so rate limits apply per-VM only. Consolidating to a shared Redis for cross-VM enforcement is a future PR.
 
 ### Shared Worker Scaffolding (`workerutil/workerutil.go`)
 

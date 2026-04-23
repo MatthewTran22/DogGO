@@ -61,9 +61,9 @@ After every code change, run these before considering the task complete:
 | `POLL_INTERVAL` | | x (default 10s) | x (default 5s) |
 | `METRICS_PORT` | 9090 | 9100 | 9200 |
 
-**Nginx/OpenResty env vars (Docker only, not Go):**
-- `REDIS_URL` — Redis connection for rate limiting (default `redis://localhost:6379/0`)
-- `RATE_LIMIT` — Max heartbeat requests per minute per API key (default 10)
+**Nginx/OpenResty env vars (Docker only, not Go):** Both are **required** — nginx startup fails if missing. Local dev sources them from the top-level `.env` (interpolated by `docker-compose.yml`); CI/CD sources them from GitHub Actions repo variables `vars.REDIS_URL` / `vars.RATE_LIMIT` (injected in `.github/workflows/utilities.yml`). Reference values in `.env.example`.
+- `REDIS_URL` — Redis connection for rate limiting (reference: `redis://redis:6379/0`)
+- `RATE_LIMIT` — Max heartbeat requests per minute per API key (reference: `10`)
 
 ## Documentation Structure
 

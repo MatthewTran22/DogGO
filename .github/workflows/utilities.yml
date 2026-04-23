@@ -168,8 +168,8 @@ jobs:
               -p 9300:9300 \
               --memory 128m \
               -v /etc/letsencrypt:/etc/letsencrypt:ro \
-              -e "REDIS_URL=redis://redis:6379/0" \
-              -e "RATE_LIMIT=10" \
+              -e "REDIS_URL=${{ vars.REDIS_URL }}" \
+              -e "RATE_LIMIT=${{ vars.RATE_LIMIT }}" \
               ${{ env.NGINX_IMAGE }}
 
             # Run stale checker container
@@ -396,8 +396,8 @@ jobs:
               -p 9300:9300 \
               --memory 128m \
               -v /etc/letsencrypt:/etc/letsencrypt:ro \
-              -e "REDIS_URL=redis://redis:6379/0" \
-              -e "RATE_LIMIT=10" \
+              -e "REDIS_URL=${{ vars.REDIS_URL }}" \
+              -e "RATE_LIMIT=${{ vars.RATE_LIMIT }}" \
               "$PREV_NGINX"
 
             docker run -d \
