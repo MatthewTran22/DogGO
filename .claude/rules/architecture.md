@@ -30,7 +30,7 @@
 - **Latency tradeoff:** Eliminated. The previous Go ratelimiter proxy added an extra network hop (`nginx → ratelimiter → watchemgo`). With OpenResty, rate limiting runs in-process before `proxy_pass`.
 - **Redis-backed rate limiter:** Keys stored as `rl:<sha256_hex>` with 60-second TTL. Raw API keys are never stored — only their SHA-256 hash.
 - **Atomic increment via Lua-in-Redis script:** `INCR` + `EXPIRE` in a single Redis Lua script ensures the key always gets a TTL, even if the process crashes between operations.
-- **60-second sliding window:** Default limit: 10 requests/minute per API key (configurable via `RATE_LIMIT` env var). TTL-based expiration — no cleanup goroutine needed.
+- **Fixed 60-second window:** Per-key counter in Redis with a 60-second TTL set on the first `INCR` (see `INCR_WITH_EXPIRE` in `nginx/lua/ratelimit.lua`). When the key expires the counter resets. Limit is the required `RATE_LIMIT` env var (reference value `10`/min per API key). See `docs/api-design.md` § Rate limiter for env sourcing.
 - **Fail-open on Redis error:** If Redis is unreachable, the request is forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues).
 - **Metrics on port 9300:** `lua-resty-prometheus` exposes `watchemgo_ratelimit_checks_total`, `watchemgo_ratelimit_exceeded_total`, `watchemgo_ratelimit_forwarded_total`. Prometheus scrape config and firewall rules unchanged.
 - **Connection pooling:** `lua-resty-redis` uses cosocket connection pooling (keepalive). No separate transport tuning needed.
