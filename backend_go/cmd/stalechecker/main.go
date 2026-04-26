@@ -5,6 +5,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/google/uuid"
 	_ "github.com/joho/godotenv/autoload"
 
 	"watchemgo/db/sqlc"
@@ -16,6 +17,7 @@ import (
 // enabling unit tests with mock implementations.
 type StaleQuerier interface {
 	FindMarkStaleAndEnqueueAlerts(ctx context.Context, batchSize int32) ([]sqlc.FindMarkStaleAndEnqueueAlertsRow, error)
+	BatchInsertDownEvents(ctx context.Context, monitorIds []uuid.UUID) error
 }
 
 func main() {
@@ -49,8 +51,16 @@ func processStaleMonitors(ctx context.Context, queries StaleQuerier, batchSize i
 	log.Printf("stalechecker: found %d stale monitor(s)", len(staleMonitors))
 	metrics.StaleChecksTotal.Add(float64(len(staleMonitors)))
 
-	for _, m := range staleMonitors {
+	ids := make([]uuid.UUID, len(staleMonitors))
+	for i, m := range staleMonitors {
 		log.Printf("stalechecker: monitor %q (%s) marked down and alert enqueued", m.Name, m.ID)
 		metrics.AlertsEnqueuedTotal.WithLabelValues("down").Inc()
+		ids[i] = m.ID
+	}
+
+	// Best-effort log of the down events. Status flip and alert enqueue already
+	// committed; a failure here just means the analytics page misses a row.
+	if err := queries.BatchInsertDownEvents(ctx, ids); err != nil {
+		log.Printf("stalechecker: failed to log %d down event(s): %v", len(ids), err)
 	}
 }
