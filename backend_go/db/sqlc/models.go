@@ -56,6 +56,13 @@ type Monitor struct {
 	TriggerAt        pgtype.Timestamptz `json:"trigger_at"`
 }
 
+type MonitorEvent struct {
+	ID         uuid.UUID `json:"id"`
+	MonitorID  uuid.UUID `json:"monitor_id"`
+	EventType  string    `json:"event_type"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
 type SlackInstallation struct {
 	ID        uuid.UUID `json:"id"`
 	UserID    uuid.UUID `json:"user_id"`
