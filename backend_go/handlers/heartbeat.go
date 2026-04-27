@@ -31,6 +31,7 @@ const (
 type HeartbeatQuerier interface {
 	RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
 	EnqueueAlert(ctx context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error)
+	InsertMonitorEvent(ctx context.Context, arg sqlc.InsertMonitorEventParams) error
 }
 
 // limiterEntry pairs a rate limiter with the last time it was used.
@@ -150,6 +151,15 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 	// Key is valid — create or refresh its rate limiter for subsequent requests.
 	h.touchLimiter(apiKey)
 
+	// Log the state transition to monitor_events. Best-effort: a failure here
+	// must not roll back the heartbeat. The user-visible status already changed.
+	switch row.PreviousStatus {
+	case "pending":
+		h.logMonitorEvent(row.ID, "first_ping")
+	case "down":
+		h.logMonitorEvent(row.ID, "recovery")
+	}
+
 	if row.PreviousStatus == "down" {
 		enqCtx, enqCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer enqCancel()
@@ -166,6 +176,21 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		"status":     row.Status,
 		"monitor_id": row.ID.String(),
 	})
+}
+
+// logMonitorEvent inserts a state-transition row into monitor_events with a
+// short, detached timeout. Failures are logged but never propagated — the
+// heartbeat already succeeded and the user-visible status changed; losing a
+// log row is preferable to rolling back the heartbeat.
+func (h *HeartbeatHandler) logMonitorEvent(monitorID uuid.UUID, eventType string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := h.Queries.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
+		MonitorID: monitorID,
+		EventType: eventType,
+	}); err != nil {
+		log.Printf("heartbeat: failed to log %s event for monitor %s: %v", eventType, monitorID, err)
+	}
 }
 
 // parseBearer extracts a UUID from the "Authorization: Bearer <uuid>" header.
