@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Monitor analytics — DogGO</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <style>
+    /* Page-local styles for the analytics view. Kept inline so monitor.html
+       stays self-contained while still inheriting the global palette. */
+    .analytics-page {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 24px 20px;
+    }
+    .analytics-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 24px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--card-border);
+    }
+    .analytics-title {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .analytics-title h1 {
+      font-size: 22px;
+      font-weight: 600;
+      color: var(--white);
+    }
+    .back-link {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 13px;
+    }
+    .back-link:hover { color: var(--text); }
+
+    .analytics-section {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    .section-heading {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--white);
+      margin-bottom: 16px;
+    }
+
+    .events-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+    .events-table th,
+    .events-table td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--card-border);
+    }
+    .events-table th {
+      color: var(--text-muted);
+      font-weight: 500;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .events-table tbody tr:last-child td { border-bottom: none; }
+    .events-table .col-when { width: 35%; }
+    .events-table .col-event { width: 25%; }
+    .events-table .col-since { color: var(--text-muted); }
+
+    .event-pill {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .event-pill.first_ping { background: rgba(66, 133, 244, 0.15); color: var(--accent-blue); }
+    .event-pill.recovery   { background: rgba(74, 222, 128, 0.15); color: var(--accent-green); }
+    .event-pill.down       { background: rgba(255, 68, 68, 0.15);  color: var(--accent-red); }
+
+    .events-empty {
+      text-align: center;
+      color: var(--text-muted);
+      padding: 24px 0;
+      font-size: 14px;
+    }
+
+    .load-more-row {
+      text-align: center;
+      padding-top: 16px;
+    }
+    .btn-load-more {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--card-border);
+      padding: 8px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .btn-load-more:hover:not(:disabled) { background: #252525; }
+    .btn-load-more:disabled { opacity: 0.5; cursor: default; }
+
+    .chart-placeholder {
+      min-height: 220px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-dim);
+      font-size: 13px;
+      border: 1px dashed var(--card-border);
+      border-radius: 8px;
+    }
+
+    .page-error {
+      background: rgba(255, 68, 68, 0.08);
+      border: 1px solid rgba(255, 68, 68, 0.3);
+      color: var(--accent-red);
+      padding: 14px 16px;
+      border-radius: 10px;
+      margin-bottom: 16px;
+      font-size: 14px;
+    }
+    .page-error .btn-load-more { margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="analytics-page">
+    <div class="analytics-header">
+      <div class="analytics-title">
+        <h1 id="monitor-name">Loading…</h1>
+        <span id="monitor-status" class="status-badge"></span>
+      </div>
+      <a href="/" class="back-link">← Back to dashboard</a>
+    </div>
+
+    <div id="page-error" class="page-error" style="display:none"></div>
+
+    <div class="analytics-section">
+      <div class="section-heading">Event log</div>
+      <div id="events-container"></div>
+      <div class="load-more-row">
+        <button id="btn-load-more" class="btn-load-more" style="display:none" onclick="loadMoreEvents()">Load more</button>
+      </div>
+    </div>
+
+    <!-- Future home of the uptime visualization. Empty placeholder for now;
+         walk monitor_events client-side or compute server-side when added. -->
+    <div class="analytics-section">
+      <div class="section-heading">Uptime</div>
+      <div class="chart-placeholder">Visualization coming soon</div>
+    </div>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const monitorID = params.get('id');
+
+    let events = [];
+    let nextBefore = null;
+    let loadingMore = false;
+
+    function escapeHTML(str) {
+      return String(str)
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;');
+    }
+
+    function timeAgo(iso) {
+      const then = new Date(iso).getTime();
+      const diff = Math.max(0, Date.now() - then);
+      const sec = Math.floor(diff / 1000);
+      if (sec < 60) return sec + 's ago';
+      const min = Math.floor(sec / 60);
+      if (min < 60) return min + 'm ago';
+      const hr = Math.floor(min / 60);
+      if (hr < 48) return hr + 'h ago';
+      const day = Math.floor(hr / 24);
+      return day + 'd ago';
+    }
+
+    function formatDuration(ms) {
+      if (ms < 1000) return '<1s';
+      const sec = Math.floor(ms / 1000);
+      if (sec < 60) return sec + 's';
+      const min = Math.floor(sec / 60);
+      if (min < 60) return min + 'm ' + (sec % 60) + 's';
+      const hr = Math.floor(min / 60);
+      if (hr < 24) return hr + 'h ' + (min % 60) + 'm';
+      const day = Math.floor(hr / 24);
+      return day + 'd ' + (hr % 24) + 'h';
+    }
+
+    function eventLabel(type) {
+      if (type === 'first_ping') return 'First ping';
+      if (type === 'recovery')   return 'Recovered';
+      if (type === 'down')       return 'Down';
+      return type;
+    }
+
+    function renderEvents() {
+      const container = document.getElementById('events-container');
+      if (events.length === 0) {
+        container.innerHTML = '<div class="events-empty">No events recorded yet.</div>';
+        return;
+      }
+      const rows = events.map((e, i) => {
+        // Walk pairwise newest→older. The "since previous" cell shows the gap
+        // between this row and the *next-older* event, or blank for the oldest.
+        const next = events[i + 1];
+        const since = next
+          ? formatDuration(new Date(e.occurred_at).getTime() - new Date(next.occurred_at).getTime())
+          : '';
+        const abs = new Date(e.occurred_at).toLocaleString();
+        return '<tr>' +
+          '<td class="col-when"><span title="' + escapeHTML(abs) + '">' + escapeHTML(timeAgo(e.occurred_at)) + '</span></td>' +
+          '<td class="col-event"><span class="event-pill ' + escapeHTML(e.event_type) + '">' + escapeHTML(eventLabel(e.event_type)) + '</span></td>' +
+          '<td class="col-since">' + escapeHTML(since) + '</td>' +
+          '</tr>';
+      }).join('');
+      container.innerHTML =
+        '<table class="events-table">' +
+          '<thead><tr><th>When</th><th>Event</th><th>Time since previous</th></tr></thead>' +
+          '<tbody>' + rows + '</tbody>' +
+        '</table>';
+    }
+
+    function showError(msg) {
+      const el = document.getElementById('page-error');
+      el.textContent = msg;
+      el.style.display = '';
+    }
+
+    async function fetchJSON(url) {
+      const res = await fetch(url, { credentials: 'same-origin' });
+      if (res.status === 401) {
+        window.location.href = '/';
+        throw new Error('unauthenticated');
+      }
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(text || ('HTTP ' + res.status));
+      }
+      return res.json();
+    }
+
+    async function loadMonitor() {
+      try {
+        const m = await fetchJSON('/api/servers/' + encodeURIComponent(monitorID));
+        document.getElementById('monitor-name').textContent = m.name;
+        const badge = document.getElementById('monitor-status');
+        const status = m.status || 'pending';
+        badge.textContent = status;
+        badge.classList.add(status);
+        document.title = m.name + ' — DogGO';
+      } catch (err) {
+        document.getElementById('monitor-name').textContent = 'Monitor';
+        showError('Could not load monitor: ' + err.message);
+      }
+    }
+
+    async function loadEvents(append) {
+      try {
+        const url = '/api/monitors/' + encodeURIComponent(monitorID) + '/events?limit=50' +
+          (nextBefore ? '&before=' + encodeURIComponent(nextBefore) : '');
+        const data = await fetchJSON(url);
+        if (append) {
+          events = events.concat(data.events || []);
+        } else {
+          events = data.events || [];
+        }
+        nextBefore = data.next_before;
+        renderEvents();
+        const loadMore = document.getElementById('btn-load-more');
+        loadMore.style.display = nextBefore ? '' : 'none';
+        loadMore.disabled = false;
+      } catch (err) {
+        showError('Could not load events: ' + err.message);
+      }
+    }
+
+    async function loadMoreEvents() {
+      if (loadingMore || !nextBefore) return;
+      loadingMore = true;
+      document.getElementById('btn-load-more').disabled = true;
+      await loadEvents(true);
+      loadingMore = false;
+    }
+
+    if (!monitorID) {
+      showError('Missing monitor id in URL.');
+    } else {
+      loadMonitor();
+      loadEvents(false);
+    }
+  </script>
+</body>
+</html>

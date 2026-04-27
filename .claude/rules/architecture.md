@@ -23,6 +23,13 @@
 - `RecordHeartbeat` uses `UPDATE ... FROM (subquery)` to capture `previous_status` before update. (see gotchas.md for CTE-in-RETURNING caveat)
 - Recovery alert enqueued when `previous_status == "down"`.
 
+## Event Log (`monitor_events`)
+- One row per state transition: `first_ping` (pending→active), `down` (active→down), `recovery` (down→active). No row for active→active heartbeats — the table tracks transitions, not pings, so storage scales with incidents not with traffic.
+- `ON DELETE CASCADE` from `monitors` — events disappear with their monitor. Different policy than `alert_history` (which survives) because event logs are user-facing per-monitor data, not system-internal debugging.
+- **Non-transactional writes:** event inserts happen *after* the heartbeat / stale-check completes. A failed insert is logged but never rolls back the status change. Heartbeat handler calls `InsertMonitorEvent`; stalechecker batch-inserts via `BatchInsertDownEvents` after `FindMarkStaleAndEnqueueAlerts`.
+- API: `GET /api/monitors/{id}/events?limit=N&before=T` — keyset pagination via the `before` cursor, default 50, max 200. Ownership enforced at the query layer via `JOIN monitors ON user_id`.
+- Frontend: `static/monitor.html` is a per-monitor analytics page opened in a new tab from the dashboard kebab menu. Hosts the event log table v1; reserves space for an uptime visualization in a follow-up. Served from main.go's `GET /monitor.html` route.
+
 ## DB-Driven Stale Checking (stalechecker process)
 - Replaced in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers).
 - Each monitor has `trigger_at = last_ping_at + interval_sec * (grace_period + 1)`.

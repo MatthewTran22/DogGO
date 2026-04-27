@@ -94,6 +94,7 @@ func main() {
 	// Static files
 	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
 	mux.HandleFunc("GET /{$}", indexHandler)
+	mux.HandleFunc("GET /monitor.html", monitorPageHandler)
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
 	mux.HandleFunc("GET /api/config", configHandler)
@@ -110,6 +111,9 @@ func main() {
 	mux.HandleFunc("PUT /api/servers/{id}", auth.RequireUser(servers.Update))
 	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
 	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
+
+	events := &handlers.EventsHandler{Queries: queries}
+	mux.HandleFunc("GET /api/monitors/{id}/events", auth.RequireUser(events.List))
 
 	discord := &handlers.DiscordHandler{
 		Client:       discordClient,
@@ -199,6 +203,13 @@ func main() {
 
 func indexHandler(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, "static/index.html")
+}
+
+// monitorPageHandler serves the per-monitor analytics page. The page itself is
+// public (it makes authenticated XHRs to /api/...); session-gating happens at
+// the API layer so unauthenticated visitors see a graceful redirect to /.
+func monitorPageHandler(w http.ResponseWriter, r *http.Request) {
+	http.ServeFile(w, r, "static/monitor.html")
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {

@@ -151,6 +151,21 @@ Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rota
 - **No FK on `monitor_id`:** History is preserved even when monitors are deleted.
 - **Retention:** Cleanup/retention of `alert_history` is a future concern (tracked separately).
 
+### `monitor_events` — per-monitor state-transition log
+
+| Column | Type | Purpose |
+|---|---|---|
+| `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
+| `monitor_id` | `UUID` (FK → `monitors.id`, CASCADE) | The monitor this event belongs to |
+| `event_type` | `TEXT NOT NULL` (CHECK in `'first_ping'`, `'down'`, `'recovery'`) | Kind of state transition |
+| `occurred_at` | `TIMESTAMPTZ NOT NULL` (default `now()`) | When the transition happened |
+
+- **Index:** `(monitor_id, occurred_at DESC)` — matches the per-monitor newest-first read pattern.
+- **Cascade on monitor delete:** events disappear with their monitor (unlike `alert_history`, which deliberately survives).
+- **Producers:** heartbeat handler inserts `first_ping` (on `pending → active`) and `recovery` (on `down → active`); stalechecker batch-inserts `down` rows after marking monitors stale.
+- **Write semantics:** non-transactional with the operation that produced them. If the event insert fails, the heartbeat / status flip is preserved and the failure is logged. Losing a log row is preferable to rolling back the user-visible state change.
+- **Backfill:** migration 000012 seeds `first_ping` for every existing monitor with `last_ping_at`, plus a synthetic `down` row for monitors currently in the `down` state, so the analytics page is non-empty for grandfathered monitors.
+
 ### `slack_installations` — per-workspace Slack bot installations
 
 | Column | Type | Purpose |
@@ -242,6 +257,19 @@ PUT       /api/servers/{id}          Update server config (name, interval)
 DELETE    /api/servers/{id}          Unregister a server
 POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ```
+
+### Monitor Events (Authenticated — requires OAuth session)
+
+```
+GET       /api/monitors/{id}/events?limit=N&before=T   List state-transition events for a monitor (newest first)
+```
+
+- `limit` defaults to 50, max 200, clamped silently when out of range.
+- `before` is an optional RFC3339 timestamp cursor for keyset pagination — pass the previous response's `next_before` value to fetch the next page.
+- Response shape: `{"events": [{"id", "event_type", "occurred_at"}], "next_before": "<timestamp|null>"}`.
+- `event_type` is one of `first_ping`, `down`, `recovery`.
+- Ownership enforced at the query layer via `JOIN monitors ON user_id` — non-owners receive an empty page rather than 404 to avoid leaking monitor existence.
+- `next_before` is `null` when fewer than `limit` rows are returned (end of stream).
 
 ### Account Providers (Authenticated — requires OAuth session)
 

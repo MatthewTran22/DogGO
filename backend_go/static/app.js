@@ -408,6 +408,7 @@ function renderServerCard(server) {
       '<div class="kebab-wrapper">' +
         '<button class="btn-kebab" onclick="toggleMenu(this)">&#8942;</button>' +
         '<div class="kebab-menu">' +
+          '<button onclick="openAnalytics(this)">Analytics</button>' +
           '<button onclick="openEditModal(this)">Edit</button>' +
           '<button onclick="rotateKey(this)">Rotate Key</button>' +
           '<button class="danger" onclick="openDeleteModal(this)">Delete</button>' +
@@ -542,6 +543,13 @@ function showTokenResult(server) {
 }
 
 // ── Kebab Menu ──
+
+function openAnalytics(btn) {
+  const card = btn.closest('.server-card');
+  if (!card) return;
+  closeAllMenus();
+  window.open('/monitor.html?id=' + encodeURIComponent(card.dataset.id), '_blank', 'noopener');
+}
 
 function toggleMenu(btn) {
   const menu = btn.nextElementSibling;
