@@ -119,7 +119,7 @@ jobs:
       run_health_check: true
       deploy_monitoring: false
       image_prefix: "staging-"
-      rollback_on_failure: false
+      rollback_on_failure: true
     secrets:
       VM_IP: ${{ secrets.MARTIN_VM_IP }}
       VM_KEY: ${{ secrets.MARTIN_VM_KEY }}
