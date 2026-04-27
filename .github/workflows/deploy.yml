@@ -113,13 +113,13 @@ jobs:
   deploy-staging:
     needs: [build-images]
     if: github.ref == 'refs/heads/staging' && github.event_name == 'push'
-    environment: staging
     uses: ./.github/workflows/utilities.yml
     with:
       run_health_check: true
       deploy_monitoring: false
       image_prefix: "staging-"
       rollback_on_failure: true
+      environment_name: staging
     secrets:
       VM_IP: ${{ secrets.MARTIN_VM_IP }}
       VM_KEY: ${{ secrets.MARTIN_VM_KEY }}
@@ -150,11 +150,11 @@ jobs:
   deploy-canary:
     needs: [build-images]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    environment: production
     uses: ./.github/workflows/utilities.yml
     with:
       run_health_check: true
       deploy_monitoring: true
+      environment_name: production
     secrets:
       VM_IP: ${{ secrets.MATT_VM_IP }}
       VM_KEY: ${{ secrets.MATT_VM_KEY }}
@@ -185,10 +185,10 @@ jobs:
   deploy-remaining:
     needs: [deploy-canary]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    environment: production
     uses: ./.github/workflows/utilities.yml
     with:
       deploy_monitoring: true
+      environment_name: production
     secrets:
       VM_IP: ${{ secrets.VIET_VM_IP }}
       VM_KEY: ${{ secrets.VIET_VM_KEY }}

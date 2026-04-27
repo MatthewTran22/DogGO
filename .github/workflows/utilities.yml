@@ -19,6 +19,9 @@ on:
         required: false
         type: boolean
         default: true
+      environment_name:
+        required: true
+        type: string
     secrets:
       VM_IP:
         required: true
@@ -74,6 +77,7 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment_name }}
 
     steps:
       - name: Set image names
