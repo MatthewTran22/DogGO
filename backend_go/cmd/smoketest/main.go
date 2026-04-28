@@ -6,7 +6,7 @@
 //
 //	SMOKE_BASE_URL=http://watchemgo:8080 SMOKE_METRICS_URL=http://watchemgo:9090 \
 //	SMOKE_STALECHECKER_URL=http://stalechecker:9100 SMOKE_ALERTWORKER_URL=http://alertworker:9200 \
-//	./smoketest
+//	SMOKE_NGINX_METRICS_URL=http://nginx:9300 ./smoketest
 package main
 
 import (
@@ -31,10 +31,29 @@ type smokeTest struct {
 }
 
 func main() {
+	required := []string{
+		"SMOKE_BASE_URL",
+		"SMOKE_METRICS_URL",
+		"SMOKE_STALECHECKER_URL",
+		"SMOKE_ALERTWORKER_URL",
+		"SMOKE_NGINX_METRICS_URL",
+	}
+	var missing []string
+	for _, env := range required {
+		if os.Getenv(env) == "" {
+			missing = append(missing, env)
+		}
+	}
+	if len(missing) > 0 {
+		fmt.Fprintf(os.Stderr, "missing required env vars: %s\n", strings.Join(missing, ", "))
+		os.Exit(1)
+	}
+
 	baseURL := os.Getenv("SMOKE_BASE_URL")
 	metricsURL := os.Getenv("SMOKE_METRICS_URL")
 	stalecheckerURL := os.Getenv("SMOKE_STALECHECKER_URL")
 	alertworkerURL := os.Getenv("SMOKE_ALERTWORKER_URL")
+	nginxMetricsURL := os.Getenv("SMOKE_NGINX_METRICS_URL")
 
 	tests := []smokeTest{
 		// --- Infrastructure ---
@@ -139,11 +158,20 @@ func main() {
 		},
 	}
 
+	tests = append(tests, smokeTest{
+		Name:               "metrics-nginx-ratelimit",
+		Method:             "GET",
+		URL:                nginxMetricsURL + "/metrics",
+		ExpectStatus:       200,
+		ExpectBodyContains: "watchemgo_ratelimit_checks_total",
+	})
+
 	fmt.Println("=== DogGO Smoke Tests ===")
 	fmt.Printf("Base URL:         %s\n", baseURL)
 	fmt.Printf("Metrics URL:      %s\n", metricsURL)
 	fmt.Printf("Stalechecker URL: %s\n", stalecheckerURL)
-	fmt.Printf("Alertworker URL:  %s\n\n", alertworkerURL)
+	fmt.Printf("Alertworker URL:  %s\n", alertworkerURL)
+	fmt.Printf("Nginx Metrics URL: %s\n\n", nginxMetricsURL)
 
 	// Wait for readiness before running the full suite.
 	if err := waitForReady(baseURL+"/health/ready", 60*time.Second); err != nil {

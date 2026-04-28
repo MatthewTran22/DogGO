@@ -14,15 +14,22 @@ services:
     networks:
       - watchemgo-net
 
-  # nginx:
-  #   build: ./nginx
-  #   restart: always
-  #   ports:
-  #     - "80:80"
-  #   depends_on:
-  #     - watchemgo
-  #   networks:
-  #     - watchemgo-net
+  nginx:
+    build: ./nginx
+    restart: always
+    ports:
+      - "80:80"
+      - "9300:9300"
+    environment:
+      REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
+      RATE_LIMIT: ${RATE_LIMIT:?RATE_LIMIT is required}
+    volumes:
+      - ./nginx/nginx.local.conf:/etc/nginx/conf.d/nginx.conf:ro
+    depends_on:
+      - watchemgo
+      - redis
+    networks:
+      - watchemgo-net
 
   stalechecker:
     build: ./backend_go
@@ -49,6 +56,12 @@ services:
       POLL_INTERVAL: "5s"
     depends_on:
       - postgres
+    networks:
+      - watchemgo-net
+
+  redis:
+    image: redis:7-alpine
+    restart: always
     networks:
       - watchemgo-net
 

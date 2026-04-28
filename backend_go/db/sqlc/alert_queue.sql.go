@@ -31,6 +31,8 @@ FROM moved
 
 // Move stale processing alerts that have exhausted retries to alert_history.
 // Called every poll tick by alertworker alongside ResetStaleProcessingToRetry.
+// Uses processed_at (set by DequeueAlerts) instead of created_at to detect
+// genuinely stale processing.
 func (q *Queries) ArchiveStaleProcessingFailed(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, archiveStaleProcessingFailed)
 	if err != nil {
@@ -174,6 +176,9 @@ WHERE id IN (
 // Reset stale processing alerts that still have retries left back to pending.
 // Called every poll tick by alertworker. Cheap when nothing is stale thanks to
 // SKIP LOCKED and partial index on status.
+// Uses processed_at (set by DequeueAlerts) instead of created_at to detect
+// genuinely stale processing — created_at reflects enqueue time, not when
+// the row entered processing state.
 func (q *Queries) ResetStaleProcessingToRetry(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, resetStaleProcessingToRetry)
 	if err != nil {
@@ -197,6 +202,8 @@ type RetryAlertParams struct {
 }
 
 // Increment retry count and reset to pending for another attempt.
+// Clears processed_at so the stale-processing check won't pick it up
+// until it's dequeued again.
 func (q *Queries) RetryAlert(ctx context.Context, arg RetryAlertParams) error {
 	_, err := q.db.Exec(ctx, retryAlert, arg.ID, arg.ErrorDetail)
 	return err

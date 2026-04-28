@@ -4,12 +4,12 @@
 
 **WatchEmGo** is a server monitoring system using a heartbeat/dead-man's-switch pattern. Registered servers must ping WatchEmGo within a configurable interval. If a server goes silent, the system sends alert notifications. Domain: doggo.ink. Go 1.25 with Go 1.22+ ServeMux pattern matching (`r.PathValue()`). OAuth via goth/gothic (Google, GitHub, Discord). AES-256-GCM encryption via `encrypt` package. Docker deployment on 3 VMs via GitHub Actions.
 
-**Architecture:** 3 processes (watchemgo, stalechecker, alertworker) sharing one Postgres DB, migrations, sqlc queries, and encrypt layer. See `.claude/rules/architecture.md` for details; env vars table below for ports and intervals.
+**Architecture:** 3 Go processes (watchemgo, stalechecker, alertworker share Postgres) + nginx/OpenResty with Lua rate limiting via Redis. See `.claude/rules/architecture.md` for details; env vars table below for ports and intervals.
 
 ## Build & Test Commands
 
 ```bash
-# Run all services locally (watchemgo + stalechecker + alertworker + postgres)
+# Run all services locally (watchemgo + stalechecker + alertworker + ratelimiter + redis + postgres)
 # Requires backend_go/.env with SESSION_SECRET and POSTGRES_PASSWORD
 POSTGRES_PASSWORD=localdev docker compose up --build
 
@@ -60,6 +60,10 @@ After every code change, run these before considering the task complete:
 | `SMTP_HOST`/`PORT`/`USER`/`PASS`/`FROM` | | | x |
 | `POLL_INTERVAL` | | x (default 10s) | x (default 5s) |
 | `METRICS_PORT` | 9090 | 9100 | 9200 |
+
+**Nginx/OpenResty env vars (Docker only, not Go):** Both are **required** — nginx startup fails if missing. Local dev sources them from the top-level `.env` (interpolated by `docker-compose.yml`); CI/CD sources them from GitHub Actions repo variables `vars.REDIS_URL` / `vars.RATE_LIMIT` (injected in `.github/workflows/utilities.yml`). Reference values in `.env.example`.
+- `REDIS_URL` — Redis connection for rate limiting (reference: `redis://redis:6379/0`)
+- `RATE_LIMIT` — Max heartbeat requests per minute per API key (reference: `10`)
 
 ## Documentation Structure
 

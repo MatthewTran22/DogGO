@@ -47,7 +47,7 @@ func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 	require.NoError(t, db.RunMigrations(dbURL))
 
 	t.Cleanup(func() {
-		// alert_history has no FK to monitors, so it must be truncated explicitly.
+		// alert_history has no FK to other tables, so it must be truncated explicitly.
 		_, err := pool.Exec(ctx, "TRUNCATE alert_history, monitors, user_providers, users CASCADE")
 		if err != nil {
 			t.Logf("cleanup truncate failed: %v", err)
