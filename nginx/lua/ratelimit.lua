@@ -15,19 +15,17 @@ return count
 ]]
 
 -- Parse REDIS_URL into host, port, db components.
--- Supports redis://host:port/db format.
+-- Requires the full redis://host:port/db format — no component is optional.
 -- Returns host, port, db on success; nil, err_msg on failure.
 local function parse_redis_url(url)
     if not url or url == "" then
         return nil, "REDIS_URL is missing or empty"
     end
-    local host = url:match("redis://([^:/]+)")
+    local host, port, db = url:match("^redis://([^:/]+):(%d+)/(%d+)$")
     if not host then
-        return nil, "REDIS_URL is malformed (expected redis://host[:port][/db])"
+        return nil, "REDIS_URL is malformed (expected redis://host:port/db)"
     end
-    local port = tonumber(url:match(":(%d+)", 9)) or 6379   -- skip "redis://" (8 chars)
-    local db   = tonumber(url:match("/(%d+)$"))      or 0
-    return host, port, db
+    return host, tonumber(port), tonumber(db)
 end
 
 -- Module-level config, set once at init time.
