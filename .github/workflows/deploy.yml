@@ -118,7 +118,8 @@ jobs:
       run_health_check: true
       deploy_monitoring: false
       image_prefix: "staging-"
-      rollback_on_failure: false
+      rollback_on_failure: true
+      environment_name: staging
     secrets:
       VM_IP: ${{ secrets.MARTIN_VM_IP }}
       VM_KEY: ${{ secrets.MARTIN_VM_KEY }}
@@ -153,6 +154,7 @@ jobs:
     with:
       run_health_check: true
       deploy_monitoring: true
+      environment_name: production
     secrets:
       VM_IP: ${{ secrets.MATT_VM_IP }}
       VM_KEY: ${{ secrets.MATT_VM_KEY }}
@@ -186,6 +188,7 @@ jobs:
     uses: ./.github/workflows/utilities.yml
     with:
       deploy_monitoring: true
+      environment_name: production
     secrets:
       VM_IP: ${{ secrets.VIET_VM_IP }}
       VM_KEY: ${{ secrets.VIET_VM_KEY }}
