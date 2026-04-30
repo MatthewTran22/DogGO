@@ -333,6 +333,7 @@ jobs:
               -e "SMOKE_METRICS_URL=http://watchemgo:9090" \
               -e "SMOKE_STALECHECKER_URL=http://stalechecker:9100" \
               -e "SMOKE_ALERTWORKER_URL=http://alertworker:9200" \
+              -e "SMOKE_NGINX_URL=https://nginx" \
               -e "SMOKE_NGINX_METRICS_URL=http://nginx:9300" \
               ${{ env.APP_IMAGE }} ./smoketest
 
