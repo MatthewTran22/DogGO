@@ -2,39 +2,37 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 100svh;
-  padding: var(--space-lg);
+  min-height: 100vh;
 }
 
 .card {
   background: var(--card);
   border: 1px solid var(--card-border);
   border-radius: var(--radius-2xl);
-  padding: 48px 40px;
-  width: 400px;
-  max-width: 95vw;
+  padding: 56px 48px;
+  width: 440px;
   text-align: center;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
 }
 
 .subtitle {
   color: var(--text-muted);
-  font-size: 14px;
-  margin: 8px 0 36px;
+  font-size: 15px;
+  margin: 10px 0 44px;
 }
 
 .oauth {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-md);
+  gap: 14px;
   width: 100%;
-  padding: 14px var(--space-2xl);
+  padding: 16px 28px;
   border: 1px solid var(--border-muted);
   border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--text);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
@@ -74,4 +72,11 @@
   font-size: 12px;
   color: var(--text-dim);
   line-height: 1.5;
+}
+
+@media (max-width: 640px) {
+  .card {
+    width: 95vw;
+    padding: 32px 24px;
+  }
 }

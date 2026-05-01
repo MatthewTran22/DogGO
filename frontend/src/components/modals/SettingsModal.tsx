@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import Modal from '../Modal'
 import Button from '../Button'
 import { Field, FormError, TextInput } from '../Field'
+import ProviderIcon from '../ProviderIcon'
 import UnlinkConfirmModal from './UnlinkConfirmModal'
 import { useUserProfile, useUpdateProfile, useDeleteAccount } from '../../api/hooks/useUser'
 import { useProviders, useUnlinkProvider } from '../../api/hooks/useProviders'
@@ -96,7 +97,7 @@ function SettingsModal({ open, onClose, onSignedOut }: Props) {
   const linkedSet = new Set(linkedProviders.map((p) => p.provider))
 
   return (
-    <Modal open={open} onClose={onClose} size="md">
+    <Modal open={open} onClose={onClose} size="settings" flush>
       <div className={styles.header}>
         <h2 className={styles.title}>Settings</h2>
         <button
@@ -127,7 +128,11 @@ function SettingsModal({ open, onClose, onSignedOut }: Props) {
       <div className={styles.body}>
         {tab === 'profile' ? (
           <>
-            <Field label="Display name" htmlFor="settings-name">
+            <Field
+              label="Display name"
+              htmlFor="settings-name"
+              className={styles.field}
+            >
               <TextInput
                 id="settings-name"
                 placeholder="Your name"
@@ -139,6 +144,7 @@ function SettingsModal({ open, onClose, onSignedOut }: Props) {
               label="Email address"
               htmlFor="settings-email"
               hint="Alert notifications are sent to this address."
+              className={styles.field}
             >
               <TextInput
                 id="settings-email"
@@ -190,6 +196,10 @@ function SettingsModal({ open, onClose, onSignedOut }: Props) {
                 {linkedProviders.map((p) => (
                   <div key={p.provider} className={styles.providerRow}>
                     <div className={styles.providerInfo}>
+                      <ProviderIcon
+                        provider={p.provider}
+                        className={styles.providerIcon}
+                      />
                       <span className={styles.providerName}>
                         {PROVIDER_LABEL[p.provider]}
                       </span>
@@ -218,7 +228,13 @@ function SettingsModal({ open, onClose, onSignedOut }: Props) {
                       size="sm"
                       onClick={() => linkProvider(p)}
                     >
-                      + {PROVIDER_LABEL[p]}
+                      <span className={styles.linkButtonContent}>
+                        <ProviderIcon
+                          provider={p}
+                          className={styles.providerIconSm}
+                        />
+                        {PROVIDER_LABEL[p]}
+                      </span>
                     </Button>
                   ))}
               </div>
@@ -238,6 +254,7 @@ function SettingsModal({ open, onClose, onSignedOut }: Props) {
             <Field
               label="Type your email to confirm"
               htmlFor="delete-account-input"
+              className={styles.field}
             >
               <TextInput
                 id="delete-account-input"

@@ -33,6 +33,15 @@
   max-width: 620px;
 }
 
+.settings {
+  max-width: 480px;
+}
+
+.flush {
+  padding: 0;
+  overflow: hidden;
+}
+
 .title {
   font-size: 20px;
   font-weight: 600;

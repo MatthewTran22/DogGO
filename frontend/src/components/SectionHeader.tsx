@@ -41,7 +41,9 @@ function SectionHeader({
         <h2 className={styles.title}>{title}</h2>
         {usage ? (
           <span className={`${styles.usage} ${usageTone}`}>
-            {usage.used} {unlimited ? 'monitors' : `/ ${usage.limit}`}
+            {unlimited
+              ? `${usage.used} ${usage.used === 1 ? 'monitor' : 'monitors'}`
+              : `${usage.used} / ${usage.limit} monitors`}
           </span>
         ) : null}
       </div>
