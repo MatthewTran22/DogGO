@@ -2,7 +2,7 @@ import { useEffect } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import styles from './Modal.module.css'
 
-type ModalSize = 'sm' | 'md' | 'lg'
+type ModalSize = 'sm' | 'md' | 'lg' | 'settings'
 
 type ModalProps = {
   open: boolean
@@ -10,6 +10,7 @@ type ModalProps = {
   title?: string
   titleTone?: 'default' | 'danger'
   size?: ModalSize
+  flush?: boolean
   children: ReactNode
 }
 
@@ -19,6 +20,7 @@ function Modal({
   title,
   titleTone = 'default',
   size = 'md',
+  flush = false,
   children,
 }: ModalProps) {
   useEffect(() => {
@@ -36,7 +38,9 @@ function Modal({
     if (event.target === event.currentTarget) onClose()
   }
 
-  const modalClass = [styles.modal, styles[size]].filter(Boolean).join(' ')
+  const modalClass = [styles.modal, styles[size], flush && styles.flush]
+    .filter(Boolean)
+    .join(' ')
   const titleClass = [styles.title, titleTone === 'danger' && styles.titleDanger]
     .filter(Boolean)
     .join(' ')

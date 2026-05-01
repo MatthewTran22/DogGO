@@ -5,12 +5,14 @@ type FieldProps = {
   label: string
   hint?: string
   htmlFor?: string
+  className?: string
   children: ReactNode
 }
 
-export function Field({ label, hint, htmlFor, children }: FieldProps) {
+export function Field({ label, hint, htmlFor, className, children }: FieldProps) {
+  const classes = [styles.field, className].filter(Boolean).join(' ')
   return (
-    <div className={styles.field}>
+    <div className={classes}>
       <label className={styles.label} htmlFor={htmlFor}>
         {label}
       </label>

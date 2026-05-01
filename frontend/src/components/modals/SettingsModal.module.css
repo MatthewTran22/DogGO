@@ -2,7 +2,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: var(--space-xl);
+  padding: 24px 28px 0;
 }
 
 .title {
@@ -35,7 +35,7 @@
 .tabs {
   display: flex;
   border-bottom: 1px solid var(--card-border);
-  margin-bottom: var(--space-2xl);
+  padding: 20px 28px 0;
 }
 
 .tabBtn {
@@ -62,8 +62,13 @@
 }
 
 .body {
+  padding: 28px 28px 32px;
   max-height: 60vh;
   overflow-y: auto;
+}
+
+.field {
+  margin-bottom: 20px;
 }
 
 .actions {
@@ -123,8 +128,29 @@
 
 .providerInfo {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.providerIcon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.providerIconSm {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.linkButtonContent {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .providerName {
