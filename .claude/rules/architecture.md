@@ -39,7 +39,7 @@
 
 ## DB-Driven Stale Checking (stalechecker process)
 - Replaced in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers).
-- Each monitor has `trigger_at = last_ping_at + interval_sec * (grace_period + 1)`.
+- Each monitor has `trigger_at = last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. The grace portion is capped at 1 hour: a 24h-interval monitor with `grace_period=3` fires 25h after the last ping (was 96h pre-cap), keeping long-interval outages visible within an hour of the missed deadline.
 - `FindMarkStaleAndEnqueueAlerts` atomically marks stale monitors as "down" and enqueues "down" alerts in a single CTE query using `UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED LIMIT @batch_size)`.
 - **Batched processing:** Processes up to `batch_size` monitors per tick (default 100, set in `cmd/stalechecker/main.go`). Prevents a single tick from holding locks on all stale monitors at once.
 - **`FOR UPDATE SKIP LOCKED`:** Row-level locking allows multiple stalechecker instances to run concurrently without contention — each instance locks and processes a disjoint batch.
