@@ -15,7 +15,9 @@ services:
       - watchemgo-net
 
   nginx:
-    build: ./nginx
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
     restart: always
     ports:
       - "80:80"

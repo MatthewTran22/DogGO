@@ -1,0 +1,283 @@
+import { useEffect, useState } from 'react'
+import Modal from '../Modal'
+import Button from '../Button'
+import { Field, FormError, TextInput } from '../Field'
+import UnlinkConfirmModal from './UnlinkConfirmModal'
+import { useUserProfile, useUpdateProfile, useDeleteAccount } from '../../api/hooks/useUser'
+import { useProviders, useUnlinkProvider } from '../../api/hooks/useProviders'
+import { ApiError } from '../../api/client'
+import type { Provider } from '../../types'
+import styles from './SettingsModal.module.css'
+
+type Tab = 'profile' | 'accounts' | 'delete'
+
+type Props = {
+  open: boolean
+  onClose: () => void
+  onSignedOut: () => void
+}
+
+const PROVIDER_LABEL: Record<Provider, string> = {
+  google: 'Google',
+  github: 'GitHub',
+  discord: 'Discord',
+}
+
+function SettingsModal({ open, onClose, onSignedOut }: Props) {
+  const profileQuery = useUserProfile()
+  const updateProfile = useUpdateProfile()
+  const deleteAccount = useDeleteAccount()
+  const providersQuery = useProviders()
+  const unlinkProvider = useUnlinkProvider()
+
+  const [tab, setTab] = useState<Tab>('profile')
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [deleteTyped, setDeleteTyped] = useState('')
+  const [unlinkTarget, setUnlinkTarget] = useState<Provider | null>(null)
+
+  // Hydrate local draft state from the query the first time data lands or
+  // when the modal opens with a fresh fetch — but never on background polls
+  // mid-edit (so the user's input isn't overwritten).
+  useEffect(() => {
+    if (open && profileQuery.data) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setName(profileQuery.data.name)
+      setEmail(profileQuery.data.email)
+    }
+    // intentionally only depends on `open` — see comment above
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
+
+  function handleSaveProfile() {
+    updateProfile.mutate({ name, email })
+  }
+
+  function handleDeleteAccount() {
+    deleteAccount.mutate(undefined, { onSuccess: onSignedOut })
+  }
+
+  function handleConfirmUnlink() {
+    if (!unlinkTarget) return
+    const target = unlinkTarget
+    unlinkProvider.mutate(target, {
+      onSuccess: () => setUnlinkTarget(null),
+    })
+  }
+
+  function linkProvider(provider: Provider) {
+    // eslint-disable-next-line react-hooks/immutability
+    window.location.href = `/auth/${provider}`
+  }
+
+  const profileError =
+    updateProfile.error instanceof ApiError
+      ? updateProfile.error.message
+      : updateProfile.error
+        ? 'Failed to save profile.'
+        : undefined
+
+  const deleteError =
+    deleteAccount.error instanceof ApiError
+      ? deleteAccount.error.message
+      : deleteAccount.error
+        ? 'Failed to delete account.'
+        : undefined
+
+  const unlinkError =
+    unlinkProvider.error instanceof ApiError
+      ? unlinkProvider.error.message
+      : unlinkProvider.error
+        ? 'Failed to disconnect provider.'
+        : undefined
+
+  const canDelete = deleteTyped === email && email !== ''
+  const linkedProviders = providersQuery.data ?? []
+  const linkedSet = new Set(linkedProviders.map((p) => p.provider))
+
+  return (
+    <Modal open={open} onClose={onClose} size="md">
+      <div className={styles.header}>
+        <h2 className={styles.title}>Settings</h2>
+        <button
+          type="button"
+          className={styles.close}
+          aria-label="Close"
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </div>
+      <div className={styles.tabs}>
+        <button
+          type="button"
+          className={`${styles.tabBtn} ${tab === 'profile' ? styles.tabActive : ''}`}
+          onClick={() => setTab('profile')}
+        >
+          Profile
+        </button>
+        <button
+          type="button"
+          className={`${styles.tabBtn} ${tab === 'accounts' ? styles.tabActive : ''}`}
+          onClick={() => setTab('accounts')}
+        >
+          Accounts
+        </button>
+      </div>
+      <div className={styles.body}>
+        {tab === 'profile' ? (
+          <>
+            <Field label="Display name" htmlFor="settings-name">
+              <TextInput
+                id="settings-name"
+                placeholder="Your name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </Field>
+            <Field
+              label="Email address"
+              htmlFor="settings-email"
+              hint="Alert notifications are sent to this address."
+            >
+              <TextInput
+                id="settings-email"
+                type="email"
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+            </Field>
+            {updateProfile.isSuccess ? (
+              <div className={styles.success}>Saved.</div>
+            ) : null}
+            <FormError message={profileError} />
+            <div className={styles.actions}>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleSaveProfile}
+                disabled={updateProfile.isPending || profileQuery.isLoading}
+              >
+                {updateProfile.isPending ? 'Saving…' : 'Save changes'}
+              </Button>
+            </div>
+            <div className={styles.dangerZone}>
+              <div className={styles.dangerBar}>
+                <div>
+                  <div className={styles.dangerLabel}>Delete account</div>
+                  <div className={styles.dangerDesc}>
+                    Permanently remove your account and all data.
+                  </div>
+                </div>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => setTab('delete')}
+                >
+                  Delete…
+                </Button>
+              </div>
+            </div>
+          </>
+        ) : null}
+        {tab === 'accounts' ? (
+          <>
+            {providersQuery.isLoading ? (
+              <p>Loading…</p>
+            ) : (
+              <div className={styles.providerList}>
+                {linkedProviders.map((p) => (
+                  <div key={p.provider} className={styles.providerRow}>
+                    <div className={styles.providerInfo}>
+                      <span className={styles.providerName}>
+                        {PROVIDER_LABEL[p.provider]}
+                      </span>
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={linkedProviders.length <= 1}
+                      onClick={() => setUnlinkTarget(p.provider)}
+                    >
+                      Disconnect
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className={styles.linkSection}>
+              <div className={styles.linkLabel}>Link another account</div>
+              <div className={styles.linkButtons}>
+                {(['google', 'github', 'discord'] as const)
+                  .filter((p) => !linkedSet.has(p))
+                  .map((p) => (
+                    <Button
+                      key={p}
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => linkProvider(p)}
+                    >
+                      + {PROVIDER_LABEL[p]}
+                    </Button>
+                  ))}
+              </div>
+            </div>
+          </>
+        ) : null}
+        {tab === 'delete' ? (
+          <div className={styles.deleteCard}>
+            <div className={styles.deleteIcon} aria-hidden>
+              ⚠
+            </div>
+            <h3 className={styles.deleteHeading}>Delete your account?</h3>
+            <p className={styles.deleteDesc}>
+              This will permanently delete your account, all monitors, and
+              notification settings. This cannot be undone.
+            </p>
+            <Field
+              label="Type your email to confirm"
+              htmlFor="delete-account-input"
+            >
+              <TextInput
+                id="delete-account-input"
+                autoComplete="off"
+                value={deleteTyped}
+                onChange={(e) => setDeleteTyped(e.target.value)}
+              />
+            </Field>
+            <FormError message={deleteError} />
+            <div className={styles.deleteActions}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setTab('profile')}
+                disabled={deleteAccount.isPending}
+              >
+                Go back
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={!canDelete || deleteAccount.isPending}
+                onClick={handleDeleteAccount}
+              >
+                {deleteAccount.isPending ? 'Deleting…' : 'Delete my account'}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+      <UnlinkConfirmModal
+        open={unlinkTarget !== null}
+        onClose={() => setUnlinkTarget(null)}
+        provider={unlinkTarget}
+        onConfirm={handleConfirmUnlink}
+        isPending={unlinkProvider.isPending}
+        errorMessage={unlinkError}
+      />
+    </Modal>
+  )
+}
+
+export default SettingsModal

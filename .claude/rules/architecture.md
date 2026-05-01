@@ -1,6 +1,7 @@
 # Architecture Decisions
 
 ## Routing & Auth
+- **Go is API-only.** It serves `/api/*`, `/auth/*`, and `/health*` only. The SPA at `/` and all assets are served by nginx (which bakes the React build into its image — see Docker containers section). The Go server has no `/`, `/static/`, or asset handlers.
 - Go 1.22+ enhanced `http.ServeMux` with `r.PathValue()` — no manual string parsing or third-party router.
 - `withProvider()` in main.go clones the request before injecting the `provider` query param for gothic. Never mutate `r.URL` directly.
 - Auth routes: `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`.
@@ -24,17 +25,6 @@
 - `RecordHeartbeat` uses `UPDATE ... FROM (subquery)` to capture `previous_status` before update. (see gotchas.md for CTE-in-RETURNING caveat)
 - Recovery alert enqueued when `previous_status == "down"`.
 
-## Event Log (`monitor_events`)
-- One row per state transition: `first_ping` (pending→active), `down` (active→down), `recovery` (down→active). No row for active→active heartbeats — the table tracks transitions, not pings, so storage scales with incidents not with traffic. Retention/cleanup is a future concern (tracked separately) — a flapping monitor still grows the table unboundedly.
-- `ON DELETE CASCADE` from `monitors` — events disappear with their monitor. Different policy than `alert_history` (which survives) because event logs are user-facing per-monitor data, not system-internal debugging.
-- **Non-transactional writes:** event inserts happen *after* the heartbeat / stale-check completes. A failed insert is logged but never rolls back the status change. Heartbeat handler calls `InsertMonitorEvent`; stalechecker batch-inserts via `BatchInsertDownEvents` after `FindMarkStaleAndEnqueueAlerts`. Both paths increment `watchemgo_monitor_event_insert_failed_total{event_type=...}` on failure (heartbeat by 1, stalechecker by `len(ids)`) so silent row loss is observable.
-- API: `GET /api/servers/{id}/events?limit=N&before=T&before_id=U` — keyset pagination via the tuple cursor `(before, before_id)`, default 50, max 200. Both cursor fields must be supplied together; a bare timestamp would silently drop rows when two events share the same `occurred_at` (the SQL orders by `occurred_at DESC, id DESC` and uses `(occurred_at, id) < (before, before_id)`). Ownership enforced at the query layer via `JOIN monitors ON user_id`.
-- Frontend: `static/monitor.html` is a per-monitor analytics page opened in a new tab from the dashboard kebab menu. Hosts the event log table v1; reserves space for an uptime visualization in a follow-up. Served from main.go's `GET /monitor.html` route.
-- **Backfill on migration 000012:** Only seeds `first_ping` rows for monitors with `last_ping_at`. No synthetic `down` row for currently-down monitors — `trigger_at` is the stale-check deadline and `last_ping_at + interval` is approximate, so seeding either would mislead the analytics page. Pre-existing down monitors get their first event row at the next real recovery or re-down.
-
-## Status & Event Constants
-- `db/sqlc/constants.go` exports `MonitorStatus*`, `MonitorEvent*`, `AlertType*` for type-safe Go usage. **The migrations `CHECK` constraints are the single source of truth**; both Go constants and SQL string literals (in `db/queries/*.sql`) mirror them. Renaming a status requires updating all three places. Generating the Go consts from the migration would close the gap but is not worth the codegen complexity at current scale.
-
 ## Rate Limiter (OpenResty Lua)
 - Rate limiting runs as Lua scripts inside OpenResty (the nginx container), not a separate process.
 - **Flow:** `nginx/OpenResty:443 (Lua rate check) → watchemgo:8080` (heartbeat only). All other traffic goes directly to watchemgo. No extra hop — rate limiting happens in the proxy layer itself.
@@ -49,7 +39,7 @@
 
 ## DB-Driven Stale Checking (stalechecker process)
 - Replaced in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers).
-- Each monitor has `trigger_at = last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. The grace portion is capped at 1 hour: a 24h-interval monitor with `grace_period=3` fires 25h after the last ping (was 96h pre-cap), keeping long-interval outages visible within an hour of the missed deadline.
+- Each monitor has `trigger_at = last_ping_at + interval_sec * (grace_period + 1)`.
 - `FindMarkStaleAndEnqueueAlerts` atomically marks stale monitors as "down" and enqueues "down" alerts in a single CTE query using `UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED LIMIT @batch_size)`.
 - **Batched processing:** Processes up to `batch_size` monitors per tick (default 100, set in `cmd/stalechecker/main.go`). Prevents a single tick from holding locks on all stale monitors at once.
 - **`FOR UPDATE SKIP LOCKED`:** Row-level locking allows multiple stalechecker instances to run concurrently without contention — each instance locks and processes a disjoint batch.
@@ -101,20 +91,18 @@
 
 ## CI/CD & Deployment
 - Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests + auto-rollback).
-- Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM, smoke tests + auto-rollback).
-- `utilities.yml` reusable workflow: accepts `image_prefix`, `rollback_on_failure`, `run_health_check`, `deploy_monitoring`, and `deploy_nginx` inputs. Deploys watchemgo + stalechecker + alertworker + (optional nginx + redis) + optional monitoring stack (Prometheus + Grafana).
-- Path filters: CI runs only when `backend_go/**`, `nginx/**`, `db/**`, or `.github/workflows/**` changes.
+- Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM).
+- `utilities.yml` reusable workflow: accepts `image_prefix` and `rollback_on_failure` inputs. Deploys watchemgo + stalechecker + alertworker + nginx + optional monitoring stack (Prometheus + Grafana).
+- Path filters: CI runs only when `backend_go/**`, `nginx/**`, `frontend/**`, `db/**`, or `.github/workflows/**` changes.
 - `concurrency` group prevents overlapping deploys.
 - Firewall rules in DOCKER-USER iptables chain restrict monitoring ports (9090, 9091, 3000) to internal + monitoring VM only.
-- **`deploy_nginx` input (default `true`)** — when `false`, the deploy and rollback steps skip the nginx + redis containers and the smoke test omits `SMOKE_NGINX_URL`/`SMOKE_NGINX_METRICS_URL` (smoketest skips the nginx-related checks when those env vars are empty). Used today on canary because Matt's VM has no Let's Encrypt cert for `doggo.ink` so the OpenResty container can't start; longer-term this is the prototype for the next-semester nginx-on-its-own-VM split, where app VMs run watchemgo + workers only.
-- **Rollback gate (`utilities.yml` Rollback step):** requires `PREV_APP` (mandatory) and only consults `PREV_NGINX` when `deploy_nginx=true` *and* a previous nginx image was actually recorded. An empty `PREV_NGINX` (e.g., nginx was crash-looping at deploy time so `docker inspect` came back blank) no longer blocks rolling back the app/workers. Migrations are *not* rolled back — the workflow only swaps container images and relies on schema changes being forward-compatible.
 
 **Docker containers** — each VM runs these on the `watchemgo-net` network:
 - **watchemgo** — main HTTP server (port 8080 internal, 9090 Prometheus metrics)
-- **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis (ports 80, 443, 9300 Prometheus metrics) — *skipped on VMs deployed with `deploy_nginx: false`*
+- **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis + serves the React SPA. Multi-stage `nginx/Dockerfile` builds the Vite SPA with Node and bakes `frontend/dist/` into `/usr/share/nginx/html/`. SPA fallback (`try_files ... /index.html`) handles client-side deep links. Ports 80, 443, 9300 Prometheus metrics.
 - **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
 - **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
-- **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume) — *lifecycle tied to nginx; skipped when `deploy_nginx: false`*
+- **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume)
 - **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
 - **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)
 - **grafana** — dashboards (port 3000 external, only on deploy_monitoring VMs)
