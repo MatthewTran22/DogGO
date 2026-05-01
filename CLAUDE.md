@@ -29,6 +29,12 @@ DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=dis
 
 # Lint (install once: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest)
 ~/go/bin/golangci-lint run ./...
+
+# Frontend (React SPA — pnpm; lockfile is pnpm-lock.yaml)
+cd frontend
+pnpm install
+pnpm run lint
+pnpm test
 ```
 
 ## Verification Steps

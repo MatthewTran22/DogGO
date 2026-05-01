@@ -1,0 +1,61 @@
+.row {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-sm);
+}
+
+.dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  display: inline-block;
+}
+
+.dot.active,
+.badge.active {
+  background: rgba(74, 222, 128, 0.15);
+  color: var(--accent-green);
+}
+.dot.active {
+  background: var(--accent-green);
+  box-shadow: 0 0 6px var(--accent-green);
+}
+
+.dot.down,
+.badge.down {
+  background: rgba(255, 68, 68, 0.15);
+  color: var(--accent-red);
+}
+.dot.down {
+  background: var(--accent-red);
+  box-shadow: 0 0 6px var(--accent-red);
+}
+
+.dot.pending,
+.badge.pending {
+  background: rgba(250, 204, 21, 0.15);
+  color: var(--accent-yellow);
+}
+.dot.pending {
+  background: var(--accent-yellow);
+}
+
+.dot.paused,
+.badge.paused {
+  background: rgba(136, 136, 136, 0.15);
+  color: var(--accent-gray);
+}
+.dot.paused {
+  background: var(--accent-gray);
+}

@@ -6,7 +6,7 @@
 //
 //	SMOKE_BASE_URL=http://watchemgo:8080 SMOKE_METRICS_URL=http://watchemgo:9090 \
 //	SMOKE_STALECHECKER_URL=http://stalechecker:9100 SMOKE_ALERTWORKER_URL=http://alertworker:9200 \
-//	SMOKE_NGINX_METRICS_URL=http://nginx:9300 ./smoketest
+//	SMOKE_NGINX_METRICS_URL=http://nginx:9300 SMOKE_NGINX_URL=http://nginx ./smoketest
 package main
 
 import (
@@ -37,6 +37,7 @@ func main() {
 		"SMOKE_STALECHECKER_URL",
 		"SMOKE_ALERTWORKER_URL",
 		"SMOKE_NGINX_METRICS_URL",
+		"SMOKE_NGINX_URL",
 	}
 	var missing []string
 	for _, env := range required {
@@ -54,6 +55,7 @@ func main() {
 	stalecheckerURL := os.Getenv("SMOKE_STALECHECKER_URL")
 	alertworkerURL := os.Getenv("SMOKE_ALERTWORKER_URL")
 	nginxMetricsURL := os.Getenv("SMOKE_NGINX_METRICS_URL")
+	nginxURL := os.Getenv("SMOKE_NGINX_URL")
 
 	tests := []smokeTest{
 		// --- Infrastructure ---
@@ -71,25 +73,24 @@ func main() {
 			URL:          baseURL + "/api/config",
 			ExpectStatus: 200,
 		},
-		// --- Static assets ---
+		// --- SPA served by nginx ---
+		// nginx bakes the React build into its image and serves it on /.
+		// Vite hashes asset filenames so we can't pin a specific JS/CSS
+		// path; instead we verify the SPA shell on / and the deep-link
+		// fallback (try_files ... /index.html) on a non-root route.
 		{
-			Name:               "index-html",
+			Name:               "spa-shell",
 			Method:             "GET",
-			URL:                baseURL + "/",
+			URL:                nginxURL + "/",
 			ExpectStatus:       200,
-			ExpectBodyContains: "DogGO",
+			ExpectBodyContains: `<div id="root"`,
 		},
 		{
-			Name:         "app-js",
-			Method:       "GET",
-			URL:          baseURL + "/static/app.js",
-			ExpectStatus: 200,
-		},
-		{
-			Name:         "style-css",
-			Method:       "GET",
-			URL:          baseURL + "/static/style.css",
-			ExpectStatus: 200,
+			Name:               "spa-fallback",
+			Method:             "GET",
+			URL:                nginxURL + "/dashboard",
+			ExpectStatus:       200,
+			ExpectBodyContains: `<div id="root"`,
 		},
 		// --- OAuth routing (all 3 providers should redirect) ---
 		{
@@ -171,7 +172,8 @@ func main() {
 	fmt.Printf("Metrics URL:      %s\n", metricsURL)
 	fmt.Printf("Stalechecker URL: %s\n", stalecheckerURL)
 	fmt.Printf("Alertworker URL:  %s\n", alertworkerURL)
-	fmt.Printf("Nginx Metrics URL: %s\n\n", nginxMetricsURL)
+	fmt.Printf("Nginx Metrics URL: %s\n", nginxMetricsURL)
+	fmt.Printf("Nginx URL:        %s\n\n", nginxURL)
 
 	// Wait for readiness before running the full suite.
 	if err := waitForReady(baseURL+"/health/ready", 60*time.Second); err != nil {

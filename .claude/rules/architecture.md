@@ -1,6 +1,7 @@
 # Architecture Decisions
 
 ## Routing & Auth
+- **Go is API-only.** It serves `/api/*`, `/auth/*`, and `/health*` only. The SPA at `/` and all assets are served by nginx (which bakes the React build into its image — see Docker containers section). The Go server has no `/`, `/static/`, or asset handlers.
 - Go 1.22+ enhanced `http.ServeMux` with `r.PathValue()` — no manual string parsing or third-party router.
 - `withProvider()` in main.go clones the request before injecting the `provider` query param for gothic. Never mutate `r.URL` directly.
 - Auth routes: `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`.
@@ -92,13 +93,13 @@
 - Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests + auto-rollback).
 - Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM).
 - `utilities.yml` reusable workflow: accepts `image_prefix` and `rollback_on_failure` inputs. Deploys watchemgo + stalechecker + alertworker + nginx + optional monitoring stack (Prometheus + Grafana).
-- Path filters: CI runs only when `backend_go/**`, `nginx/**`, `db/**`, or `.github/workflows/**` changes.
+- Path filters: CI runs only when `backend_go/**`, `nginx/**`, `frontend/**`, `db/**`, or `.github/workflows/**` changes.
 - `concurrency` group prevents overlapping deploys.
 - Firewall rules in DOCKER-USER iptables chain restrict monitoring ports (9090, 9091, 3000) to internal + monitoring VM only.
 
 **Docker containers** — each VM runs these on the `watchemgo-net` network:
 - **watchemgo** — main HTTP server (port 8080 internal, 9090 Prometheus metrics)
-- **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis (ports 80, 443, 9300 Prometheus metrics)
+- **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis + serves the React SPA. Multi-stage `nginx/Dockerfile` builds the Vite SPA with Node and bakes `frontend/dist/` into `/usr/share/nginx/html/`. SPA fallback (`try_files ... /index.html`) handles client-side deep links. Ports 80, 443, 9300 Prometheus metrics.
 - **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
 - **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
 - **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume)

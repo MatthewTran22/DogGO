@@ -1,0 +1,194 @@
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-xl);
+}
+
+.title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--white);
+}
+
+.close {
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-dim);
+  font-size: 20px;
+  cursor: pointer;
+  transition: all 0.15s;
+  line-height: 1;
+}
+
+.close:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.tabs {
+  display: flex;
+  border-bottom: 1px solid var(--card-border);
+  margin-bottom: var(--space-2xl);
+}
+
+.tabBtn {
+  padding: 10px 16px 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.2s;
+  margin-bottom: -1px;
+}
+
+.tabBtn:hover {
+  color: var(--text);
+}
+
+.tabActive {
+  color: var(--white);
+  border-bottom-color: var(--accent-green);
+}
+
+.body {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.actions {
+  padding-top: var(--space-xs);
+}
+
+.success {
+  font-size: 13px;
+  color: var(--accent-green);
+  margin-bottom: var(--space-sm);
+}
+
+.dangerZone {
+  margin-top: var(--space-3xl);
+  padding-top: var(--space-2xl);
+  border-top: 1px solid var(--card-border);
+}
+
+.dangerBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-lg);
+  padding: 14px var(--space-lg);
+  background: rgba(255, 68, 68, 0.04);
+  border: 1px solid rgba(255, 68, 68, 0.12);
+  border-radius: var(--radius-md);
+}
+
+.dangerLabel {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dangerDesc {
+  font-size: 13px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+.providerList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.providerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-md) var(--space-lg);
+  background: var(--surface);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-md);
+}
+
+.providerInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.providerName {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--white);
+  text-transform: capitalize;
+}
+
+.providerEmail {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.linkSection {
+  margin-top: var(--space-2xl);
+}
+
+.linkLabel {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-bottom: var(--space-md);
+}
+
+.linkButtons {
+  display: flex;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.deleteCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: var(--space-sm) 0;
+}
+
+.deleteIcon {
+  font-size: 40px;
+  margin-bottom: var(--space-md);
+  color: var(--accent-red);
+}
+
+.deleteHeading {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--white);
+  margin-bottom: var(--space-sm);
+}
+
+.deleteDesc {
+  font-size: 14px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  margin-bottom: var(--space-xl);
+  max-width: 340px;
+}
+
+.deleteActions {
+  display: flex;
+  gap: var(--space-sm);
+  margin-top: var(--space-xs);
+  width: 100%;
+  justify-content: center;
+}

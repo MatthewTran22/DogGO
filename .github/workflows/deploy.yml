@@ -6,6 +6,7 @@ on:
     paths:
       - 'backend_go/**'
       - 'nginx/**'
+      - 'frontend/**'
       - 'db/**'
       - '.github/workflows/**'
   pull_request:
@@ -13,6 +14,7 @@ on:
     paths:
       - 'backend_go/**'
       - 'nginx/**'
+      - 'frontend/**'
       - 'db/**'
       - '.github/workflows/**'
 
@@ -78,9 +80,11 @@ jobs:
         include:
           - name: app
             context: ./backend_go
+            file: ./backend_go/Dockerfile
             suffix: ""
           - name: nginx
-            context: ./nginx
+            context: .
+            file: ./nginx/Dockerfile
             suffix: "-nginx"
     steps:
       - name: Checkout Code
@@ -103,6 +107,7 @@ jobs:
         uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7
         with:
           context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ env.REPO }}${{ matrix.suffix }}:${{ github.ref_name == 'staging' && 'staging' || 'latest' }}

@@ -88,9 +88,8 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	// Static files
-	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
-	mux.HandleFunc("GET /{$}", indexHandler)
+	// SPA + static assets are served by nginx (see nginx/nginx.conf).
+	// The Go server handles /api/*, /auth/*, and health checks only.
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
 	mux.HandleFunc("GET /api/config", configHandler)
@@ -189,10 +188,6 @@ func main() {
 
 	shutdownCancel()
 	log.Println("Server stopped")
-}
-
-func indexHandler(w http.ResponseWriter, r *http.Request) {
-	http.ServeFile(w, r, "static/index.html")
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {

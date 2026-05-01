@@ -1,0 +1,13 @@
+.logo {
+  font-weight: 700;
+  color: var(--white);
+  letter-spacing: 0.5px;
+}
+
+.sm {
+  font-size: 24px;
+}
+
+.lg {
+  font-size: 32px;
+}

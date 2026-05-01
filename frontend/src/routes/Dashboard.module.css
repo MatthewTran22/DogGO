@@ -1,0 +1,33 @@
+.view {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: var(--space-2xl) var(--space-xl);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+.statusMessage {
+  text-align: center;
+  padding: var(--space-xl);
+  color: var(--color-fg-muted, #888);
+}
+
+.retry {
+  background: none;
+  border: none;
+  color: var(--color-accent, #4ade80);
+  cursor: pointer;
+  text-decoration: underline;
+  font: inherit;
+  padding: 0;
+}
+
+@media (max-width: 640px) {
+  .view {
+    padding: var(--space-lg) var(--space-md);
+  }
+}
