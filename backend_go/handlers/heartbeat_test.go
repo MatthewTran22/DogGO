@@ -581,6 +581,48 @@ func TestPing_EventLogFailure_StillReturns200(t *testing.T) {
 	assert.Len(t, mock.insertedEvents, 1, "insert was attempted")
 }
 
+// Guards against a regression where logMonitorEvent's WithTimeout is removed
+// or the call is reordered to a non-detached context. logMonitorEvent runs
+// synchronously before EnqueueAlert in Ping(); a hung event-log insert must
+// still let the handler return 200 within the timeout window, and the recovery
+// enqueue must still be attempted. If the timeout were removed, this test
+// would deadlock; if the calls were reordered (enqueue before event log),
+// enqueueCalled would be true even faster.
+func TestPing_EventLogBlocking_DoesNotDeadlockHeartbeat(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "down")
+
+	var enqueueCalled atomic.Bool
+	mock := &mockHeartbeatQuerier{
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return monitor, nil
+		},
+		insertMonitorEventFn: func(ctx context.Context, _ sqlc.InsertMonitorEventParams) error {
+			// Block until ctx.Done() — simulates a hung DB. Returns the ctx
+			// error so the handler logs and moves on.
+			<-ctx.Done()
+			return ctx.Err()
+		},
+		enqueueAlertFn: func(_ context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+			enqueueCalled.Store(true)
+			assert.Equal(t, "recovery", arg.AlertType)
+			return sqlc.AlertQueue{}, nil
+		},
+	}
+	hb := &HeartbeatHandler{Queries: mock}
+
+	start := time.Now()
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+	elapsed := time.Since(start)
+
+	assert.Equal(t, http.StatusOK, w.Code, "heartbeat must return 200 even when event-log insert hangs")
+	assert.True(t, enqueueCalled.Load(), "recovery enqueue must still be attempted after event-log timeout")
+	// Event-log timeout is 5s; allow generous headroom for slow CI but cap well
+	// below an unbounded wait that would indicate the timeout was removed.
+	assert.Less(t, elapsed, 8*time.Second, "handler latency must be bounded by the event-log WithTimeout")
+}
+
 func TestPing_EnqueueFailure_StillReturns200(t *testing.T) {
 	apiKey := uuid.New()
 	monitor := activeHeartbeatRow(apiKey, "down")

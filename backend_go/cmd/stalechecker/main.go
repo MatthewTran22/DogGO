@@ -60,7 +60,11 @@ func processStaleMonitors(ctx context.Context, queries StaleQuerier, batchSize i
 
 	// Best-effort log of the down events. Status flip and alert enqueue already
 	// committed; a failure here just means the analytics page misses a row.
-	if err := queries.BatchInsertDownEvents(ctx, ids); err != nil {
+	// Detached context with its own short timeout so a tick deadline doesn't
+	// cancel the log write — mirrors the heartbeat handler's logMonitorEvent.
+	logCtx, logCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer logCancel()
+	if err := queries.BatchInsertDownEvents(logCtx, ids); err != nil {
 		log.Printf("stalechecker: failed to log %d down event(s): %v", len(ids), err)
 		metrics.MonitorEventInsertFailedTotal.WithLabelValues(sqlc.MonitorEventDown).Add(float64(len(ids)))
 	}

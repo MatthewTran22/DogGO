@@ -352,6 +352,34 @@ func TestEvents_List_RoundTripCursor_PagesThroughAllRows(t *testing.T) {
 	}
 }
 
+// Codifies the "no leak via 404" contract documented at events.go:44.
+// Ownership is enforced at the query layer via JOIN monitors ON user_id, so a
+// non-owner (or a nonexistent monitor) returns zero rows. The handler must
+// surface that as an empty 200 page — not a 404 — so callers cannot probe
+// monitor existence by the response code.
+func TestEvents_List_NonOwnerReturnsEmpty200_NotNotFound(t *testing.T) {
+	uid := uuid.New()
+	mid := uuid.New()
+	q := &mockEventsQuerier{
+		// Mirror the real query behavior when the JOIN drops the monitor for
+		// this user_id: zero rows, no error.
+		listFn: func(_ context.Context, _ sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error) {
+			return []sqlc.ListMonitorEventsRow{}, nil
+		},
+	}
+	h := &EventsHandler{Queries: q}
+
+	w := httptest.NewRecorder()
+	h.List(w, authedEventsRequest(t, uid, mid, ""))
+
+	assert.Equal(t, http.StatusOK, w.Code, "non-owner must NOT receive 404 — leaks monitor existence")
+	resp := decodeListEvents(t, w.Body.Bytes())
+	assert.NotNil(t, resp.Events)
+	assert.Empty(t, resp.Events)
+	assert.Nil(t, resp.NextBefore, "no cursor on empty page")
+	assert.Nil(t, resp.NextBeforeID, "no cursor on empty page")
+}
+
 func TestEvents_List_QueryErrorReturns500(t *testing.T) {
 	q := &mockEventsQuerier{
 		listFn: func(_ context.Context, _ sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error) {

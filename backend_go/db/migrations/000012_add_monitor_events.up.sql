@@ -11,15 +11,12 @@ CREATE TABLE monitor_events (
 CREATE INDEX idx_monitor_events_monitor_occurred
     ON monitor_events (monitor_id, occurred_at DESC);
 
--- Backfill: seed historical first_ping rows for monitors that have ever pinged,
--- and a synthetic down row for monitors currently in the down state. Gives the
--- analytics page a non-empty starting point for existing monitors.
+-- Backfill: seed historical first_ping rows for monitors that have ever pinged.
+-- Intentionally skipping a synthetic 'down' row for currently-down monitors —
+-- trigger_at is the stale-check deadline, not the real transition moment, and
+-- last_ping_at + interval is also approximate. Better to start the analytics
+-- log at the next real transition than to seed misleading timestamps.
 INSERT INTO monitor_events (monitor_id, event_type, occurred_at)
 SELECT id, 'first_ping', last_ping_at
 FROM monitors
 WHERE last_ping_at IS NOT NULL;
-
-INSERT INTO monitor_events (monitor_id, event_type, occurred_at)
-SELECT id, 'down', COALESCE(trigger_at, now())
-FROM monitors
-WHERE status = 'down';

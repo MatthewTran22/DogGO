@@ -75,11 +75,13 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 	var beforeID pgtype.UUID
 	rawBefore := r.URL.Query().Get("before")
 	rawBeforeID := r.URL.Query().Get("before_id")
-	if (rawBefore == "") != (rawBeforeID == "") {
+	hasBefore := rawBefore != ""
+	hasBeforeID := rawBeforeID != ""
+	if hasBefore != hasBeforeID {
 		http.Error(w, "before and before_id must be provided together", http.StatusBadRequest)
 		return
 	}
-	if rawBefore != "" {
+	if hasBefore {
 		t, err := time.Parse(time.RFC3339Nano, rawBefore)
 		if err != nil {
 			http.Error(w, "invalid before cursor; expected RFC3339 timestamp", http.StatusBadRequest)

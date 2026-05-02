@@ -1,3 +1,7 @@
+// Shared by app.js (dashboard) and monitor.js (per-monitor analytics page).
+// Both pages load util.js before their own script via index.html / monitor.html.
+// Don't re-inline these into either file — they must stay in one place.
+
 function escapeHTML(str) {
   const div = document.createElement('div');
   div.appendChild(document.createTextNode(str));
