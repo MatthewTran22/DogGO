@@ -276,7 +276,7 @@
         const cursor = (nextBefore && nextBeforeID)
           ? '&before=' + encodeURIComponent(nextBefore) + '&before_id=' + encodeURIComponent(nextBeforeID)
           : '';
-        const url = '/api/monitors/' + encodeURIComponent(monitorID) + '/events?limit=50' + cursor;
+        const url = '/api/servers/' + encodeURIComponent(monitorID) + '/events?limit=50' + cursor;
         const data = await fetchJSON(url);
         if (append) {
           events = events.concat(data.events);

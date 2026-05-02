@@ -37,7 +37,7 @@ func (m *mockEventsQuerier) ListMonitorEvents(ctx context.Context, arg sqlc.List
 // would dispatch into the handler.
 func authedEventsRequest(t *testing.T, userID, monitorID uuid.UUID, query string) *http.Request {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+monitorID.String()+"/events"+query, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/servers/"+monitorID.String()+"/events"+query, nil)
 	req.SetPathValue("id", monitorID.String())
 	ctx := auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: userID.String()})
 	return req.WithContext(ctx)
@@ -241,7 +241,7 @@ func TestEvents_List_InvalidMonitorID(t *testing.T) {
 	q := &mockEventsQuerier{}
 	h := &EventsHandler{Queries: q}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/monitors/not-a-uuid/events", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/servers/not-a-uuid/events", nil)
 	req.SetPathValue("id", "not-a-uuid")
 	req = req.WithContext(auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: uuid.New().String()}))
 
@@ -258,7 +258,7 @@ func TestEvents_List_NotAuthenticated(t *testing.T) {
 	h := &EventsHandler{Queries: q}
 
 	mid := uuid.New()
-	req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+mid.String()+"/events", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/servers/"+mid.String()+"/events", nil)
 	req.SetPathValue("id", mid.String())
 	// No SessionUser in context — userID should reject.
 

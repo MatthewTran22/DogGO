@@ -42,7 +42,7 @@ type listEventsResponse struct {
 	NextBeforeID *uuid.UUID      `json:"next_before_id"`
 }
 
-// List handles GET /api/monitors/{id}/events.
+// List handles GET /api/servers/{id}/events.
 // Query params: limit (default 50, max 200); the cursor is the tuple
 // (before, before_id) — both must be supplied together. before is RFC3339,
 // before_id is a UUID.

@@ -178,6 +178,7 @@ Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rota
 - **Producers:** heartbeat handler inserts `first_ping` (on `pending → active`) and `recovery` (on `down → active`); stalechecker batch-inserts `down` rows after marking monitors stale.
 - **Write semantics:** non-transactional with the operation that produced them. If the event insert fails, the heartbeat / status flip is preserved and the failure is logged. Losing a log row is preferable to rolling back the user-visible state change.
 - **Backfill:** migration 000012 seeds `first_ping` for every existing monitor with `last_ping_at`, plus a synthetic `down` row for monitors currently in the `down` state, so the analytics page is non-empty for grandfathered monitors.
+- **Retention:** Cleanup/retention of `monitor_events` is a future concern (tracked separately). Storage scales with state-transition incidents rather than traffic, but a flapping monitor (frequent down↔recovery cycles) will still grow the table over time.
 
 ### `slack_installations` — per-workspace Slack bot installations
 
@@ -278,7 +279,7 @@ POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ### Monitor Events (Authenticated — requires OAuth session)
 
 ```
-GET       /api/monitors/{id}/events?limit=N&before=T&before_id=U   List state-transition events for a monitor (newest first)
+GET       /api/servers/{id}/events?limit=N&before=T&before_id=U    List state-transition events for a monitor (newest first)
 ```
 
 - `limit` defaults to 50 when omitted; otherwise must be between 1 and 200 inclusive — out-of-range or non-numeric values return 400.
