@@ -34,7 +34,7 @@ The user-facing web server. Handles OAuth login, server CRUD, channel pickers, h
 A headless worker that polls the database for monitors whose `trigger_at` deadline has expired. Marks them as `down` and enqueues `down` alerts into `alert_queue` — all in a single atomic query (`FindMarkStaleAndEnqueueAlerts`). Replaces the former in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers) with a DB-driven polling approach.
 
 - **Poll interval:** `POLL_INTERVAL` env var (default `10s`)
-- **Metrics port:** `METRICS_PORT` env var (default `9100`) — exposes `watchemgo_stale_checks_total`, `watchemgo_alerts_enqueued_total`
+- **Metrics port:** `METRICS_PORT` env var (default `9100`) — exposes `watchemgo_stale_checks_total`, `watchemgo_alerts_enqueued_total`, `watchemgo_monitor_event_insert_failed_total{event_type="down"}`
 - **Batch size:** 100 monitors per tick, with a 30-second context timeout per tick
 - **Key env vars:** `DATABASE_URL`
 - **Concurrency safe:** Uses `FOR UPDATE SKIP LOCKED` so multiple instances can run without contention
@@ -351,7 +351,7 @@ backend_go/
 ├── workerutil/
 │   └── workerutil.go        # Shared worker scaffolding (DB connect, schema readiness wait, ticker loop, signal handling, metrics server)
 ├── metrics/
-│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alerts_enqueue_failed_total). Rate-limit metrics live in nginx/lua/metrics.lua
+│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alerts_enqueue_failed_total, monitor_event_insert_failed_total). Rate-limit metrics live in nginx/lua/metrics.lua
 │   └── server.go            # Dedicated Prometheus /metrics HTTP server (ServeMetrics)
 ├── auth/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord)
@@ -450,7 +450,7 @@ Replaces the in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers
 - **On detection:** `FindMarkStaleAndEnqueueAlerts` atomically marks stale monitors as `"down"` and enqueues `"down"` alerts in a single CTE query. The `UPDATE` uses `FROM (SELECT ... FOR UPDATE SKIP LOCKED LIMIT @batch_size)` to select candidates; the `FOR UPDATE SKIP LOCKED` pattern allows multiple stalechecker instances to run concurrently without contention. The outer UPDATE re-checks `trigger_at < now()` as a TOCTOU guard against races with incoming heartbeats. A second CTE inserts the corresponding `"down"` alerts into `alert_queue` from the marked rows.
 - **Batch size:** Configurable, default 100 (set in `cmd/stalechecker/main.go`). Each poll tick processes up to one batch. A 30-second context timeout bounds each tick.
 - **Recovery:** Handled by the heartbeat endpoint — `RecordHeartbeat` transitions `down` → `active` on the next ping and enqueues a "recovery" alert.
-- **Metrics:** Exposes `watchemgo_stale_checks_total` and `watchemgo_alerts_enqueued_total` on `METRICS_PORT` (default 9100).
+- **Metrics:** Exposes `watchemgo_stale_checks_total`, `watchemgo_alerts_enqueued_total`, and `watchemgo_monitor_event_insert_failed_total{event_type="down"}` on `METRICS_PORT` (default 9100). The last counter increments by `len(ids)` when `BatchInsertDownEvents` fails — reflecting rows lost rather than call failures, since the status flip and alert enqueue have already committed.
 
 ### Alert Worker (`cmd/alertworker/main.go`)
 

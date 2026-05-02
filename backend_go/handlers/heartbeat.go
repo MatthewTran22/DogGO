@@ -100,6 +100,7 @@ func (h *HeartbeatHandler) logMonitorEvent(monitorID uuid.UUID, eventType string
 		EventType: eventType,
 	}); err != nil {
 		log.Printf("heartbeat: failed to log %s event for monitor %s: %v", eventType, monitorID, err)
+		metrics.MonitorEventInsertFailedTotal.WithLabelValues(eventType).Inc()
 	}
 }
 

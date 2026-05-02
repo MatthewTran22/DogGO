@@ -62,5 +62,6 @@ func processStaleMonitors(ctx context.Context, queries StaleQuerier, batchSize i
 	// committed; a failure here just means the analytics page misses a row.
 	if err := queries.BatchInsertDownEvents(ctx, ids); err != nil {
 		log.Printf("stalechecker: failed to log %d down event(s): %v", len(ids), err)
+		metrics.MonitorEventInsertFailedTotal.WithLabelValues("down").Add(float64(len(ids)))
 	}
 }
