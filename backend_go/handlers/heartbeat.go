@@ -61,9 +61,6 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Key is valid — create or refresh its rate limiter for subsequent requests.
-	h.touchLimiter(apiKey)
-
 	// Log the state transition to monitor_events. Best-effort: a failure here
 	// must not roll back the heartbeat. The user-visible status already changed.
 	switch row.PreviousStatus {

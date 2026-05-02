@@ -346,14 +346,12 @@ backend_go/
 │   │   └── main.go          # Post-deployment smoke test binary (15 endpoint checks)
 │   ├── stalechecker/
 │   │   └── main.go          # DB-driven stale monitor checker — polls for expired trigger_at, marks "down", enqueues alerts. Metrics on :9100
-│   ├── alertworker/
-│   │   └── main.go          # Alert queue consumer — dispatches notifications via NotificationService (email/Discord/Slack). Metrics on :9200
-│   └── ratelimiter/
-│       └── main.go          # Heartbeat rate limiter reverse proxy — Redis-backed, forwards to watchemgo. Metrics on :9300
+│   └── alertworker/
+│       └── main.go          # Alert queue consumer — dispatches notifications via NotificationService (email/Discord/Slack). Metrics on :9200
 ├── workerutil/
 │   └── workerutil.go        # Shared worker scaffolding (DB connect, schema readiness wait, ticker loop, signal handling, metrics server)
 ├── metrics/
-│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alerts_enqueue_failed_total, ratelimit_checks_total, ratelimit_exceeded_total, ratelimit_forwarded_total)
+│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alerts_enqueue_failed_total). Rate-limit metrics live in nginx/lua/metrics.lua
 │   └── server.go            # Dedicated Prometheus /metrics HTTP server (ServeMetrics)
 ├── auth/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord)
