@@ -54,7 +54,7 @@ func processStaleMonitors(ctx context.Context, queries StaleQuerier, batchSize i
 	ids := make([]uuid.UUID, len(staleMonitors))
 	for i, m := range staleMonitors {
 		log.Printf("stalechecker: monitor %q (%s) marked down and alert enqueued", m.Name, m.ID)
-		metrics.AlertsEnqueuedTotal.WithLabelValues("down").Inc()
+		metrics.AlertsEnqueuedTotal.WithLabelValues(sqlc.AlertTypeDown).Inc()
 		ids[i] = m.ID
 	}
 
@@ -62,6 +62,6 @@ func processStaleMonitors(ctx context.Context, queries StaleQuerier, batchSize i
 	// committed; a failure here just means the analytics page misses a row.
 	if err := queries.BatchInsertDownEvents(ctx, ids); err != nil {
 		log.Printf("stalechecker: failed to log %d down event(s): %v", len(ids), err)
-		metrics.MonitorEventInsertFailedTotal.WithLabelValues("down").Add(float64(len(ids)))
+		metrics.MonitorEventInsertFailedTotal.WithLabelValues(sqlc.MonitorEventDown).Add(float64(len(ids)))
 	}
 }

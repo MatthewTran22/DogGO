@@ -64,21 +64,21 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 	// Log the state transition to monitor_events. Best-effort: a failure here
 	// must not roll back the heartbeat. The user-visible status already changed.
 	switch row.PreviousStatus {
-	case "pending":
-		h.logMonitorEvent(row.ID, "first_ping")
-	case "down":
-		h.logMonitorEvent(row.ID, "recovery")
+	case sqlc.MonitorStatusPending:
+		h.logMonitorEvent(row.ID, sqlc.MonitorEventFirstPing)
+	case sqlc.MonitorStatusDown:
+		h.logMonitorEvent(row.ID, sqlc.MonitorEventRecovery)
 	}
 
-	if row.PreviousStatus == "down" {
+	if row.PreviousStatus == sqlc.MonitorStatusDown {
 		enqCtx, enqCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer enqCancel()
 		if _, err := h.Queries.EnqueueAlert(enqCtx, sqlc.EnqueueAlertParams{
 			MonitorID: row.ID,
-			AlertType: "recovery",
+			AlertType: sqlc.AlertTypeRecovery,
 		}); err != nil {
 			log.Printf("ERROR heartbeat: failed to enqueue recovery alert for monitor %s — alert lost: %v", row.ID, err)
-			metrics.AlertsEnqueueFailedTotal.WithLabelValues("recovery").Inc()
+			metrics.AlertsEnqueueFailedTotal.WithLabelValues(sqlc.AlertTypeRecovery).Inc()
 		}
 	}
 

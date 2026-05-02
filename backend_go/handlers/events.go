@@ -30,16 +30,10 @@ type EventsHandler struct {
 	Queries MonitorEventsQuerier
 }
 
-type eventResponse struct {
-	ID         uuid.UUID `json:"id"`
-	EventType  string    `json:"event_type"`
-	OccurredAt time.Time `json:"occurred_at"`
-}
-
 type listEventsResponse struct {
-	Events       []eventResponse `json:"events"`
-	NextBefore   *time.Time      `json:"next_before"`
-	NextBeforeID *uuid.UUID      `json:"next_before_id"`
+	Events       []sqlc.ListMonitorEventsRow `json:"events"`
+	NextBefore   *time.Time                  `json:"next_before"`
+	NextBeforeID *uuid.UUID                  `json:"next_before_id"`
 }
 
 // List handles GET /api/servers/{id}/events.
@@ -113,15 +107,6 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	events := make([]eventResponse, len(rows))
-	for i, r := range rows {
-		events[i] = eventResponse{
-			ID:         r.ID,
-			EventType:  r.EventType,
-			OccurredAt: r.OccurredAt,
-		}
-	}
-
 	var nextBefore *time.Time
 	var nextBeforeID *uuid.UUID
 	if int32(len(rows)) == limit && len(rows) > 0 {
@@ -133,7 +118,7 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, listEventsResponse{
-		Events:       events,
+		Events:       rows,
 		NextBefore:   nextBefore,
 		NextBeforeID: nextBeforeID,
 	})

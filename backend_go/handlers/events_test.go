@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"testing"
 	"time"
 
@@ -267,6 +268,88 @@ func TestEvents_List_NotAuthenticated(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	assert.Equal(t, 0, q.callCount)
+}
+
+// Walks the handler through three pages by feeding each response's cursor back
+// in as the next request's input. The mock simulates the SQL: orders by
+// (occurred_at DESC, id DESC) and filters (occurred_at, id) < (before, before_id).
+// Catches handler-side cursor regressions that per-layer tests can miss —
+// e.g. picking the wrong row as the cursor, or losing ID precision through JSON.
+func TestEvents_List_RoundTripCursor_PagesThroughAllRows(t *testing.T) {
+	uid := uuid.New()
+	mid := uuid.New()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	backing := []sqlc.ListMonitorEventsRow{
+		{ID: uuid.New(), EventType: "first_ping", OccurredAt: now.Add(-5 * time.Hour)},
+		{ID: uuid.New(), EventType: "down", OccurredAt: now.Add(-4 * time.Hour)},
+		{ID: uuid.New(), EventType: "recovery", OccurredAt: now.Add(-3 * time.Hour)},
+		{ID: uuid.New(), EventType: "down", OccurredAt: now.Add(-2 * time.Hour)},
+		{ID: uuid.New(), EventType: "recovery", OccurredAt: now.Add(-1 * time.Hour)},
+	}
+
+	q := &mockEventsQuerier{
+		listFn: func(_ context.Context, arg sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error) {
+			sorted := make([]sqlc.ListMonitorEventsRow, len(backing))
+			copy(sorted, backing)
+			sort.Slice(sorted, func(i, j int) bool {
+				if !sorted[i].OccurredAt.Equal(sorted[j].OccurredAt) {
+					return sorted[i].OccurredAt.After(sorted[j].OccurredAt)
+				}
+				return sorted[i].ID.String() > sorted[j].ID.String()
+			})
+			out := make([]sqlc.ListMonitorEventsRow, 0, len(sorted))
+			for _, r := range sorted {
+				if !arg.Before.Valid {
+					out = append(out, r)
+					continue
+				}
+				cursorID := uuid.UUID(arg.BeforeID.Bytes)
+				switch {
+				case r.OccurredAt.Before(arg.Before.Time):
+					out = append(out, r)
+				case r.OccurredAt.Equal(arg.Before.Time) && r.ID.String() < cursorID.String():
+					out = append(out, r)
+				}
+			}
+			if int32(len(out)) > arg.Limit {
+				out = out[:arg.Limit]
+			}
+			return out, nil
+		},
+	}
+	h := &EventsHandler{Queries: q}
+
+	var seen []sqlc.ListMonitorEventsRow
+	var nextBefore *time.Time
+	var nextBeforeID *uuid.UUID
+	const safetyCap = 5 // 5 rows / 2-per-page = 3 pages; cap above to detect infinite loops.
+	for i := 0; i < safetyCap; i++ {
+		query := "?limit=2"
+		if nextBefore != nil && nextBeforeID != nil {
+			query += "&before=" + nextBefore.Format(time.RFC3339Nano) + "&before_id=" + nextBeforeID.String()
+		}
+		w := httptest.NewRecorder()
+		h.List(w, authedEventsRequest(t, uid, mid, query))
+		require.Equal(t, http.StatusOK, w.Code, "page %d", i)
+		resp := decodeListEvents(t, w.Body.Bytes())
+		seen = append(seen, resp.Events...)
+		if resp.NextBefore == nil {
+			break
+		}
+		nextBefore = resp.NextBefore
+		nextBeforeID = resp.NextBeforeID
+	}
+
+	require.Len(t, seen, len(backing), "every backing row must surface across pages")
+	ids := map[uuid.UUID]struct{}{}
+	for _, r := range seen {
+		ids[r.ID] = struct{}{}
+	}
+	require.Len(t, ids, len(backing), "no duplicates across pages")
+	for i := 1; i < len(seen); i++ {
+		assert.False(t, seen[i-1].OccurredAt.Before(seen[i].OccurredAt),
+			"rows must arrive newest-first across page boundaries (idx %d vs %d)", i-1, i)
+	}
 }
 
 func TestEvents_List_QueryErrorReturns500(t *testing.T) {
