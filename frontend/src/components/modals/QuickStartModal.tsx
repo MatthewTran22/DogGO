@@ -3,38 +3,11 @@ import Modal, { ModalActions } from '../Modal'
 import Button from '../Button'
 import CodeBlock from '../CodeBlock'
 import styles from './QuickStartModal.module.css'
-
-type Lang = 'curl' | 'python' | 'node' | 'go' | 'java'
+import { SAMPLES, type Lang, type Token } from './quickStartSamples'
 
 type Props = {
   open: boolean
   onClose: () => void
-}
-
-const SAMPLES: Record<Lang, string> = {
-  curl: `curl -X POST https://doggo.ink/api/heartbeat \\
-  -H "Authorization: Bearer YOUR_API_KEY"`,
-  python: `import requests
-
-requests.post(
-    "https://doggo.ink/api/heartbeat",
-    headers={"Authorization": "Bearer YOUR_API_KEY"},
-)`,
-  node: `fetch("https://doggo.ink/api/heartbeat", {
-  method: "POST",
-  headers: { "Authorization": "Bearer YOUR_API_KEY" },
-});`,
-  go: `req, _ := http.NewRequest("POST",
-    "https://doggo.ink/api/heartbeat", nil)
-req.Header.Set("Authorization", "Bearer YOUR_API_KEY")
-http.DefaultClient.Do(req)`,
-  java: `HttpClient client = HttpClient.newHttpClient();
-HttpRequest req = HttpRequest.newBuilder()
-    .uri(URI.create("https://doggo.ink/api/heartbeat"))
-    .header("Authorization", "Bearer YOUR_API_KEY")
-    .POST(HttpRequest.BodyPublishers.noBody())
-    .build();
-client.send(req, HttpResponse.BodyHandlers.ofString());`,
 }
 
 const TABS: Array<{ key: Lang; label: string }> = [
@@ -45,8 +18,25 @@ const TABS: Array<{ key: Lang; label: string }> = [
   { key: 'java', label: 'Java' },
 ]
 
+function renderTokens(tokens: Token[]) {
+  return tokens.map(([text, cls], i) =>
+    cls ? (
+      <span key={i} className={styles[cls]}>
+        {text}
+      </span>
+    ) : (
+      <span key={i}>{text}</span>
+    ),
+  )
+}
+
+function tokensToString(tokens: Token[]) {
+  return tokens.map(([text]) => text).join('')
+}
+
 function QuickStartModal({ open, onClose }: Props) {
   const [lang, setLang] = useState<Lang>('curl')
+  const tokens = SAMPLES[lang]
 
   return (
     <Modal open={open} onClose={onClose} title="Quick Start" size="lg">
@@ -68,15 +58,16 @@ function QuickStartModal({ open, onClose }: Props) {
         ))}
       </div>
       <div className={styles.panel}>
-        <CodeBlock multiline value={SAMPLES[lang]}>
-          {SAMPLES[lang]}
+        <CodeBlock multiline value={tokensToString(tokens)}>
+          {renderTokens(tokens)}
         </CodeBlock>
         {lang === 'curl' ? (
           <p className={styles.hint}>
             Tip: automate with cron —{' '}
-            <code className={styles.inlineCode}>
-              */1 * * * * curl -sX POST https://doggo.ink/api/heartbeat -H
-              &quot;Authorization: Bearer YOUR_API_KEY&quot;
+            <code className={styles.hintCode}>
+              {
+                '*/1 * * * * curl -sX POST https://doggo.ink/api/heartbeat -H "Authorization: Bearer YOUR_API_KEY"'
+              }
             </code>
           </p>
         ) : null}

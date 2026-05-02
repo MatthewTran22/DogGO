@@ -100,7 +100,14 @@ function Dashboard() {
         </p>
       ) : list.length === 0 ? (
         <EmptyState>
-          <p>{search ? 'No services match your search.' : 'No services yet.'}</p>
+          {search ? (
+            <p>No services match your search.</p>
+          ) : (
+            <>
+              <p>No services yet.</p>
+              <p>Add one to get started monitoring.</p>
+            </>
+          )}
         </EmptyState>
       ) : (
         <div className={styles.list}>

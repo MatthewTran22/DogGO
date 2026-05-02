@@ -63,7 +63,21 @@
   padding: 10px 14px;
 }
 
-.hint .inlineCode {
+.hintCode {
+  font-family: var(--font-mono);
   font-size: 11px;
+  background: var(--bg);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--card-border);
+  color: var(--text-dim);
   word-break: break-all;
 }
+
+.kw   { color: #c792ea; }
+.str  { color: #c3e88d; }
+.fn   { color: #82aaff; }
+.type { color: #ffcb6b; }
+.flag { color: #89ddff; }
+.prop { color: #f78c6c; }
+.key  { color: #ff5572; font-weight: 600; }
