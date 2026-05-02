@@ -32,7 +32,7 @@ func (m *mockEventsQuerier) ListMonitorEvents(ctx context.Context, arg sqlc.List
 	return m.listFn(ctx, arg)
 }
 
-// authedRequest builds a request with a SessionUser injected into the context
+// authedEventsRequest builds a request with a SessionUser injected into the context
 // and the {id} path param set to monitorID. mirrors the way the live router
 // would dispatch into the handler.
 func authedEventsRequest(t *testing.T, userID, monitorID uuid.UUID, query string) *http.Request {

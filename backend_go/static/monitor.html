@@ -262,9 +262,8 @@
         const m = await fetchJSON('/api/servers/' + encodeURIComponent(monitorID));
         document.getElementById('monitor-name').textContent = m.name;
         const badge = document.getElementById('monitor-status');
-        const status = m.status || 'pending';
-        badge.textContent = status;
-        badge.classList.add(status);
+        badge.textContent = m.status;
+        badge.classList.add(m.status);
         document.title = m.name + ' — DogGO';
       } catch (err) {
         document.getElementById('monitor-name').textContent = 'Monitor';
@@ -280,9 +279,9 @@
         const url = '/api/monitors/' + encodeURIComponent(monitorID) + '/events?limit=50' + cursor;
         const data = await fetchJSON(url);
         if (append) {
-          events = events.concat(data.events || []);
+          events = events.concat(data.events);
         } else {
-          events = data.events || [];
+          events = data.events;
         }
         nextBefore = data.next_before;
         nextBeforeID = data.next_before_id;
