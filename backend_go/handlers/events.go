@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"strconv"
@@ -66,11 +67,9 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid limit", http.StatusBadRequest)
 			return
 		}
-		if parsed < 1 {
-			parsed = eventsDefaultLimit
-		}
-		if parsed > eventsMaxLimit {
-			parsed = eventsMaxLimit
+		if parsed < 1 || parsed > eventsMaxLimit {
+			http.Error(w, fmt.Sprintf("limit must be between 1 and %d", eventsMaxLimit), http.StatusBadRequest)
+			return
 		}
 		limit = int32(parsed)
 	}

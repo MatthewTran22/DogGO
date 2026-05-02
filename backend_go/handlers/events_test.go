@@ -201,7 +201,7 @@ func TestEvents_List_PartialCursorRejected(t *testing.T) {
 	}
 }
 
-func TestEvents_List_LimitClampedAndDefaulted(t *testing.T) {
+func TestEvents_List_LimitValidation(t *testing.T) {
 	tests := []struct {
 		name      string
 		query     string
@@ -209,10 +209,13 @@ func TestEvents_List_LimitClampedAndDefaulted(t *testing.T) {
 		wantOK    bool
 	}{
 		{"no limit → default", "", eventsDefaultLimit, true},
+		{"empty value → default", "?limit=", eventsDefaultLimit, true},
 		{"valid limit", "?limit=10", 10, true},
-		{"too large → clamped", "?limit=10000", eventsMaxLimit, true},
-		{"zero or negative → default", "?limit=0", eventsDefaultLimit, true},
-		{"negative → default", "?limit=-3", eventsDefaultLimit, true},
+		{"max limit boundary", "?limit=200", eventsMaxLimit, true},
+		{"min limit boundary", "?limit=1", 1, true},
+		{"too large → 400", "?limit=10000", 0, false},
+		{"zero → 400", "?limit=0", 0, false},
+		{"negative → 400", "?limit=-3", 0, false},
 		{"non-numeric → 400", "?limit=abc", 0, false},
 	}
 	for _, tt := range tests {

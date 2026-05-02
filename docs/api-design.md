@@ -281,7 +281,7 @@ POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 GET       /api/monitors/{id}/events?limit=N&before=T&before_id=U   List state-transition events for a monitor (newest first)
 ```
 
-- `limit` defaults to 50, max 200, clamped silently when out of range.
+- `limit` defaults to 50 when omitted; otherwise must be between 1 and 200 inclusive — out-of-range or non-numeric values return 400.
 - The cursor is the tuple `(before, before_id)`: `before` is an RFC3339 timestamp, `before_id` is the row's UUID. Both must be supplied together — pass the previous response's `next_before` and `next_before_id` to fetch the next page. The tuple cursor avoids dropping rows when two events share the same `occurred_at`.
 - Response shape: `{"events": [{"id", "event_type", "occurred_at"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
 - `event_type` is one of `first_ping`, `down`, `recovery`.
