@@ -19,6 +19,7 @@
 
 ## Heartbeat & Monitoring
 - `POST /api/heartbeat` — unauthenticated, API key via `Authorization: Bearer <uuid>` header (not in URL path — keeps keys out of logs).
+- **Rate limiting handled by OpenResty Lua** (see below) — not in the heartbeat handler itself. OpenResty checks a Redis-backed counter before forwarding to watchemgo.
 - `api_key` only returned on Create and Rotate. List/Get/Update use `monitorResponse` which omits `api_key`.
 - `RecordHeartbeat` uses `UPDATE ... FROM (subquery)` to capture `previous_status` before update. (see gotchas.md for CTE-in-RETURNING caveat)
 - Recovery alert enqueued when `previous_status == "down"`.
@@ -29,10 +30,21 @@
 - **Non-transactional writes:** event inserts happen *after* the heartbeat / stale-check completes. A failed insert is logged but never rolls back the status change. Heartbeat handler calls `InsertMonitorEvent`; stalechecker batch-inserts via `BatchInsertDownEvents` after `FindMarkStaleAndEnqueueAlerts`.
 - API: `GET /api/monitors/{id}/events?limit=N&before=T` — keyset pagination via the `before` cursor, default 50, max 200. Ownership enforced at the query layer via `JOIN monitors ON user_id`.
 - Frontend: `static/monitor.html` is a per-monitor analytics page opened in a new tab from the dashboard kebab menu. Hosts the event log table v1; reserves space for an uptime visualization in a follow-up. Served from main.go's `GET /monitor.html` route.
+## Rate Limiter (OpenResty Lua)
+- Rate limiting runs as Lua scripts inside OpenResty (the nginx container), not a separate process.
+- **Flow:** `nginx/OpenResty:443 (Lua rate check) → watchemgo:8080` (heartbeat only). All other traffic goes directly to watchemgo. No extra hop — rate limiting happens in the proxy layer itself.
+- **Latency tradeoff:** Eliminated. The previous Go ratelimiter proxy added an extra network hop (`nginx → ratelimiter → watchemgo`). With OpenResty, rate limiting runs in-process before `proxy_pass`.
+- **Redis-backed rate limiter:** Keys stored as `rl:<sha256_hex>` with 60-second TTL. Raw API keys are never stored — only their SHA-256 hash.
+- **Atomic increment via Lua-in-Redis script:** `INCR` + `EXPIRE` in a single Redis Lua script ensures the key always gets a TTL, even if the process crashes between operations.
+- **Fixed 60-second window:** Per-key counter in Redis with a 60-second TTL set on the first `INCR` (see `INCR_WITH_EXPIRE` in `nginx/lua/ratelimit.lua`). When the key expires the counter resets. Limit is the required `RATE_LIMIT` env var (reference value `10`/min per API key). See `docs/api-design.md` § Rate limiter for env sourcing.
+- **Fail-open on Redis error:** If Redis is unreachable, the request is forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues).
+- **Metrics on port 9300:** `lua-resty-prometheus` exposes `watchemgo_ratelimit_checks_total`, `watchemgo_ratelimit_exceeded_total`, `watchemgo_ratelimit_forwarded_total`. Prometheus scrape config and firewall rules unchanged.
+- **Connection pooling:** `lua-resty-redis` uses cosocket connection pooling (keepalive). No separate transport tuning needed.
+- **Shared state across instances:** Currently each VM runs its own Redis instance (per-VM rate limiting only). Consolidating to a shared Redis instance so rate limits apply across all VMs is planned for a future PR.
 
 ## DB-Driven Stale Checking (stalechecker process)
 - Replaced in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers).
-- Each monitor has `trigger_at = last_ping_at + interval_sec * (grace_period + 1)`.
+- Each monitor has `trigger_at = last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. The grace portion is capped at 1 hour: a 24h-interval monitor with `grace_period=3` fires 25h after the last ping (was 96h pre-cap), keeping long-interval outages visible within an hour of the missed deadline.
 - `FindMarkStaleAndEnqueueAlerts` atomically marks stale monitors as "down" and enqueues "down" alerts in a single CTE query using `UPDATE ... FROM (SELECT ... FOR UPDATE SKIP LOCKED LIMIT @batch_size)`.
 - **Batched processing:** Processes up to `batch_size` monitors per tick (default 100, set in `cmd/stalechecker/main.go`). Prevents a single tick from holding locks on all stale monitors at once.
 - **`FOR UPDATE SKIP LOCKED`:** Row-level locking allows multiple stalechecker instances to run concurrently without contention — each instance locks and processes a disjoint batch.
@@ -83,7 +95,7 @@
 - `WaitForReady` dynamically determines the latest migration version from the embedded FS and polls `schema_migrations` (version + dirty) — no hardcoded table names tied to specific migrations.
 
 ## CI/CD & Deployment
-- Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests, no auto-rollback).
+- Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests + auto-rollback).
 - Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM).
 - `utilities.yml` reusable workflow: accepts `image_prefix` and `rollback_on_failure` inputs. Deploys watchemgo + stalechecker + alertworker + nginx + optional monitoring stack (Prometheus + Grafana).
 - Path filters: CI runs only when `backend_go/**`, `nginx/**`, `db/**`, or `.github/workflows/**` changes.
@@ -92,9 +104,10 @@
 
 **Docker containers** — each VM runs these on the `watchemgo-net` network:
 - **watchemgo** — main HTTP server (port 8080 internal, 9090 Prometheus metrics)
-- **nginx** — SSL termination + reverse proxy (ports 80, 443)
+- **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis (ports 80, 443, 9300 Prometheus metrics)
 - **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
 - **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
+- **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume)
 - **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
 - **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)
 - **grafana** — dashboards (port 3000 external, only on deploy_monitoring VMs)

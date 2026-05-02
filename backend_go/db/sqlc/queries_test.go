@@ -593,6 +593,98 @@ func TestRecordHeartbeat(t *testing.T) {
 	})
 }
 
+// TestRecordHeartbeat_TriggerAt verifies the trigger_at formula:
+//
+//	trigger_at = last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)
+//
+// The grace portion is capped at 1 hour to prevent excessive wait times on
+// long-interval monitors (e.g. a 24h interval with grace=3 used to wait 96h).
+func TestRecordHeartbeat_TriggerAt(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+	user := createTestUser(t, q, "mon-trigger@example.com")
+
+	cases := []struct {
+		name         string
+		intervalSec  int32
+		gracePeriod  int32
+		expectedWait time.Duration
+	}{
+		{"short interval, cap not hit", 60, 3, 240 * time.Second},
+		{"long interval, cap hits at 1h grace", 86400, 3, 25 * time.Hour},
+		{"interval=1h, grace=1, cap exactly equals grace portion", 3600, 1, 2 * time.Hour},
+		{"30m interval, grace=3, cap kicks in", 1800, 3, 1*time.Hour + 30*time.Minute},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := q.CreateMonitor(ctx, sqlc.CreateMonitorParams{
+				UserID:      user.ID,
+				Name:        tc.name,
+				IntervalSec: tc.intervalSec,
+				GracePeriod: tc.gracePeriod,
+				NotifyEmail: true,
+			})
+			require.NoError(t, err)
+
+			row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+			require.NoError(t, err)
+			require.True(t, row.TriggerAt.Valid)
+			require.True(t, row.LastPingAt.Valid)
+
+			actualWait := row.TriggerAt.Time.Sub(row.LastPingAt.Time)
+			// Allow ~1s slop because trigger_at uses now() and last_ping_at uses now() in the same UPDATE.
+			assert.InDelta(t, tc.expectedWait.Seconds(), actualWait.Seconds(), 1.0,
+				"interval=%ds grace=%d expected wait=%s, got %s",
+				tc.intervalSec, tc.gracePeriod, tc.expectedWait, actualWait)
+		})
+	}
+}
+
+// TestUpdateMonitor_TriggerAt verifies that UpdateMonitor recomputes trigger_at
+// using the same capped formula when the monitor is active and has a last_ping_at.
+func TestUpdateMonitor_TriggerAt(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+	user := createTestUser(t, q, "mon-update-trigger@example.com")
+
+	cases := []struct {
+		name         string
+		intervalSec  int32
+		gracePeriod  int32
+		expectedWait time.Duration
+	}{
+		{"short interval, cap not hit", 120, 2, 360 * time.Second},
+		{"long interval, cap hits at 1h grace", 86400, 5, 25 * time.Hour},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := createTestMonitor(t, q, user.ID, tc.name)
+			// Activate via heartbeat so last_ping_at is set and the CASE branch fires.
+			_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+			require.NoError(t, err)
+
+			updated, err := q.UpdateMonitor(ctx, sqlc.UpdateMonitorParams{
+				ID:          m.ID,
+				Name:        m.Name,
+				IntervalSec: tc.intervalSec,
+				GracePeriod: tc.gracePeriod,
+				NotifyEmail: true,
+				UserID:      user.ID,
+			})
+			require.NoError(t, err)
+			require.True(t, updated.TriggerAt.Valid)
+			require.True(t, updated.LastPingAt.Valid)
+
+			actualWait := updated.TriggerAt.Time.Sub(updated.LastPingAt.Time)
+			assert.InDelta(t, tc.expectedWait.Seconds(), actualWait.Seconds(), 1.0,
+				"interval=%ds grace=%d expected wait=%s, got %s",
+				tc.intervalSec, tc.gracePeriod, tc.expectedWait, actualWait)
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Ownership Scoping (negative tests)
 // ---------------------------------------------------------------------------

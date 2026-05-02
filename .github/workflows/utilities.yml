@@ -19,6 +19,9 @@ on:
         required: false
         type: boolean
         default: true
+      environment_name:
+        required: true
+        type: string
     secrets:
       VM_IP:
         required: true
@@ -74,6 +77,7 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment_name }}
 
     steps:
       - name: Set image names
@@ -148,14 +152,28 @@ jobs:
               -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
               ${{ env.APP_IMAGE }}
 
-            # Run nginx container
+            # Start Redis for rate limiter (only if not already running)
+            if ! docker ps -q -f name=^redis$ | grep -q .; then
+              docker run -d \
+                --name redis \
+                --restart always \
+                --network watchemgo-net \
+                --memory 128m \
+                redis:7-alpine
+            fi
+
+            # Run nginx (OpenResty) container with rate limiting
             docker run -d \
               --name nginx \
               --restart always \
               --network watchemgo-net \
               -p 80:80 \
               -p 443:443 \
+              -p 9300:9300 \
+              --memory 128m \
               -v /etc/letsencrypt:/etc/letsencrypt:ro \
+              -e "REDIS_URL=${{ vars.REDIS_URL }}" \
+              -e "RATE_LIMIT=${{ vars.RATE_LIMIT }}" \
               ${{ env.NGINX_IMAGE }}
 
             # Run stale checker container
@@ -209,24 +227,25 @@ jobs:
             sudo iptables -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 
             # Allow Docker bridge/internal networks to reach monitoring/metrics ports
-            sudo iptables -A DOCKER-USER -s 172.16.0.0/12 -p tcp -m multiport --dports 9090,9091,9100,9200,3000 -j RETURN
+            sudo iptables -A DOCKER-USER -s 172.16.0.0/12 -p tcp -m multiport --dports 9090,9091,9100,9200,9300,3000 -j RETURN
 
             # Allow this VM's own IP to reach monitoring/metrics ports
-            sudo iptables -A DOCKER-USER -s ${{ secrets.VM_IP }} -p tcp -m multiport --dports 9090,9091,9100,9200,3000 -j RETURN
+            sudo iptables -A DOCKER-USER -s ${{ secrets.VM_IP }} -p tcp -m multiport --dports 9090,9091,9100,9200,9300,3000 -j RETURN
 
             # Allow the monitoring VM (Prometheus) to scrape this VM's metrics
             if [ -n "${{ secrets.MONITORING_VM_IP }}" ]; then
-              sudo iptables -A DOCKER-USER -s ${{ secrets.MONITORING_VM_IP }} -p tcp -m multiport --dports 9090,9100,9200 -j RETURN
+              sudo iptables -A DOCKER-USER -s ${{ secrets.MONITORING_VM_IP }} -p tcp -m multiport --dports 9090,9100,9200,9300 -j RETURN
             fi
 
             # Allow localhost
-            sudo iptables -A DOCKER-USER -s 127.0.0.0/8 -p tcp -m multiport --dports 9090,9091,9100,9200,3000 -j RETURN
+            sudo iptables -A DOCKER-USER -s 127.0.0.0/8 -p tcp -m multiport --dports 9090,9091,9100,9200,9300,3000 -j RETURN
 
             # DROP all other traffic to monitoring/metrics ports
             sudo iptables -A DOCKER-USER -p tcp --dport 9090 -j DROP
             sudo iptables -A DOCKER-USER -p tcp --dport 9091 -j DROP
             sudo iptables -A DOCKER-USER -p tcp --dport 9100 -j DROP
             sudo iptables -A DOCKER-USER -p tcp --dport 9200 -j DROP
+            sudo iptables -A DOCKER-USER -p tcp --dport 9300 -j DROP
             sudo iptables -A DOCKER-USER -p tcp --dport 3000 -j DROP
 
             # RETURN for all non-monitoring traffic (don't break other containers)
@@ -237,6 +256,7 @@ jobs:
             sudo ufw deny 9091/tcp comment "prometheus-deny-public" 2>/dev/null || true
             sudo ufw deny 9100/tcp comment "stalechecker-metrics-deny-public" 2>/dev/null || true
             sudo ufw deny 9200/tcp comment "alertworker-metrics-deny-public" 2>/dev/null || true
+            sudo ufw deny 9300/tcp comment "ratelimiter-metrics-deny-public" 2>/dev/null || true
             sudo ufw deny 3000/tcp comment "grafana-deny-public" 2>/dev/null || true
 
             echo "Firewall rules applied:"
@@ -313,6 +333,8 @@ jobs:
               -e "SMOKE_METRICS_URL=http://watchemgo:9090" \
               -e "SMOKE_STALECHECKER_URL=http://stalechecker:9100" \
               -e "SMOKE_ALERTWORKER_URL=http://alertworker:9200" \
+              -e "SMOKE_NGINX_URL=https://nginx" \
+              -e "SMOKE_NGINX_METRICS_URL=http://nginx:9300" \
               ${{ env.APP_IMAGE }} ./smoketest
 
       - name: Rollback on failure
@@ -360,13 +382,27 @@ jobs:
               -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
               "$PREV_APP"
 
+            # Start Redis for rate limiter (only if not already running)
+            if ! docker ps -q -f name=^redis$ | grep -q .; then
+              docker run -d \
+                --name redis \
+                --restart always \
+                --network watchemgo-net \
+                --memory 128m \
+                redis:7-alpine
+            fi
+
             docker run -d \
               --name nginx \
               --restart always \
               --network watchemgo-net \
               -p 80:80 \
               -p 443:443 \
+              -p 9300:9300 \
+              --memory 128m \
               -v /etc/letsencrypt:/etc/letsencrypt:ro \
+              -e "REDIS_URL=${{ vars.REDIS_URL }}" \
+              -e "RATE_LIMIT=${{ vars.RATE_LIMIT }}" \
               "$PREV_NGINX"
 
             docker run -d \

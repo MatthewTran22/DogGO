@@ -530,7 +530,7 @@ const recordHeartbeat = `-- name: RecordHeartbeat :one
 UPDATE monitors m
 SET last_ping_at = now(),
     status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END,
-    trigger_at = now() + make_interval(secs => m.interval_sec * (m.grace_period + 1))
+    trigger_at = now() + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600))
 FROM (SELECT id, status AS previous_status FROM monitors WHERE api_key = $1 FOR UPDATE) prev
 WHERE m.api_key = $1 AND m.id = prev.id
 RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, prev.previous_status
@@ -605,7 +605,7 @@ UPDATE monitors
 SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
     trigger_at = CASE
         WHEN status = 'active' AND last_ping_at IS NOT NULL
-        THEN last_ping_at + make_interval(secs => $3 * ($4 + 1))
+        THEN last_ping_at + make_interval(secs => $3::int + LEAST($3::int * $4::int, 3600))
         ELSE trigger_at
     END
 WHERE id = $1 AND user_id = $11

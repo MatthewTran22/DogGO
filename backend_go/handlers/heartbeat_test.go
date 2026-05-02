@@ -77,16 +77,6 @@ func activeHeartbeatRow(apiKey uuid.UUID, previousStatus string) sqlc.RecordHear
 	}
 }
 
-// limiterCount returns the number of entries in the handler's limiter map.
-func limiterCount(h *HeartbeatHandler) int {
-	n := 0
-	h.limiters.Range(func(_, _ any) bool {
-		n++
-		return true
-	})
-	return n
-}
-
 // --- Ping handler tests ---
 
 func TestPing_Success_GET(t *testing.T) {
@@ -226,32 +216,6 @@ func TestPing_JitterAddsDelay(t *testing.T) {
 	assert.Less(t, time.Since(start), 500*time.Millisecond)
 }
 
-func TestPing_RateLimitExceeded(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "active")
-
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return monitor, nil
-			},
-		},
-	}
-
-	// The first request has no limiter yet (created after DB validation),
-	// so heartbeatBurst + 1 total requests succeed before the limit kicks in.
-	for i := range heartbeatBurst + 1 {
-		w := httptest.NewRecorder()
-		hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-		assert.Equal(t, http.StatusOK, w.Code, "request %d should succeed", i+1)
-	}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-	assert.Equal(t, http.StatusTooManyRequests, w.Code)
-	assert.Contains(t, w.Body.String(), "rate limit exceeded")
-}
-
 func TestPing_JitterRespectsContextCancellation(t *testing.T) {
 	called := false
 	hb := &HeartbeatHandler{
@@ -294,38 +258,6 @@ func TestPing_ZeroJitterSkipsDelay(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Less(t, time.Since(start), 50*time.Millisecond, "zero jitter should add no delay")
-}
-
-func TestPing_RateLimitPerAPIKey(t *testing.T) {
-	keyA := uuid.New()
-	keyB := uuid.New()
-	monA := activeHeartbeatRow(keyA, "active")
-	monB := activeHeartbeatRow(keyB, "active")
-
-	hb := &HeartbeatHandler{Queries: &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, key uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			if key == keyA {
-				return monA, nil
-			}
-			return monB, nil
-		},
-	}}
-
-	// heartbeatBurst + 1: first request creates the limiter, then burst tokens are consumed.
-	for range heartbeatBurst + 1 {
-		w := httptest.NewRecorder()
-		hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", keyA.String()))
-		assert.Equal(t, http.StatusOK, w.Code)
-	}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", keyA.String()))
-	assert.Equal(t, http.StatusTooManyRequests, w.Code)
-
-	// keyB has never been seen — its first request should succeed (no limiter yet).
-	w = httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", keyB.String()))
-	assert.Equal(t, http.StatusOK, w.Code)
 }
 
 // --- Alert enqueue tests ---
@@ -422,110 +354,6 @@ func TestPing_EnqueueError_StillReturnsOK(t *testing.T) {
 	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
 
 	assert.Equal(t, http.StatusOK, w.Code)
-}
-
-// --- Limiter sweep tests ---
-
-func TestSweepLimiters_EvictsStaleEntries(t *testing.T) {
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return activeHeartbeatRow(uuid.New(), "active"), nil
-			},
-		},
-	}
-
-	// Create a limiter and backdate its lastSeen past the TTL.
-	staleKey := uuid.New()
-	hb.touchLimiter(staleKey)
-	entry, _ := hb.limiters.Load(staleKey)
-	entry.(*limiterEntry).lastSeen.Store(time.Now().Add(-limiterTTL - time.Minute).UnixNano())
-
-	// Create a fresh limiter that should survive.
-	freshKey := uuid.New()
-	hb.touchLimiter(freshKey)
-
-	assert.Equal(t, 2, limiterCount(hb), "should have 2 limiters before sweep")
-
-	hb.sweepLimiters()
-
-	assert.Equal(t, 1, limiterCount(hb), "stale entry should be evicted")
-	_, freshExists := hb.limiters.Load(freshKey)
-	_, staleExists := hb.limiters.Load(staleKey)
-	assert.True(t, freshExists, "fresh limiter should survive sweep")
-	assert.False(t, staleExists, "stale limiter should be evicted")
-}
-
-func TestSweepLimiters_PreservesActiveEntries(t *testing.T) {
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{},
-	}
-
-	keyA := uuid.New()
-	keyB := uuid.New()
-	hb.touchLimiter(keyA)
-	hb.touchLimiter(keyB)
-
-	hb.sweepLimiters()
-
-	assert.Equal(t, 2, limiterCount(hb), "recently-created entries should not be evicted")
-}
-
-func TestSweepLimiters_RequestRefreshesLastSeen(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "active")
-
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return monitor, nil
-			},
-		},
-	}
-
-	// Create limiter and backdate it past TTL.
-	hb.touchLimiter(apiKey)
-	entry, _ := hb.limiters.Load(apiKey)
-	entry.(*limiterEntry).lastSeen.Store(time.Now().Add(-limiterTTL - time.Minute).UnixNano())
-
-	// A Ping request should refresh lastSeen via touchLimiter.
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodGet, "/api/heartbeat", apiKey.String()))
-	assert.Equal(t, http.StatusOK, w.Code)
-
-	// Sweep should now preserve the entry.
-	hb.sweepLimiters()
-
-	assert.Equal(t, 1, limiterCount(hb), "recently-used limiter should survive sweep")
-}
-
-func TestSweepLimiters_EmptyMap_NoPanic(t *testing.T) {
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{},
-	}
-
-	// Should not panic on an empty map.
-	hb.sweepLimiters()
-
-	assert.Equal(t, 0, limiterCount(hb))
-}
-
-func TestStartLimiterSweep_StopsOnContextCancel(t *testing.T) {
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{},
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := hb.StartLimiterSweep(ctx)
-
-	cancel()
-
-	select {
-	case <-done:
-		// Goroutine exited after cancellation — success.
-	case <-time.After(2 * time.Second):
-		t.Fatal("sweep goroutine did not exit after context cancellation")
-	}
 }
 
 // --- Concurrent heartbeat & recovery enqueue tests ---
