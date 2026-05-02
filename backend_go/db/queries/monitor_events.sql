@@ -2,13 +2,19 @@
 -- Returns events for a monitor newest-first, with optional cursor pagination.
 -- Joins monitors to enforce ownership at the query level (defense-in-depth):
 -- the row only returns if the monitor exists AND belongs to the requesting user.
+-- Cursor is the tuple (occurred_at, id): when two events share the same
+-- occurred_at, id breaks the tie. A bare timestamp cursor would silently drop
+-- rows whose occurred_at equals the page boundary.
 SELECT e.id, e.event_type, e.occurred_at
 FROM monitor_events e
 JOIN monitors m ON m.id = e.monitor_id
 WHERE e.monitor_id = $1
   AND m.user_id = $2
-  AND (sqlc.narg('before')::timestamptz IS NULL OR e.occurred_at < sqlc.narg('before'))
-ORDER BY e.occurred_at DESC
+  AND (
+    sqlc.narg('before')::timestamptz IS NULL
+    OR (e.occurred_at, e.id) < (sqlc.narg('before')::timestamptz, sqlc.narg('before_id')::uuid)
+  )
+ORDER BY e.occurred_at DESC, e.id DESC
 LIMIT $3;
 
 -- name: InsertMonitorEvent :exec

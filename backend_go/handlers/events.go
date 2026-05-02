@@ -36,12 +36,15 @@ type eventResponse struct {
 }
 
 type listEventsResponse struct {
-	Events     []eventResponse `json:"events"`
-	NextBefore *time.Time      `json:"next_before"`
+	Events       []eventResponse `json:"events"`
+	NextBefore   *time.Time      `json:"next_before"`
+	NextBeforeID *uuid.UUID      `json:"next_before_id"`
 }
 
 // List handles GET /api/monitors/{id}/events.
-// Query params: limit (default 50, max 200), before (RFC3339 timestamp cursor).
+// Query params: limit (default 50, max 200); the cursor is the tuple
+// (before, before_id) — both must be supplied together. before is RFC3339,
+// before_id is a UUID.
 // Ownership is enforced at the query layer via JOIN monitors ON user_id.
 // An unowned or nonexistent monitor returns an empty page (next_before=null) —
 // indistinguishable from "no events yet," which is the safer default than 404
@@ -72,14 +75,30 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 		limit = int32(parsed)
 	}
 
+	// Cursor is the tuple (before, before_id). Both must be present together —
+	// a lone timestamp cursor used to silently drop rows that shared the
+	// page-boundary occurred_at.
 	var before pgtype.Timestamptz
-	if raw := r.URL.Query().Get("before"); raw != "" {
-		t, err := time.Parse(time.RFC3339Nano, raw)
+	var beforeID pgtype.UUID
+	rawBefore := r.URL.Query().Get("before")
+	rawBeforeID := r.URL.Query().Get("before_id")
+	if (rawBefore == "") != (rawBeforeID == "") {
+		http.Error(w, "before and before_id must be provided together", http.StatusBadRequest)
+		return
+	}
+	if rawBefore != "" {
+		t, err := time.Parse(time.RFC3339Nano, rawBefore)
 		if err != nil {
 			http.Error(w, "invalid before cursor; expected RFC3339 timestamp", http.StatusBadRequest)
 			return
 		}
+		id, err := uuid.Parse(rawBeforeID)
+		if err != nil {
+			http.Error(w, "invalid before_id cursor; expected UUID", http.StatusBadRequest)
+			return
+		}
 		before = pgtype.Timestamptz{Time: t, Valid: true}
+		beforeID = pgtype.UUID{Bytes: id, Valid: true}
 	}
 
 	rows, err := h.Queries.ListMonitorEvents(r.Context(), sqlc.ListMonitorEventsParams{
@@ -87,6 +106,7 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 		UserID:    uid,
 		Limit:     limit,
 		Before:    before,
+		BeforeID:  beforeID,
 	})
 	if err != nil {
 		log.Printf("list monitor events: %v", err)
@@ -104,14 +124,19 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var nextBefore *time.Time
+	var nextBeforeID *uuid.UUID
 	if int32(len(rows)) == limit && len(rows) > 0 {
-		t := rows[len(rows)-1].OccurredAt
+		last := rows[len(rows)-1]
+		t := last.OccurredAt
+		id := last.ID
 		nextBefore = &t
+		nextBeforeID = &id
 	}
 
 	writeJSON(w, http.StatusOK, listEventsResponse{
-		Events:     events,
-		NextBefore: nextBefore,
+		Events:       events,
+		NextBefore:   nextBefore,
+		NextBeforeID: nextBeforeID,
 	})
 }
 

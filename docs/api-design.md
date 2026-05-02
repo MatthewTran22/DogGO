@@ -278,15 +278,15 @@ POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ### Monitor Events (Authenticated — requires OAuth session)
 
 ```
-GET       /api/monitors/{id}/events?limit=N&before=T   List state-transition events for a monitor (newest first)
+GET       /api/monitors/{id}/events?limit=N&before=T&before_id=U   List state-transition events for a monitor (newest first)
 ```
 
 - `limit` defaults to 50, max 200, clamped silently when out of range.
-- `before` is an optional RFC3339 timestamp cursor for keyset pagination — pass the previous response's `next_before` value to fetch the next page.
-- Response shape: `{"events": [{"id", "event_type", "occurred_at"}], "next_before": "<timestamp|null>"}`.
+- The cursor is the tuple `(before, before_id)`: `before` is an RFC3339 timestamp, `before_id` is the row's UUID. Both must be supplied together — pass the previous response's `next_before` and `next_before_id` to fetch the next page. The tuple cursor avoids dropping rows when two events share the same `occurred_at`.
+- Response shape: `{"events": [{"id", "event_type", "occurred_at"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
 - `event_type` is one of `first_ping`, `down`, `recovery`.
 - Ownership enforced at the query layer via `JOIN monitors ON user_id` — non-owners receive an empty page rather than 404 to avoid leaking monitor existence.
-- `next_before` is `null` when fewer than `limit` rows are returned (end of stream).
+- `next_before` and `next_before_id` are both `null` when fewer than `limit` rows are returned (end of stream).
 
 ### Account Providers (Authenticated — requires OAuth session)
 

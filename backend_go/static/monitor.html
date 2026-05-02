@@ -168,6 +168,7 @@
 
     let events = [];
     let nextBefore = null;
+    let nextBeforeID = null;
     let loadingMore = false;
 
     function escapeHTML(str) {
@@ -273,8 +274,10 @@
 
     async function loadEvents(append) {
       try {
-        const url = '/api/monitors/' + encodeURIComponent(monitorID) + '/events?limit=50' +
-          (nextBefore ? '&before=' + encodeURIComponent(nextBefore) : '');
+        const cursor = (nextBefore && nextBeforeID)
+          ? '&before=' + encodeURIComponent(nextBefore) + '&before_id=' + encodeURIComponent(nextBeforeID)
+          : '';
+        const url = '/api/monitors/' + encodeURIComponent(monitorID) + '/events?limit=50' + cursor;
         const data = await fetchJSON(url);
         if (append) {
           events = events.concat(data.events || []);
@@ -282,6 +285,7 @@
           events = data.events || [];
         }
         nextBefore = data.next_before;
+        nextBeforeID = data.next_before_id;
         renderEvents();
         const loadMore = document.getElementById('btn-load-more');
         loadMore.style.display = nextBefore ? '' : 'none';

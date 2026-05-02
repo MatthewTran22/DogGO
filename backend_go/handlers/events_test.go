@@ -82,6 +82,7 @@ func TestEvents_List_Success(t *testing.T) {
 	assert.Equal(t, uid, q.capturedParams.UserID)
 	assert.Equal(t, int32(eventsDefaultLimit), q.capturedParams.Limit)
 	assert.False(t, q.capturedParams.Before.Valid, "no before cursor when query param omitted")
+	assert.False(t, q.capturedParams.BeforeID.Valid, "no before_id cursor when query param omitted")
 }
 
 func TestEvents_List_EmptyResult(t *testing.T) {
@@ -98,6 +99,7 @@ func TestEvents_List_EmptyResult(t *testing.T) {
 	assert.NotNil(t, resp.Events, "events should be a non-nil empty slice for clean JSON")
 	assert.Empty(t, resp.Events)
 	assert.Nil(t, resp.NextBefore)
+	assert.Nil(t, resp.NextBeforeID)
 }
 
 func TestEvents_List_PaginationCursorPresent(t *testing.T) {
@@ -124,23 +126,28 @@ func TestEvents_List_PaginationCursorPresent(t *testing.T) {
 	resp := decodeListEvents(t, w.Body.Bytes())
 	require.Len(t, resp.Events, 2)
 	require.NotNil(t, resp.NextBefore)
+	require.NotNil(t, resp.NextBeforeID)
 	assert.Equal(t, rows[1].OccurredAt, *resp.NextBefore, "cursor should be the oldest row's timestamp")
+	assert.Equal(t, rows[1].ID, *resp.NextBeforeID, "cursor should include the oldest row's id")
 	assert.Equal(t, limit, q.capturedParams.Limit)
 }
 
 func TestEvents_List_BeforeCursorPassedToQuery(t *testing.T) {
 	uid := uuid.New()
 	mid := uuid.New()
-	cursor := time.Date(2026, 4, 25, 9, 11, 0, 0, time.UTC)
+	cursorTime := time.Date(2026, 4, 25, 9, 11, 0, 0, time.UTC)
+	cursorID := uuid.New()
 	q := &mockEventsQuerier{}
 	h := &EventsHandler{Queries: q}
 
 	w := httptest.NewRecorder()
-	h.List(w, authedEventsRequest(t, uid, mid, "?before="+cursor.Format(time.RFC3339Nano)))
+	h.List(w, authedEventsRequest(t, uid, mid, "?before="+cursorTime.Format(time.RFC3339Nano)+"&before_id="+cursorID.String()))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	require.True(t, q.capturedParams.Before.Valid)
-	assert.True(t, q.capturedParams.Before.Time.Equal(cursor))
+	assert.True(t, q.capturedParams.Before.Time.Equal(cursorTime))
+	require.True(t, q.capturedParams.BeforeID.Valid)
+	assert.Equal(t, cursorID, uuid.UUID(q.capturedParams.BeforeID.Bytes))
 }
 
 func TestEvents_List_InvalidBefore(t *testing.T) {
@@ -150,11 +157,48 @@ func TestEvents_List_InvalidBefore(t *testing.T) {
 	h := &EventsHandler{Queries: q}
 
 	w := httptest.NewRecorder()
-	h.List(w, authedEventsRequest(t, uid, mid, "?before=not-a-timestamp"))
+	h.List(w, authedEventsRequest(t, uid, mid, "?before=not-a-timestamp&before_id="+uuid.New().String()))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "invalid before cursor")
 	assert.Equal(t, 0, q.callCount, "query should not run when cursor is invalid")
+}
+
+func TestEvents_List_InvalidBeforeID(t *testing.T) {
+	uid := uuid.New()
+	mid := uuid.New()
+	q := &mockEventsQuerier{}
+	h := &EventsHandler{Queries: q}
+	cursor := time.Date(2026, 4, 25, 9, 11, 0, 0, time.UTC)
+
+	w := httptest.NewRecorder()
+	h.List(w, authedEventsRequest(t, uid, mid, "?before="+cursor.Format(time.RFC3339Nano)+"&before_id=not-a-uuid"))
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "invalid before_id cursor")
+	assert.Equal(t, 0, q.callCount)
+}
+
+func TestEvents_List_PartialCursorRejected(t *testing.T) {
+	cases := []struct {
+		name, query string
+	}{
+		{"before without before_id", "?before=" + time.Now().UTC().Format(time.RFC3339Nano)},
+		{"before_id without before", "?before_id=" + uuid.New().String()},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			q := &mockEventsQuerier{}
+			h := &EventsHandler{Queries: q}
+
+			w := httptest.NewRecorder()
+			h.List(w, authedEventsRequest(t, uuid.New(), uuid.New(), tt.query))
+
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			assert.Contains(t, w.Body.String(), "before and before_id must be provided together")
+			assert.Equal(t, 0, q.callCount)
+		})
+	}
 }
 
 func TestEvents_List_LimitClampedAndDefaulted(t *testing.T) {

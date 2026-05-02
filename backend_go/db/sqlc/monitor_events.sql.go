@@ -48,8 +48,11 @@ FROM monitor_events e
 JOIN monitors m ON m.id = e.monitor_id
 WHERE e.monitor_id = $1
   AND m.user_id = $2
-  AND ($4::timestamptz IS NULL OR e.occurred_at < $4)
-ORDER BY e.occurred_at DESC
+  AND (
+    $4::timestamptz IS NULL
+    OR (e.occurred_at, e.id) < ($4::timestamptz, $5::uuid)
+  )
+ORDER BY e.occurred_at DESC, e.id DESC
 LIMIT $3
 `
 
@@ -58,6 +61,7 @@ type ListMonitorEventsParams struct {
 	UserID    uuid.UUID          `json:"user_id"`
 	Limit     int32              `json:"limit"`
 	Before    pgtype.Timestamptz `json:"before"`
+	BeforeID  pgtype.UUID        `json:"before_id"`
 }
 
 type ListMonitorEventsRow struct {
@@ -69,12 +73,16 @@ type ListMonitorEventsRow struct {
 // Returns events for a monitor newest-first, with optional cursor pagination.
 // Joins monitors to enforce ownership at the query level (defense-in-depth):
 // the row only returns if the monitor exists AND belongs to the requesting user.
+// Cursor is the tuple (occurred_at, id): when two events share the same
+// occurred_at, id breaks the tie. A bare timestamp cursor would silently drop
+// rows whose occurred_at equals the page boundary.
 func (q *Queries) ListMonitorEvents(ctx context.Context, arg ListMonitorEventsParams) ([]ListMonitorEventsRow, error) {
 	rows, err := q.db.Query(ctx, listMonitorEvents,
 		arg.MonitorID,
 		arg.UserID,
 		arg.Limit,
 		arg.Before,
+		arg.BeforeID,
 	)
 	if err != nil {
 		return nil, err
