@@ -191,9 +191,10 @@
 }
 
 .deleteIcon {
-  font-size: 40px;
+  width: 40px;
+  height: 40px;
   margin-bottom: var(--space-md);
-  color: var(--accent-red);
+  opacity: 0.8;
 }
 
 .deleteHeading {

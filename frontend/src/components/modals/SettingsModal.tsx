@@ -10,12 +10,13 @@ import { ApiError } from '../../api/client'
 import type { Provider } from '../../types'
 import styles from './SettingsModal.module.css'
 
-type Tab = 'profile' | 'accounts' | 'delete'
+export type Tab = 'profile' | 'accounts' | 'delete'
 
 type Props = {
   open: boolean
   onClose: () => void
   onSignedOut: () => void
+  initialTab?: Tab
 }
 
 const PROVIDER_LABEL: Record<Provider, string> = {
@@ -24,14 +25,14 @@ const PROVIDER_LABEL: Record<Provider, string> = {
   discord: 'Discord',
 }
 
-function SettingsModal({ open, onClose, onSignedOut }: Props) {
+function SettingsModal({ open, onClose, onSignedOut, initialTab }: Props) {
   const profileQuery = useUserProfile()
   const updateProfile = useUpdateProfile()
   const deleteAccount = useDeleteAccount()
   const providersQuery = useProviders()
   const unlinkProvider = useUnlinkProvider()
 
-  const [tab, setTab] = useState<Tab>('profile')
+  const [tab, setTab] = useState<Tab>(initialTab ?? 'profile')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [deleteTyped, setDeleteTyped] = useState('')
@@ -243,9 +244,20 @@ function SettingsModal({ open, onClose, onSignedOut }: Props) {
         ) : null}
         {tab === 'delete' ? (
           <div className={styles.deleteCard}>
-            <div className={styles.deleteIcon} aria-hidden>
-              ⚠
-            </div>
+            <svg
+              className={styles.deleteIcon}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="var(--accent-red)"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden
+            >
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
             <h3 className={styles.deleteHeading}>Delete your account?</h3>
             <p className={styles.deleteDesc}>
               This will permanently delete your account, all monitors, and
@@ -259,6 +271,7 @@ function SettingsModal({ open, onClose, onSignedOut }: Props) {
               <TextInput
                 id="delete-account-input"
                 autoComplete="off"
+                placeholder={email}
                 value={deleteTyped}
                 onChange={(e) => setDeleteTyped(e.target.value)}
               />

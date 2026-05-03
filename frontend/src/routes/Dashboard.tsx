@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import Header from '../components/Header'
 import SectionHeader from '../components/SectionHeader'
 import ServiceCard from '../components/ServiceCard'
@@ -9,7 +9,7 @@ import EditServiceModal from '../components/modals/EditServiceModal'
 import DeleteServiceModal from '../components/modals/DeleteServiceModal'
 import RotateKeyModal from '../components/modals/RotateKeyModal'
 import QuickStartModal from '../components/modals/QuickStartModal'
-import SettingsModal from '../components/modals/SettingsModal'
+import SettingsModal, { type Tab as SettingsTab } from '../components/modals/SettingsModal'
 import { useMe } from '../api/hooks/useSession'
 import { useServers } from '../api/hooks/useServers'
 import { ApiError } from '../api/client'
@@ -20,6 +20,7 @@ type SortValue = 'created' | 'name' | 'status'
 
 function Dashboard() {
   const navigate = useNavigate()
+  const location = useLocation()
   const me = useMe()
 
   const [search, setSearch] = useState('')
@@ -28,12 +29,31 @@ function Dashboard() {
 
   const servers = useServers({ page, sort, search })
 
+  // OAuth-return: useOAuthReturn navigates here with state.openSettings set
+  // to the tab the modal should open on. Captured once at mount via lazy
+  // useState so it survives the state-clearing effect below.
+  const [oauthInitialTab, setOauthInitialTab] = useState<SettingsTab | null>(
+    () => {
+      const s = location.state as { openSettings?: SettingsTab } | null
+      return s?.openSettings ?? null
+    },
+  )
   const [addOpen, setAddOpen] = useState(false)
   const [quickOpen, setQuickOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(oauthInitialTab !== null)
   const [editTarget, setEditTarget] = useState<Monitor | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Monitor | null>(null)
   const [rotateTarget, setRotateTarget] = useState<Monitor | null>(null)
+
+  // Clear the router state so a hard refresh of /dashboard after an OAuth
+  // return doesn't reopen the Settings modal again.
+  useEffect(() => {
+    if (location.state) {
+      navigate(location.pathname, { replace: true, state: null })
+    }
+    // Run once on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // Reset page when search/sort change so we don't request page 5 of a
   // freshly-narrowed list.
@@ -150,7 +170,11 @@ function Dashboard() {
       <SettingsModal
         key={`settings-${settingsOpen}`}
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        initialTab={oauthInitialTab ?? undefined}
+        onClose={() => {
+          setSettingsOpen(false)
+          setOauthInitialTab(null)
+        }}
         onSignedOut={() => navigate('/', { replace: true })}
       />
     </div>

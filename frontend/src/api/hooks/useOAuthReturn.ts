@@ -5,7 +5,6 @@ import { queryKeys } from '../queryKeys'
 
 const PENDING_MONITOR_KEY = 'wemgo_pending_monitor'
 
-// Mirrors the OAuth-return handling in the static app (app.js).
 // Handles ?linked=<provider>, ?link_error=<reason>, ?return_to=<route>
 // query params produced by the backend OAuth callback redirects:
 // invalidates the relevant React Query caches and navigates to the right
@@ -19,7 +18,6 @@ export function useOAuthReturn() {
   useEffect(() => {
     const linked = params.get('linked')
     const linkError = params.get('link_error')
-    const returnTo = params.get('return_to')
     if (!linked && !linkError) return
 
     if (linked) {
@@ -40,8 +38,12 @@ export function useOAuthReturn() {
     next.delete('return_to')
     setParams(next, { replace: true })
 
-    const dest = returnTo === 'monitors' ? '/dashboard' : '/dashboard'
-    navigate(dest, { replace: true })
+    // Pass router state so the dashboard reopens the Settings modal on the
+    // Accounts tab — matching the legacy static UI.
+    navigate('/dashboard', {
+      replace: true,
+      state: { openSettings: 'accounts' as const },
+    })
   }, [params, setParams, navigate, qc])
 }
 
