@@ -581,18 +581,21 @@ func TestPing_EventLogFailure_StillReturns200(t *testing.T) {
 	assert.Len(t, mock.insertedEvents, 1, "insert was attempted")
 }
 
-// Guards against a regression where logMonitorEvent's WithTimeout is removed
-// or the call is reordered to a non-detached context. logMonitorEvent runs
-// synchronously before EnqueueAlert in Ping(); a hung event-log insert must
-// still let the handler return 200 within the timeout window, and the recovery
-// enqueue must still be attempted. If the timeout were removed, this test
-// would deadlock; if the calls were reordered (enqueue before event log),
-// enqueueCalled would be true even faster.
+// Guards against two regressions:
+//  1. logMonitorEvent's WithTimeout is removed or extended — the handler would
+//     hang past the 5s event-log budget instead of returning 200 promptly.
+//  2. The event-log call is reordered to run *after* EnqueueAlert — the
+//     recovery enqueue would run before logMonitorEvent had a chance to block,
+//     so enqueueAt would be ~0s instead of ~5s after start.
+//
+// Both regressions are caught by timestamping when EnqueueAlert fires:
+// correctly ordered, enqueueAt is ~5s after start (waited for the timeout);
+// reordered, it's ~0s; timeout removed, the test deadlocks past the 8s cap.
 func TestPing_EventLogBlocking_DoesNotDeadlockHeartbeat(t *testing.T) {
 	apiKey := uuid.New()
 	monitor := activeHeartbeatRow(apiKey, "down")
 
-	var enqueueCalled atomic.Bool
+	var enqueueAt atomic.Int64 // unix nanos; 0 = never called
 	mock := &mockHeartbeatQuerier{
 		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 			return monitor, nil
@@ -604,7 +607,7 @@ func TestPing_EventLogBlocking_DoesNotDeadlockHeartbeat(t *testing.T) {
 			return ctx.Err()
 		},
 		enqueueAlertFn: func(_ context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
-			enqueueCalled.Store(true)
+			enqueueAt.Store(time.Now().UnixNano())
 			assert.Equal(t, "recovery", arg.AlertType)
 			return sqlc.AlertQueue{}, nil
 		},
@@ -617,9 +620,16 @@ func TestPing_EventLogBlocking_DoesNotDeadlockHeartbeat(t *testing.T) {
 	elapsed := time.Since(start)
 
 	assert.Equal(t, http.StatusOK, w.Code, "heartbeat must return 200 even when event-log insert hangs")
-	assert.True(t, enqueueCalled.Load(), "recovery enqueue must still be attempted after event-log timeout")
-	// Event-log timeout is 5s; allow generous headroom for slow CI but cap well
-	// below an unbounded wait that would indicate the timeout was removed.
+	require.NotZero(t, enqueueAt.Load(), "recovery enqueue must be attempted after event-log timeout")
+
+	// Event-log WithTimeout is 5s. Enqueue must run after that — assert ≥4s to
+	// allow scheduler slop while still catching reordering (which would put the
+	// enqueue at near-zero elapsed).
+	enqueueDelay := time.Unix(0, enqueueAt.Load()).Sub(start)
+	assert.GreaterOrEqual(t, enqueueDelay, 4*time.Second,
+		"EnqueueAlert ran %v after start — should be ~5s; if ~0s, the calls were reordered (enqueue before logMonitorEvent)", enqueueDelay)
+
+	// Cap total latency well below an unbounded wait — catches a removed timeout.
 	assert.Less(t, elapsed, 8*time.Second, "handler latency must be bounded by the event-log WithTimeout")
 }
 

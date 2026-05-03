@@ -68,6 +68,13 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		h.logMonitorEvent(row.ID, sqlc.MonitorEventFirstPing)
 	case sqlc.MonitorStatusDown:
 		h.logMonitorEvent(row.ID, sqlc.MonitorEventRecovery)
+	case sqlc.MonitorStatusActive, sqlc.MonitorStatusPaused:
+		// No transition: active heartbeats keep status active; paused monitors
+		// stay paused (RecordHeartbeat preserves both). Nothing to log.
+	default:
+		// Surface unexpected statuses if a new one is added without updating
+		// this switch — silent miss would be worse than a noisy log line.
+		log.Printf("heartbeat: unexpected previous_status %q for monitor %s — no event logged", row.PreviousStatus, row.ID)
 	}
 
 	if row.PreviousStatus == sqlc.MonitorStatusDown {

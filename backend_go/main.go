@@ -199,9 +199,11 @@ func indexHandler(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, "static/index.html")
 }
 
-// monitorPageHandler serves the per-monitor analytics page. The page itself is
-// public (it makes authenticated XHRs to /api/...); session-gating happens at
-// the API layer so unauthenticated visitors see a graceful redirect to /.
+// monitorPageHandler serves the static analytics page chrome. The HTML itself
+// is unguarded — only the data XHRs to /api/servers/{id}[/events] are
+// session-gated, and monitor.js redirects to / on a 401 from those calls.
+// Anyone hitting this URL without a session sees the page chrome briefly
+// before the JS redirect fires.
 func monitorPageHandler(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, "static/monitor.html")
 }
