@@ -101,7 +101,7 @@ async function loadEvents(append) {
     nextBeforeID = data.next_before_id;
     renderEvents();
     const loadMore = document.getElementById('btn-load-more');
-    loadMore.style.display = nextBefore ? '' : 'none';
+    loadMore.style.display = (nextBefore && nextBeforeID) ? '' : 'none';
     loadMore.disabled = false;
   } catch (err) {
     showError('Could not load events: ' + err.message);
