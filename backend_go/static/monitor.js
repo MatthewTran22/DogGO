@@ -18,11 +18,14 @@ function formatDuration(ms) {
   return day + 'd ' + (hr % 24) + 'h';
 }
 
+const EVENT_LABELS = {
+  first_ping: 'First ping',
+  recovery:   'Recovered',
+  down:       'Down',
+};
+
 function eventLabel(type) {
-  if (type === 'first_ping') return 'First ping';
-  if (type === 'recovery')   return 'Recovered';
-  if (type === 'down')       return 'Down';
-  return type;
+  return EVENT_LABELS[type] || type;
 }
 
 function renderEvents() {
