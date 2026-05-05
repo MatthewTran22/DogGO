@@ -23,8 +23,10 @@ import (
 // --- mock ---
 
 type mockHeartbeatQuerier struct {
-	recordHeartbeatFn func(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
-	enqueueAlertFn    func(ctx context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error)
+	recordHeartbeatFn    func(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
+	enqueueAlertFn       func(ctx context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error)
+	insertMonitorEventFn func(ctx context.Context, arg sqlc.InsertMonitorEventParams) error
+	insertedEvents       []sqlc.InsertMonitorEventParams
 }
 
 func (m *mockHeartbeatQuerier) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
@@ -37,6 +39,17 @@ func (m *mockHeartbeatQuerier) EnqueueAlert(ctx context.Context, arg sqlc.Enqueu
 	}
 	return sqlc.AlertQueue{}, nil
 }
+
+func (m *mockHeartbeatQuerier) InsertMonitorEvent(ctx context.Context, arg sqlc.InsertMonitorEventParams) error {
+	m.insertedEvents = append(m.insertedEvents, arg)
+	if m.insertMonitorEventFn != nil {
+		return m.insertMonitorEventFn(ctx, arg)
+	}
+	return nil
+}
+
+// Compile-time check that *sqlc.Queries satisfies HeartbeatQuerier.
+var _ HeartbeatQuerier = (*sqlc.Queries)(nil)
 
 // --- helpers ---
 
@@ -485,6 +498,139 @@ func TestPing_RecoveryEnqueue_OnlyOnDownToActive(t *testing.T) {
 				"enqueue called mismatch for previous_status=%q", tt.previousStatus)
 		})
 	}
+}
+
+// --- Monitor event log tests ---
+
+func TestPing_LogsFirstPingEvent_OnPendingToActive(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "pending")
+
+	mock := &mockHeartbeatQuerier{
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return monitor, nil
+		},
+	}
+	hb := &HeartbeatHandler{Queries: mock}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	require.Len(t, mock.insertedEvents, 1, "exactly one event should be logged for pending→active")
+	assert.Equal(t, monitor.ID, mock.insertedEvents[0].MonitorID)
+	assert.Equal(t, "first_ping", mock.insertedEvents[0].EventType)
+}
+
+func TestPing_LogsRecoveryEvent_OnDownToActive(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "down")
+
+	mock := &mockHeartbeatQuerier{
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return monitor, nil
+		},
+	}
+	hb := &HeartbeatHandler{Queries: mock}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	require.Len(t, mock.insertedEvents, 1, "exactly one event should be logged for down→active")
+	assert.Equal(t, monitor.ID, mock.insertedEvents[0].MonitorID)
+	assert.Equal(t, "recovery", mock.insertedEvents[0].EventType)
+}
+
+func TestPing_NoEvent_OnActiveToActive(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "active")
+
+	mock := &mockHeartbeatQuerier{
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return monitor, nil
+		},
+	}
+	hb := &HeartbeatHandler{Queries: mock}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Empty(t, mock.insertedEvents, "no event log row for active→active")
+}
+
+func TestPing_EventLogFailure_StillReturns200(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "pending")
+
+	mock := &mockHeartbeatQuerier{
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return monitor, nil
+		},
+		insertMonitorEventFn: func(_ context.Context, _ sqlc.InsertMonitorEventParams) error {
+			return fmt.Errorf("simulated event-log failure")
+		},
+	}
+	hb := &HeartbeatHandler{Queries: mock}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+
+	assert.Equal(t, http.StatusOK, w.Code, "heartbeat must succeed even when event-log insert fails")
+	assert.Len(t, mock.insertedEvents, 1, "insert was attempted")
+}
+
+// Guards against two regressions:
+//  1. logMonitorEvent's WithTimeout is removed or extended — the handler would
+//     hang past the 5s event-log budget instead of returning 200 promptly.
+//  2. The event-log call is reordered to run *after* EnqueueAlert — the
+//     recovery enqueue would run before logMonitorEvent had a chance to block,
+//     so enqueueAt would be ~0s instead of ~5s after start.
+//
+// Both regressions are caught by timestamping when EnqueueAlert fires:
+// correctly ordered, enqueueAt is ~5s after start (waited for the timeout);
+// reordered, it's ~0s; timeout removed, the test deadlocks past the 8s cap.
+func TestPing_EventLogBlocking_DoesNotDeadlockHeartbeat(t *testing.T) {
+	apiKey := uuid.New()
+	monitor := activeHeartbeatRow(apiKey, "down")
+
+	var enqueueAt atomic.Int64 // unix nanos; 0 = never called
+	mock := &mockHeartbeatQuerier{
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return monitor, nil
+		},
+		insertMonitorEventFn: func(ctx context.Context, _ sqlc.InsertMonitorEventParams) error {
+			// Block until ctx.Done() — simulates a hung DB. Returns the ctx
+			// error so the handler logs and moves on.
+			<-ctx.Done()
+			return ctx.Err()
+		},
+		enqueueAlertFn: func(_ context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error) {
+			enqueueAt.Store(time.Now().UnixNano())
+			assert.Equal(t, "recovery", arg.AlertType)
+			return sqlc.AlertQueue{}, nil
+		},
+	}
+	hb := &HeartbeatHandler{Queries: mock}
+
+	start := time.Now()
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+	elapsed := time.Since(start)
+
+	assert.Equal(t, http.StatusOK, w.Code, "heartbeat must return 200 even when event-log insert hangs")
+	require.NotZero(t, enqueueAt.Load(), "recovery enqueue must be attempted after event-log timeout")
+
+	// Event-log WithTimeout is 5s. Enqueue must run after that — assert ≥4s to
+	// allow scheduler slop while still catching reordering (which would put the
+	// enqueue at near-zero elapsed).
+	enqueueDelay := time.Unix(0, enqueueAt.Load()).Sub(start)
+	assert.GreaterOrEqual(t, enqueueDelay, 4*time.Second,
+		"EnqueueAlert ran %v after start — should be ~5s; if ~0s, the calls were reordered (enqueue before logMonitorEvent)", enqueueDelay)
+
+	// Cap total latency well below an unbounded wait — catches a removed timeout.
+	assert.Less(t, elapsed, 8*time.Second, "handler latency must be bounded by the event-log WithTimeout")
 }
 
 func TestPing_EnqueueFailure_StillReturns200(t *testing.T) {

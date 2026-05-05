@@ -34,7 +34,7 @@ The user-facing web server. Handles OAuth login, server CRUD, channel pickers, h
 A headless worker that polls the database for monitors whose `trigger_at` deadline has expired. Marks them as `down` and enqueues `down` alerts into `alert_queue` — all in a single atomic query (`FindMarkStaleAndEnqueueAlerts`). Replaces the former in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers) with a DB-driven polling approach.
 
 - **Poll interval:** `POLL_INTERVAL` env var (default `10s`)
-- **Metrics port:** `METRICS_PORT` env var (default `9100`) — exposes `watchemgo_stale_checks_total`, `watchemgo_alerts_enqueued_total`
+- **Metrics port:** `METRICS_PORT` env var (default `9100`) — exposes `watchemgo_stale_checks_total`, `watchemgo_alerts_enqueued_total`, `watchemgo_monitor_event_insert_failed_total{event_type="down"}`
 - **Batch size:** 100 monitors per tick, with a 30-second context timeout per tick
 - **Key env vars:** `DATABASE_URL`
 - **Concurrency safe:** Uses `FOR UPDATE SKIP LOCKED` so multiple instances can run without contention
@@ -164,6 +164,22 @@ Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rota
 - **No FK on `monitor_id`:** History is preserved even when monitors are deleted.
 - **Retention:** Cleanup/retention of `alert_history` is a future concern (tracked separately).
 
+### `monitor_events` — per-monitor state-transition log
+
+| Column | Type | Purpose |
+|---|---|---|
+| `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
+| `monitor_id` | `UUID` (FK → `monitors.id`, CASCADE) | The monitor this event belongs to |
+| `event_type` | `TEXT NOT NULL` (CHECK in `'first_ping'`, `'down'`, `'recovery'`) | Kind of state transition |
+| `occurred_at` | `TIMESTAMPTZ NOT NULL` (default `now()`) | When the transition happened |
+
+- **Index:** `(monitor_id, occurred_at DESC)` — matches the per-monitor newest-first read pattern.
+- **Cascade on monitor delete:** events disappear with their monitor (unlike `alert_history`, which deliberately survives).
+- **Producers:** heartbeat handler inserts `first_ping` (on `pending → active`) and `recovery` (on `down → active`); stalechecker batch-inserts `down` rows after marking monitors stale.
+- **Write semantics:** non-transactional with the operation that produced them. If the event insert fails, the heartbeat / status flip is preserved and the failure is logged. Losing a log row is preferable to rolling back the user-visible state change.
+- **Backfill:** migration 000012 seeds `first_ping` for every existing monitor with `last_ping_at`. No synthetic `down` row for currently-down monitors — `trigger_at` is the stale-check deadline (not the actual transition moment) and `last_ping_at + interval` is also approximate, so seeding either would mislead the analytics page. Pre-existing down monitors get their first event row at the next real recovery or re-down.
+- **Retention:** Cleanup/retention of `monitor_events` is a future concern (tracked separately). Storage scales with state-transition incidents rather than traffic, but a flapping monitor (frequent down↔recovery cycles) will still grow the table over time.
+
 ### `slack_installations` — per-workspace Slack bot installations
 
 | Column | Type | Purpose |
@@ -260,6 +276,19 @@ DELETE    /api/servers/{id}          Unregister a server
 POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ```
 
+### Monitor Events (Authenticated — requires OAuth session)
+
+```
+GET       /api/servers/{id}/events?limit=N&before=T&before_id=U    List state-transition events for a monitor (newest first)
+```
+
+- `limit` defaults to 50 when omitted; otherwise must be between 1 and 200 inclusive — out-of-range or non-numeric values return 400.
+- The cursor is the tuple `(before, before_id)`: `before` is an RFC3339 timestamp, `before_id` is the row's UUID. Both must be supplied together — pass the previous response's `next_before` and `next_before_id` to fetch the next page. The tuple cursor avoids dropping rows when two events share the same `occurred_at`.
+- Response shape: `{"events": [{"id", "event_type", "occurred_at"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
+- `event_type` is one of `first_ping`, `down`, `recovery`.
+- Ownership enforced at the query layer via `JOIN monitors ON user_id` — non-owners receive an empty page rather than 404 to avoid leaking monitor existence.
+- `next_before` and `next_before_id` are both `null` when fewer than `limit` rows are returned (end of stream).
+
 ### Account Providers (Authenticated — requires OAuth session)
 
 ```
@@ -318,14 +347,12 @@ backend_go/
 │   │   └── main.go          # Post-deployment smoke test binary (15 endpoint checks)
 │   ├── stalechecker/
 │   │   └── main.go          # DB-driven stale monitor checker — polls for expired trigger_at, marks "down", enqueues alerts. Metrics on :9100
-│   ├── alertworker/
-│   │   └── main.go          # Alert queue consumer — dispatches notifications via NotificationService (email/Discord/Slack). Metrics on :9200
-│   └── ratelimiter/
-│       └── main.go          # Heartbeat rate limiter reverse proxy — Redis-backed, forwards to watchemgo. Metrics on :9300
+│   └── alertworker/
+│       └── main.go          # Alert queue consumer — dispatches notifications via NotificationService (email/Discord/Slack). Metrics on :9200
 ├── workerutil/
 │   └── workerutil.go        # Shared worker scaffolding (DB connect, schema readiness wait, ticker loop, signal handling, metrics server)
 ├── metrics/
-│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alerts_enqueue_failed_total, ratelimit_checks_total, ratelimit_exceeded_total, ratelimit_forwarded_total)
+│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alerts_enqueue_failed_total, monitor_event_insert_failed_total). Rate-limit metrics live in nginx/lua/metrics.lua
 │   └── server.go            # Dedicated Prometheus /metrics HTTP server (ServeMetrics)
 ├── auth/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord)
@@ -424,7 +451,7 @@ Replaces the in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers
 - **On detection:** `FindMarkStaleAndEnqueueAlerts` atomically marks stale monitors as `"down"` and enqueues `"down"` alerts in a single CTE query. The `UPDATE` uses `FROM (SELECT ... FOR UPDATE SKIP LOCKED LIMIT @batch_size)` to select candidates; the `FOR UPDATE SKIP LOCKED` pattern allows multiple stalechecker instances to run concurrently without contention. The outer UPDATE re-checks `trigger_at < now()` as a TOCTOU guard against races with incoming heartbeats. A second CTE inserts the corresponding `"down"` alerts into `alert_queue` from the marked rows.
 - **Batch size:** Configurable, default 100 (set in `cmd/stalechecker/main.go`). Each poll tick processes up to one batch. A 30-second context timeout bounds each tick.
 - **Recovery:** Handled by the heartbeat endpoint — `RecordHeartbeat` transitions `down` → `active` on the next ping and enqueues a "recovery" alert.
-- **Metrics:** Exposes `watchemgo_stale_checks_total` and `watchemgo_alerts_enqueued_total` on `METRICS_PORT` (default 9100).
+- **Metrics:** Exposes `watchemgo_stale_checks_total`, `watchemgo_alerts_enqueued_total`, and `watchemgo_monitor_event_insert_failed_total{event_type="down"}` on `METRICS_PORT` (default 9100). The last counter increments by `len(ids)` when `BatchInsertDownEvents` fails — reflecting rows lost rather than call failures, since the status flip and alert enqueue have already committed.
 
 ### Alert Worker (`cmd/alertworker/main.go`)
 

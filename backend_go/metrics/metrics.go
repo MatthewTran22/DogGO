@@ -43,3 +43,18 @@ var AlertsFailedTotal = promauto.NewCounter(prometheus.CounterOpts{
 	Name:      "alerts_failed_total",
 	Help:      "Total alerts that failed after exhausting retries.",
 })
+
+// Monitor event-log metrics — instrumented by the heartbeat handler and stalechecker.
+
+// MonitorEventInsertFailedTotal counts monitor_events rows that the heartbeat
+// handler or stalechecker failed to insert. The status flip and any alert
+// already committed; a non-zero value here means the analytics page is missing
+// rows. Labeled by event_type ("first_ping" / "recovery" come from the
+// heartbeat handler, "down" comes from stalechecker), which doubles as a
+// source proxy. Stalechecker batch failures increment by len(ids), so the
+// counter reflects rows lost rather than call-site failures.
+var MonitorEventInsertFailedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "watchemgo",
+	Name:      "monitor_event_insert_failed_total",
+	Help:      "Total monitor_events rows that failed to insert (event log row lost; status change already committed).",
+}, []string{"event_type"})

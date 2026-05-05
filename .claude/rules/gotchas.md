@@ -14,3 +14,6 @@ Past mistakes that must not be repeated.
 
 ## PostgreSQL
 - **CTE refs in RETURNING are NULL** — PostgreSQL CTE subqueries referenced in `RETURNING` clauses of DML statements return NULL. The CTE result is not accessible from RETURNING. Use `UPDATE ... FROM (subquery) ... RETURNING` instead to capture pre-update column values (e.g., `previous_status`). The `FROM` subquery's columns are directly available in RETURNING as real column references.
+
+## Migrations
+- **No large-table backfills inside migrations** — `golang-migrate` runs migrations on app startup and serializes via the `schema_migrations` lock. A backfill `INSERT ... SELECT` over a large table holds the lock for the duration, blocking other instances' startup and the readiness probe. Migration 000012 backfills `first_ping` rows from `monitors` and is sub-second at current scale, but anything larger should run as a separate post-deploy job, not in a `.up.sql`.

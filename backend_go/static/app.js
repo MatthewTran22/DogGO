@@ -408,6 +408,7 @@ function renderServerCard(server) {
       '<div class="kebab-wrapper">' +
         '<button class="btn-kebab" onclick="toggleMenu(this)">&#8942;</button>' +
         '<div class="kebab-menu">' +
+          '<button onclick="openAnalytics(this)">Analytics</button>' +
           '<button onclick="openEditModal(this)">Edit</button>' +
           '<button onclick="rotateKey(this)">Rotate Key</button>' +
           '<button class="danger" onclick="openDeleteModal(this)">Delete</button>' +
@@ -542,6 +543,13 @@ function showTokenResult(server) {
 }
 
 // ── Kebab Menu ──
+
+function openAnalytics(btn) {
+  const card = btn.closest('.server-card');
+  if (!card) return;
+  closeAllMenus();
+  window.open('/monitor.html?id=' + encodeURIComponent(card.dataset.id), '_blank', 'noopener');
+}
 
 function toggleMenu(btn) {
   const menu = btn.nextElementSibling;
@@ -1346,27 +1354,6 @@ function formatDate(timestamp) {
   return months[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
 }
 
-function timeAgo(timestamp) {
-  const now = Date.now();
-  const then = new Date(timestamp).getTime();
-  const diff = Math.floor((now - then) / 1000);
-  if (diff < 0) return 'just now';
-  if (diff < 60) return diff + 's ago';
-  if (diff < 3600) {
-    const m = Math.floor(diff / 60);
-    const s = diff % 60;
-    return s > 0 ? m + 'm ' + s + 's ago' : m + 'm ago';
-  }
-  if (diff < 86400) {
-    const h = Math.floor(diff / 3600);
-    const m = Math.floor((diff % 3600) / 60);
-    return m > 0 ? h + 'h ' + m + 'm ago' : h + 'h ago';
-  }
-  const d = Math.floor(diff / 86400);
-  const h = Math.floor((diff % 86400) / 3600);
-  return h > 0 ? d + 'd ' + h + 'h ago' : d + 'd ago';
-}
-
 function updateMonitorUsage(data) {
   const el = document.getElementById('monitor-usage');
   const addBtn = document.getElementById('btn-add-service');
@@ -1406,12 +1393,6 @@ function copyText(elementId) {
       setTimeout(function() { btn.textContent = original; }, 1500);
     }
   });
-}
-
-function escapeHTML(str) {
-  const div = document.createElement('div');
-  div.appendChild(document.createTextNode(str));
-  return div.innerHTML;
 }
 
 // ── User Menu ──

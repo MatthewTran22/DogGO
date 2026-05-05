@@ -47,7 +47,9 @@ func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 	require.NoError(t, db.RunMigrations(dbURL))
 
 	t.Cleanup(func() {
-		// alert_history has no FK to other tables, so it must be truncated explicitly.
+		// alert_history has no FK to monitors, so it must be truncated explicitly.
+		// monitor_events cascades on monitors delete, but TRUNCATE ... CASCADE
+		// handles it transitively via the FK.
 		_, err := pool.Exec(ctx, "TRUNCATE alert_history, monitors, user_providers, users CASCADE")
 		if err != nil {
 			t.Logf("cleanup truncate failed: %v", err)
@@ -1116,6 +1118,246 @@ func TestFindMarkStaleAndEnqueueAlerts(t *testing.T) {
 	marked2, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
 	require.NoError(t, err)
 	assert.Empty(t, marked2)
+}
+
+// ---------------------------------------------------------------------------
+// Monitor Events
+// ---------------------------------------------------------------------------
+
+func TestInsertAndListMonitorEvents(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "events-list@example.com")
+	m := createTestMonitor(t, q, user.ID, "events-svc")
+
+	// Insert three events.
+	for _, et := range []string{"first_ping", "down", "recovery"} {
+		require.NoError(t, q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
+			MonitorID: m.ID,
+			EventType: et,
+		}))
+		// Small sleep so occurred_at differs and ORDER BY is deterministic.
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m.ID,
+		UserID:    user.ID,
+		Limit:     10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	// Newest first: recovery → down → first_ping
+	assert.Equal(t, "recovery", rows[0].EventType)
+	assert.Equal(t, "down", rows[1].EventType)
+	assert.Equal(t, "first_ping", rows[2].EventType)
+}
+
+func TestListMonitorEvents_OwnershipScoping(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "events-owner@example.com")
+	other := createTestUser(t, q, "events-other@example.com")
+	m := createTestMonitor(t, q, owner.ID, "owned-events")
+
+	require.NoError(t, q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
+		MonitorID: m.ID,
+		EventType: "first_ping",
+	}))
+
+	// Other user trying to list should get zero rows — JOIN filters them out.
+	rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m.ID,
+		UserID:    other.ID,
+		Limit:     10,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, rows, "non-owner should see no events")
+}
+
+func TestListMonitorEvents_BeforeCursor(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "events-cursor@example.com")
+	m := createTestMonitor(t, q, user.ID, "cursor-svc")
+
+	// Insert 3 events at known timestamps so the cursor test is deterministic.
+	// Truncate to microseconds — Postgres timestamptz is μs precision, so a
+	// nanosecond-precision Go time would not round-trip equal.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	tA := now.Add(-3 * time.Hour)
+	tB := now.Add(-2 * time.Hour)
+	tC := now.Add(-1 * time.Hour)
+	for _, ts := range []time.Time{tA, tB, tC} {
+		_, err := pool.Exec(ctx,
+			"INSERT INTO monitor_events (monitor_id, event_type, occurred_at) VALUES ($1, 'first_ping', $2)",
+			m.ID, ts,
+		)
+		require.NoError(t, err)
+	}
+
+	// Page 1: limit=2 returns the two newest (tC, tB).
+	page1, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m.ID,
+		UserID:    user.ID,
+		Limit:     2,
+	})
+	require.NoError(t, err)
+	require.Len(t, page1, 2)
+	assert.True(t, page1[0].OccurredAt.Equal(tC))
+	assert.True(t, page1[1].OccurredAt.Equal(tB))
+
+	// Page 2: cursor at the page-1 boundary returns the older one (tA).
+	page2, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m.ID,
+		UserID:    user.ID,
+		Limit:     2,
+		Before:    pgtype.Timestamptz{Time: page1[1].OccurredAt, Valid: true},
+		BeforeID:  pgtype.UUID{Bytes: page1[1].ID, Valid: true},
+	})
+	require.NoError(t, err)
+	require.Len(t, page2, 1)
+	assert.True(t, page2[0].OccurredAt.Equal(tA))
+}
+
+// Regression for the bug Viet flagged: when two events share the same
+// occurred_at, the page boundary used to silently drop the row whose
+// occurred_at equalled the cursor. The (occurred_at, id) tuple cursor must
+// page through every row exactly once.
+func TestListMonitorEvents_BeforeCursor_SameOccurredAt(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "events-cursor-tie@example.com")
+	m := createTestMonitor(t, q, user.ID, "cursor-tie-svc")
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	tA := now.Add(-3 * time.Hour)
+	tShared := now.Add(-1 * time.Hour) // two rows at this exact timestamp
+
+	// Order matters less than the timestamp values; the query orders by id DESC
+	// as the tiebreaker, so we let Postgres assign ids and read them back.
+	for _, ts := range []time.Time{tA, tShared, tShared} {
+		_, err := pool.Exec(ctx,
+			"INSERT INTO monitor_events (monitor_id, event_type, occurred_at) VALUES ($1, 'first_ping', $2)",
+			m.ID, ts,
+		)
+		require.NoError(t, err)
+	}
+
+	// Page 1 (limit=2) must return both tShared rows (the two newest), ordered
+	// by id DESC for the tiebreak.
+	page1, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m.ID,
+		UserID:    user.ID,
+		Limit:     2,
+	})
+	require.NoError(t, err)
+	require.Len(t, page1, 2)
+	assert.True(t, page1[0].OccurredAt.Equal(tShared))
+	assert.True(t, page1[1].OccurredAt.Equal(tShared))
+	// id-DESC tiebreak: greater id appears first.
+	assert.Greater(t, page1[0].ID.String(), page1[1].ID.String())
+
+	// Page 2 advances the cursor at the tShared boundary. With only `before`
+	// (timestamp), the second tShared row would be dropped — pre-fix bug.
+	// With `(before, before_id)` we correctly get tA next.
+	page2, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m.ID,
+		UserID:    user.ID,
+		Limit:     2,
+		Before:    pgtype.Timestamptz{Time: page1[1].OccurredAt, Valid: true},
+		BeforeID:  pgtype.UUID{Bytes: page1[1].ID, Valid: true},
+	})
+	require.NoError(t, err)
+	require.Len(t, page2, 1, "the older single row must surface; tied tShared rows must not be skipped")
+	assert.True(t, page2[0].OccurredAt.Equal(tA))
+
+	// Walk all 3 rows page-by-page (limit=1) to prove no duplicates and no drops.
+	var seen []sqlc.ListMonitorEventsRow
+	var beforeTS pgtype.Timestamptz
+	var beforeID pgtype.UUID
+	for i := 0; i < 4; i++ { // hard cap to avoid infinite loop on a regression
+		page, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+			MonitorID: m.ID,
+			UserID:    user.ID,
+			Limit:     1,
+			Before:    beforeTS,
+			BeforeID:  beforeID,
+		})
+		require.NoError(t, err)
+		if len(page) == 0 {
+			break
+		}
+		seen = append(seen, page[0])
+		beforeTS = pgtype.Timestamptz{Time: page[0].OccurredAt, Valid: true}
+		beforeID = pgtype.UUID{Bytes: page[0].ID, Valid: true}
+	}
+	require.Len(t, seen, 3, "every row must appear exactly once when paging through")
+	ids := map[uuid.UUID]struct{}{}
+	for _, r := range seen {
+		ids[r.ID] = struct{}{}
+	}
+	assert.Len(t, ids, 3, "no duplicates across pages")
+}
+
+func TestMonitorEvents_CascadeOnMonitorDelete(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "events-cascade@example.com")
+	m := createTestMonitor(t, q, user.ID, "cascade-svc")
+
+	require.NoError(t, q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
+		MonitorID: m.ID,
+		EventType: "first_ping",
+	}))
+
+	// Delete the monitor; the event should be gone via ON DELETE CASCADE.
+	_, err := q.DeleteMonitor(ctx, sqlc.DeleteMonitorParams{ID: m.ID, UserID: user.ID})
+	require.NoError(t, err)
+
+	var n int
+	err = pool.QueryRow(ctx, "SELECT count(*) FROM monitor_events WHERE monitor_id = $1", m.ID).Scan(&n)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n, "events should cascade-delete with their monitor")
+}
+
+func TestBatchInsertDownEvents(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "events-batch@example.com")
+	m1 := createTestMonitor(t, q, user.ID, "batch-1")
+	m2 := createTestMonitor(t, q, user.ID, "batch-2")
+
+	require.NoError(t, q.BatchInsertDownEvents(ctx, []uuid.UUID{m1.ID, m2.ID}))
+
+	rows1, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m1.ID, UserID: user.ID, Limit: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows1, 1)
+	assert.Equal(t, "down", rows1[0].EventType)
+
+	rows2, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m2.ID, UserID: user.ID, Limit: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows2, 1)
+	assert.Equal(t, "down", rows2[0].EventType)
+}
+
+func TestBatchInsertDownEvents_EmptySlice(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	// Empty slice should be a no-op, not an error.
+	require.NoError(t, q.BatchInsertDownEvents(ctx, nil))
+	require.NoError(t, q.BatchInsertDownEvents(ctx, []uuid.UUID{}))
 }
 
 func TestFindMarkStaleAndEnqueueAlerts_SkipLocked(t *testing.T) {

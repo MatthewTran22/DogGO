@@ -107,6 +107,9 @@ func main() {
 	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
 	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
 
+	events := &handlers.EventsHandler{Queries: queries}
+	mux.HandleFunc("GET /api/servers/{id}/events", auth.RequireUser(events.List))
+
 	discord := &handlers.DiscordHandler{
 		Client:       discordClient,
 		Queries:      queries,

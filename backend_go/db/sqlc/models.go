@@ -56,10 +56,11 @@ type Monitor struct {
 	TriggerAt        pgtype.Timestamptz `json:"trigger_at"`
 }
 
-type RateLimit struct {
-	KeyHash      []byte    `json:"key_hash"`
-	RequestCount int32     `json:"request_count"`
-	WindowStart  time.Time `json:"window_start"`
+type MonitorEvent struct {
+	ID         uuid.UUID `json:"id"`
+	MonitorID  uuid.UUID `json:"monitor_id"`
+	EventType  string    `json:"event_type"`
+	OccurredAt time.Time `json:"occurred_at"`
 }
 
 type SlackInstallation struct {
