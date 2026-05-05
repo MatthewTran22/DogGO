@@ -8,16 +8,72 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.23). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
-- **Notifications:** Multi-channel via `NotificationService` — dispatches to email (SMTP), Discord (Bot API), and Slack (Bot API). Email configured via `SMTP_HOST/PORT/USER/PASS/FROM` env vars. Discord configured via `DISCORD_BOT_TOKEN` (reuses the OAuth application as a bot). Slack configured via `SLACK_CLIENT_ID`/`SLACK_CLIENT_SECRET`/`SLACK_CALLBACK_URL` env vars — each user installs the bot to their own workspace via OAuth v2, receiving a per-workspace bot token stored encrypted in `user_providers`. All three are nil-safe — unconfigured channels are silently skipped. Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), and `notify_slack` (default false) columns. Discord supports DMs (via user's linked Discord ID from `user_providers`) and channel messages (via `discord_channel_id`). Slack sends to a selected channel (via `slack_channel_id`). Channel messages include `@here` pings (Discord). The UI sends `notify_channels` in the payload; the backend extracts flags per channel.
+- **Notifications:** Multi-channel via `NotificationService` (instantiated by the `alertworker` process only) — dispatches to email (SMTP), Discord (Bot API), and Slack (Bot API). Email configured via `SMTP_HOST/PORT/USER/PASS/FROM` env vars. Discord configured via `DISCORD_BOT_TOKEN` (reuses the OAuth application as a bot). Slack configured via `SLACK_CLIENT_ID`/`SLACK_CLIENT_SECRET`/`SLACK_CALLBACK_URL` env vars — each user installs the bot to their own workspace via OAuth v2, receiving a per-workspace bot token stored encrypted in `slack_installations`. All three are nil-safe — unconfigured channels are silently skipped. Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), and `notify_slack` (default false) columns. Discord supports DMs (via user's linked Discord ID from `user_providers`) and channel messages (via `discord_channel_id`). Slack sends to a selected channel (via `slack_channel_id`). Channel messages include `@here` pings (Discord). The main server and stale checker enqueue alerts into `alert_queue`; the alertworker dequeues and dispatches them.
 - **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. `DATABASE_URL` is constructed by Docker Compose from `POSTGRES_PASSWORD`. No replicas for now — single instance per VM.
-- **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, supports both GET and POST, path is `/api/heartbeat`.
+- **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, POST-only, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
+
+---
+
+## Process Architecture
+
+The system runs as 3 independent processes sharing a PostgreSQL database, plus a rate limiter embedded in the nginx/OpenResty proxy:
+
+### 1. `watchemgo` (main HTTP server)
+
+The user-facing web server. Handles OAuth login, server CRUD, channel pickers, heartbeat recording, and static file serving. On heartbeat, if the monitor was previously `down`, enqueues a `recovery` alert into `alert_queue`. Does **not** instantiate `NotificationService` or dispatch alerts directly.
+
+- **Port:** `PORT` env var (default `8080`)
+- **Metrics port:** `METRICS_PORT` env var (default `9090`) — Prometheus metrics at `/metrics`
+- **Migrations:** Runs `db.RunMigrations()` on startup
+- **Key env vars:** `SESSION_SECRET` (also used by `encrypt.Init()` as fallback), `DATABASE_URL`, `ENCRYPT_KEY` (optional override), OAuth provider credentials (`GOOGLE_*`, `GH_*`, `DISCORD_*`, `SLACK_*`)
+- **Graceful shutdown:** On SIGINT/SIGTERM, shuts down the metrics server, then drains HTTP requests via `srv.Shutdown()`, then closes the DB pool.
+
+### 2. `stalechecker` (`cmd/stalechecker/main.go`)
+
+A headless worker that polls the database for monitors whose `trigger_at` deadline has expired. Marks them as `down` and enqueues `down` alerts into `alert_queue` — all in a single atomic query (`FindMarkStaleAndEnqueueAlerts`). Replaces the former in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers) with a DB-driven polling approach.
+
+- **Poll interval:** `POLL_INTERVAL` env var (default `10s`)
+- **Metrics port:** `METRICS_PORT` env var (default `9100`) — exposes `watchemgo_stale_checks_total`, `watchemgo_alerts_enqueued_total`, `watchemgo_monitor_event_insert_failed_total{event_type="down"}`
+- **Batch size:** 100 monitors per tick, with a 30-second context timeout per tick
+- **Key env vars:** `DATABASE_URL`
+- **Concurrency safe:** Uses `FOR UPDATE SKIP LOCKED` so multiple instances can run without contention
+- **No migrations:** Waits for schema readiness via `db.WaitForReady()` (60s timeout) instead of running migrations itself
+
+### 3. `alertworker` (`cmd/alertworker/main.go`)
+
+A headless worker that consumes the `alert_queue` table and dispatches notifications via `NotificationService` (email, Discord, Slack). This is the **only** process that instantiates `NotificationService` and sends actual alert messages.
+
+- **Poll interval:** `POLL_INTERVAL` env var (default `5s`)
+- **Metrics port:** `METRICS_PORT` env var (default `9200`) — exposes `watchemgo_alerts_processed_total`, `watchemgo_alerts_failed_total`
+- **Batch size:** 10 alerts per tick
+- **Key env vars:** `DATABASE_URL`, `SESSION_SECRET` (for `encrypt.Init()`), `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM`, `DISCORD_BOT_TOKEN`, `SLACK_CLIENT_ID`
+- **Retry logic:** Failed alerts are retried up to `max_retries` times (default 3). Each retry increments `retry_count` and stores the error in `error_detail`. Terminal failures are moved to `alert_history` with status `failed`.
+- **Stale processing recovery:** Each tick runs `ArchiveStaleProcessingFailed` (archives exhausted-retry alerts stuck in `processing` for >5 min) and `ResetStaleProcessingToRetry` (resets retryable alerts stuck in `processing` back to `pending`).
+- **No migrations:** Waits for schema readiness via `db.WaitForReady()` (60s timeout) instead of running migrations itself
+
+### 4. Rate limiter (OpenResty Lua, `nginx/lua/ratelimit.lua`)
+
+Rate limiting runs as a Lua module inside the nginx/OpenResty container — **not a separate process**. The `access_by_lua_block` phase checks a Redis-backed counter before `proxy_pass` forwards the request to watchemgo. Only `/api/heartbeat` is rate limited; all other traffic passes through untouched. Replaces the former standalone Go `ratelimiter` process — eliminates the extra network hop and container.
+
+- **Metrics port:** `9300` (hardcoded in `nginx.conf`) — exposes `watchemgo_ratelimit_checks_total`, `watchemgo_ratelimit_exceeded_total`, `watchemgo_ratelimit_forwarded_total`
+- **Redis:** `REDIS_URL` env var on the nginx container. **Required** — no code-level default. Nginx startup fails if missing or malformed. Local dev sources it from the top-level `.env` file (interpolated by `docker-compose.yml`); CI/CD sources it from GitHub Actions repo variable `vars.REDIS_URL` (injected in `.github/workflows/utilities.yml`). Reference value: `redis://redis:6379/0`. See `.env.example`.
+- **Rate limit:** `RATE_LIMIT` env var on the nginx container. **Required** — no code-level default. Nginx startup fails if missing or invalid. Local dev sources it from the top-level `.env` file; CI/CD sources it from GitHub Actions repo variable `vars.RATE_LIMIT`. Reference value: `10` (requests per minute per API key). See `.env.example`.
+- **Key hashing:** Bearer tokens are SHA-256 hashed — stored as Redis keys `rl:<sha256_hex>` with 60-second TTL. Raw API keys never touch Redis.
+- **Atomic increment:** Redis-side Lua script (`INCR` + `EXPIRE`) ensures the key always gets a TTL, even if nginx crashes between operations. No cleanup goroutine needed — Redis TTL handles expiration natively.
+- **Fail-open:** On Redis connect or eval error, the request is forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues).
+- **Connection pooling:** `lua-resty-redis` cosocket keepalive pool — no per-request connect overhead.
+- **Per-VM scope:** Each VM currently runs its own Redis instance, so rate limits apply per-VM only. Consolidating to a shared Redis for cross-VM enforcement is a future PR.
+
+### Shared Worker Scaffolding (`workerutil/workerutil.go`)
+
+Both `stalechecker` and `alertworker` use the `workerutil.Run()` function, which provides the common lifecycle: environment validation (`DATABASE_URL` required), DB connection, schema readiness wait, metrics server startup, signal handling (SIGINT/SIGTERM), and the ticker loop. Each worker supplies a `Config` with its name, default poll interval, default metrics port, and a `Setup` function that returns the per-tick callback.
 
 ---
 
 ## Database Schema
 
-Four tables, defined in `backend_go/db/migrations/`:
+Eight active tables (plus one deprecated), defined in `backend_go/db/migrations/`:
 
 ### `users` — created on first OAuth login
 
@@ -55,7 +111,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `user_id` | `UUID` (FK → `users.id`, CASCADE) | Owner |
 | `name` | `TEXT NOT NULL` | Human label (e.g. "prod-api", "db-replica-2") |
 | `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds |
-| `grace_period` | `INTEGER` (default 3) | Additional missed intervals tolerated after the first (total window = `interval_sec * (grace_period + 1)`) |
+| `grace_period` | `INTEGER` (default 3) | Additional missed intervals tolerated after the first. Total window = `interval_sec + LEAST(interval_sec * grace_period, 3600)` — the grace portion is capped at 1 hour so long-interval monitors aren't silent for days. |
 | `status` | `TEXT` (default `'pending'`, CHECK constraint) | `pending` / `active` / `down` / `paused` |
 | `notify_email` | `BOOLEAN` (default `true`) | Send email alerts for this monitor (down + recovery) |
 | `notify_discord` | `BOOLEAN` (default `false`) | Send Discord alerts for this monitor (down + recovery) |
@@ -64,11 +120,65 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `slack_channel_id` | `TEXT` (nullable) | Slack channel ID for alerts. Required when `notify_slack` is true. |
 | `slack_workspace_id` | `TEXT` (nullable) | Slack workspace (team) ID. Links to `slack_installations.team_id` for per-workspace bot token lookup. |
 | `last_ping_at` | `TIMESTAMPTZ` | Timestamp of most recent heartbeat |
+| `trigger_at` | `TIMESTAMPTZ` (nullable) | Computed stale-check deadline: `last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. Updated on heartbeat and monitor config changes. Polled by the stale checker process. |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
 
-Indexes: `idx_monitors_user_id` on `monitors(user_id)` for per-user lookups, `idx_monitors_api_key` on `monitors(api_key)` for heartbeat lookups.
+Indexes: `idx_monitors_user_id` on `monitors(user_id)` for per-user lookups, `idx_monitors_api_key` on `monitors(api_key)` for heartbeat lookups, partial index on `trigger_at` for efficient stale-check polling by the stale checker process.
 
 Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rotate` just regenerates the API key without changing the monitor's identity.
+
+### `alert_queue` — in-flight alert notifications (pending/processing only)
+
+| Column | Type | Purpose |
+|---|---|---|
+| `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
+| `monitor_id` | `UUID` (FK → `monitors.id`, CASCADE) | The monitor this alert is for |
+| `alert_type` | `TEXT NOT NULL` | `"down"` or `"recovery"` |
+| `status` | `TEXT NOT NULL` (default `'pending'`) | `pending` / `processing` (terminal states move to `alert_history`) |
+| `retry_count` | `INTEGER` (default 0) | Current retry attempt |
+| `max_retries` | `INTEGER` (default 3) | Maximum retry attempts before marking failed |
+| `error_detail` | `TEXT` (nullable) | Error message from last failed attempt |
+| `created_at` | `TIMESTAMPTZ` | When the alert was enqueued |
+| `processed_at` | `TIMESTAMPTZ` (nullable) | When the alert entered its current `processing` attempt (set by `DequeueAlerts`, cleared by `RetryAlert`); used by the stale-processing recovery to detect rows stuck in `processing` |
+
+- **Partial index:** On `created_at` where `status IN ('pending', 'processing')` for efficient polling by the alert worker.
+- **Producers:** The stale checker enqueues "down" alerts; the heartbeat handler enqueues "recovery" alerts.
+- **Consumer:** The alert worker process polls for pending alerts, dispatches notifications via `NotificationService`, then atomically moves the row to `alert_history` as `completed` or `failed`. Retryable failures stay in `alert_queue` with incremented `retry_count`.
+
+### `alert_history` — completed and permanently failed alerts
+
+| Column | Type | Purpose |
+|---|---|---|
+| `id` | `UUID` (PK) | Original alert ID (from `alert_queue`) |
+| `monitor_id` | `UUID NOT NULL` | The monitor this alert was for (no FK — survives monitor deletion) |
+| `alert_type` | `TEXT NOT NULL` | `"down"` or `"recovery"` |
+| `status` | `TEXT NOT NULL` | `"completed"` or `"failed"` |
+| `retry_count` | `INTEGER` | Final retry count |
+| `max_retries` | `INTEGER` | Maximum retry attempts |
+| `error_detail` | `TEXT` (nullable) | Error message from last failed attempt |
+| `created_at` | `TIMESTAMPTZ` | When the alert was originally enqueued |
+| `processed_at` | `TIMESTAMPTZ` (nullable) | When the alert reached its terminal state |
+| `moved_at` | `TIMESTAMPTZ` | When the row was moved from `alert_queue` |
+
+- **Indexes:** `(monitor_id, created_at DESC)` for per-monitor history, `(alert_type, created_at DESC)` for filtering by type.
+- **No FK on `monitor_id`:** History is preserved even when monitors are deleted.
+- **Retention:** Cleanup/retention of `alert_history` is a future concern (tracked separately).
+
+### `monitor_events` — per-monitor state-transition log
+
+| Column | Type | Purpose |
+|---|---|---|
+| `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
+| `monitor_id` | `UUID` (FK → `monitors.id`, CASCADE) | The monitor this event belongs to |
+| `event_type` | `TEXT NOT NULL` (CHECK in `'first_ping'`, `'down'`, `'recovery'`) | Kind of state transition |
+| `occurred_at` | `TIMESTAMPTZ NOT NULL` (default `now()`) | When the transition happened |
+
+- **Index:** `(monitor_id, occurred_at DESC)` — matches the per-monitor newest-first read pattern.
+- **Cascade on monitor delete:** events disappear with their monitor (unlike `alert_history`, which deliberately survives).
+- **Producers:** heartbeat handler inserts `first_ping` (on `pending → active`) and `recovery` (on `down → active`); stalechecker batch-inserts `down` rows after marking monitors stale.
+- **Write semantics:** non-transactional with the operation that produced them. If the event insert fails, the heartbeat / status flip is preserved and the failure is logged. Losing a log row is preferable to rolling back the user-visible state change.
+- **Backfill:** migration 000012 seeds `first_ping` for every existing monitor with `last_ping_at`. No synthetic `down` row for currently-down monitors — `trigger_at` is the stale-check deadline (not the actual transition moment) and `last_ping_at + interval` is also approximate, so seeding either would mislead the analytics page. Pre-existing down monitors get their first event row at the next real recovery or re-down.
+- **Retention:** Cleanup/retention of `monitor_events` is a future concern (tracked separately). Storage scales with state-transition incidents rather than traffic, but a flapping monitor (frequent down↔recovery cycles) will still grow the table over time.
 
 ### `slack_installations` — per-workspace Slack bot installations
 
@@ -84,6 +194,10 @@ Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rota
 - **Unique constraint:** `(user_id, team_id)` — one installation per workspace per user
 - **Multi-workspace:** A single user can install the bot in multiple Slack workspaces. Each workspace gets its own bot token. The `GetUserNotificationInfo` query joins `slack_installations` via `monitors.slack_workspace_id` to look up the correct per-workspace token for alerts.
 - **Migration 000008:** Migrated existing Slack data from `user_providers` (provider=`slack`) into this table, then removed Slack entries from `user_providers`.
+
+### `rate_limits` — deprecated (migration 000012)
+
+> **Note:** This table is no longer used. The ratelimiter process was migrated from Postgres to Redis. The table remains in the schema because the migration has already been applied in production.
 
 ### Multi-Server Per User
 
@@ -144,7 +258,7 @@ Layer 4: Key rotation via API         → limit exposure window
 ### Heartbeat (Bearer token auth — external servers call this)
 
 ```
-GET/POST  /api/heartbeat    Record a heartbeat (Authorization: Bearer <api_key>)
+POST  /api/heartbeat    Record a heartbeat (Authorization: Bearer <api_key>)
 ```
 
 - Authenticated via `Authorization: Bearer <api_key>` header
@@ -161,6 +275,19 @@ PUT       /api/servers/{id}          Update server config (name, interval)
 DELETE    /api/servers/{id}          Unregister a server
 POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ```
+
+### Monitor Events (Authenticated — requires OAuth session)
+
+```
+GET       /api/servers/{id}/events?limit=N&before=T&before_id=U    List state-transition events for a monitor (newest first)
+```
+
+- `limit` defaults to 50 when omitted; otherwise must be between 1 and 200 inclusive — out-of-range or non-numeric values return 400.
+- The cursor is the tuple `(before, before_id)`: `before` is an RFC3339 timestamp, `before_id` is the row's UUID. Both must be supplied together — pass the previous response's `next_before` and `next_before_id` to fetch the next page. The tuple cursor avoids dropping rows when two events share the same `occurred_at`.
+- Response shape: `{"events": [{"id", "event_type", "occurred_at"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
+- `event_type` is one of `first_ping`, `down`, `recovery`.
+- Ownership enforced at the query layer via `JOIN monitors ON user_id` — non-owners receive an empty page rather than 404 to avoid leaking monitor existence.
+- `next_before` and `next_before_id` are both `null` when fewer than `limit` rows are returned (end of stream).
 
 ### Account Providers (Authenticated — requires OAuth session)
 
@@ -205,7 +332,7 @@ GET       /api/config                Public config (discord_client_id, slack_cli
 - All routes require a valid session cookie (from existing OAuth flow)
 - Users can only access their own servers (filter by UserID from session)
 - `GET /api/servers` returns a paginated envelope: `{ servers: [...], total: N, page: N, per_page: 5, monitor_count: N, monitor_limit: N|null }`. Defaults to page 1 if `?page` is omitted. Supports `?sort=` with values: `created` (default, newest first), `name` (A-Z), `status` (down first). Invalid sort values default to `created`. Supports `?search=` for case-insensitive substring matching on monitor name (empty string returns all). The search parameter is trimmed of whitespace. Implemented as 3 separate sqlc queries (one per sort order) dispatched by the handler, each with an optional search filter via SQL `ILIKE`. `monitor_count` is the user's total monitor count (unfiltered by search) and `monitor_limit` is their cap (null = unlimited). These are fetched via the read-only `GetMonitorUsage` query.
-- **Ownership enforced at query level:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = ?` in the WHERE clause, so the database itself prevents cross-user access even if a handler has a bug. `DeleteMonitor` returns rows affected so the handler can return 404 when nothing matched (wrong ID or wrong owner). `UpdateMonitorStatus` is intentionally unscoped — it's used by the per-monitor stale timer as a system action, not a user request.
+- **Ownership enforced at query level:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = ?` in the WHERE clause, so the database itself prevents cross-user access even if a handler has a bug. `DeleteMonitor` returns rows affected so the handler can return 404 when nothing matched (wrong ID or wrong owner). `FindMarkStaleAndEnqueueAlerts` is intentionally unscoped — it's used by the stale checker process as a system action, not a user request.
 - **Per-user monitor limit:** `POST /api/servers` checks `users.monitor_limit` before creating a monitor. NULL = unlimited (grandfathered existing users), default 5 for new users. The limit check and INSERT are wrapped in a single transaction. `CheckMonitorLimit` uses a correlated subquery with `FOR UPDATE OF u` to lock the user row, serializing concurrent creates and preventing TOCTOU races. Returns 403 "monitor limit reached" if at or over the limit.
 
 ---
@@ -214,10 +341,19 @@ GET       /api/config                Public config (discord_client_id, slack_cli
 
 ```
 backend_go/
-├── main.go                  # Route registration (Go 1.22+ ServeMux), OAuth callback with user upsert, readiness probe
+├── main.go                  # Route registration (Go 1.22+ ServeMux), OAuth callback with user upsert, readiness probe, metrics on :9090
 ├── cmd/
-│   └── smoketest/
-│       └── main.go          # Post-deployment smoke test binary (13 endpoint checks)
+│   ├── smoketest/
+│   │   └── main.go          # Post-deployment smoke test binary (15 endpoint checks)
+│   ├── stalechecker/
+│   │   └── main.go          # DB-driven stale monitor checker — polls for expired trigger_at, marks "down", enqueues alerts. Metrics on :9100
+│   └── alertworker/
+│       └── main.go          # Alert queue consumer — dispatches notifications via NotificationService (email/Discord/Slack). Metrics on :9200
+├── workerutil/
+│   └── workerutil.go        # Shared worker scaffolding (DB connect, schema readiness wait, ticker loop, signal handling, metrics server)
+├── metrics/
+│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alerts_enqueue_failed_total, monitor_event_insert_failed_total). Rate-limit metrics live in nginx/lua/metrics.lua
+│   └── server.go            # Dedicated Prometheus /metrics HTTP server (ServeMetrics)
 ├── auth/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord)
 │   ├── middleware.go         # RequireUser middleware, SessionUser type, UserFromContext
@@ -226,9 +362,18 @@ backend_go/
 │   ├── encrypt.go           # AES-256-GCM encrypt/decrypt with TTL + DecryptNoTTL for OAuth tokens
 │   └── encrypt_test.go      # Encrypt/decrypt round-trip, expiry, tampering, no-TTL tests
 ├── db/
-│   ├── pool.go              # pgxpool.Pool connection helper
+│   ├── pool.go              # pgxpool.Pool connection helper + WaitForReady (schema readiness polling for workers)
 │   ├── migrate.go           # Embedded migrations via golang-migrate
-│   ├── migrations/          # SQL migration files
+│   ├── migrations/          # SQL migration files (000001-000012)
+│   │   ├── ...
+│   │   ├── 000009_alert_queue_and_trigger.{up,down}.sql  # trigger_at column + alert_queue table
+│   │   └── 000010_alert_history.{up,down}.sql            # alert_history table
+│   ├── queries/             # SQL query files for sqlc codegen
+│   │   ├── monitors.sql     # Monitor CRUD, stale detection (FindMarkStaleAndEnqueueAlerts), heartbeat, usage
+│   │   ├── alert_queue.sql  # Alert queue operations (enqueue, dequeue, complete, retry, fail, stale recovery)
+│   │   ├── users.sql        # User queries
+│   │   ├── user_providers.sql  # Provider linking queries
+│   │   └── slack_installations.sql  # Slack workspace queries
 │   └── sqlc/                # Generated query code (models, queries)
 ├── notify/
 │   ├── notify.go            # Alerter interface (SendDownAlert, SendRecoveryAlert)
@@ -238,16 +383,14 @@ backend_go/
 │   ├── discord_test.go      # Discord alerter + client unit tests
 │   ├── slack.go             # SlackAlerter (channel alerts with per-workspace bot tokens), SlackClient (channel listing)
 │   ├── slack_test.go        # Slack alerter + client unit tests
-│   ├── service.go           # NotificationService — dispatches to email + Discord + Slack
+│   ├── service.go           # NotificationService — dispatches to email + Discord + Slack (instantiated by alertworker only)
 │   ├── service_test.go      # NotificationService unit tests
 │   └── testmain_test.go     # TestMain — initializes encrypt for notify tests
 ├── handlers/
 │   ├── servers.go           # Server CRUD + key rotation (ServerHandler struct, Querier interface)
 │   ├── servers_test.go      # Handler unit tests (mock Querier)
-│   ├── heartbeat.go         # Heartbeat endpoint (HeartbeatHandler, HeartbeatQuerier interface, recovery alerts)
-│   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier, recovery alert tests)
-│   ├── timers.go            # Per-monitor stale timers (StaleTimerManager, TimerQuerier interface, down alerts)
-│   ├── timers_test.go       # Timer manager unit tests (fire, reset, cancel, retry, concurrency, alerts)
+│   ├── heartbeat.go         # Heartbeat endpoint (HeartbeatHandler, HeartbeatQuerier interface, recovery alert enqueueing)
+│   ├── heartbeat_test.go    # Heartbeat handler unit tests (mock HeartbeatQuerier, recovery alert enqueueing tests)
 │   ├── providers.go         # Account provider management (ProviderHandler, list/unlink providers)
 │   ├── providers_test.go    # Provider handler unit tests (list, unlink, last-provider guard, disambiguation)
 │   ├── discord.go           # Discord channel picker (DiscordHandler, token storage/refresh, user guild filtering, per-user cache)
@@ -287,32 +430,48 @@ pending  ──(first heartbeat)──►  active  ──(missed heartbeats)─�
 
 - `pending`: registered but never pinged — no alerts fire
 - `active`: heartbeats arriving on time
-- `down`: missed heartbeat window (`interval_sec * (grace_period + 1)` seconds after last ping) — alerts fire. The first interval is the normal heartbeat window; `grace_period` is the number of additional missed intervals tolerated.
+- `down`: missed heartbeat window (`interval_sec + LEAST(interval_sec * grace_period, 3600)` seconds after last ping) — alerts fire. The first interval is the normal heartbeat window; `grace_period` is the number of additional missed intervals tolerated, with the grace portion capped at 1 hour.
 - `paused`: user manually paused monitoring — no alerts fire
 
 ---
 
-## Per-Monitor Stale Timers
+## DB-Driven Stale Checking & Alert Queue
 
-`StaleTimerManager` in `handlers/timers.go` maintains a per-monitor `time.AfterFunc` timer that fires when a monitor's heartbeat window expires:
+Monitoring logic is decoupled from the main HTTP server into two separate DB-driven processes:
 
-- **Deadline formula:** `interval_sec * (grace_period + 1)` seconds after `last_ping_at`. The first interval is the normal heartbeat window; `grace_period` is the number of additional missed intervals tolerated. Example: interval=60s, grace=3 → deadline is 240s (4 minutes) after last ping.
-- **Timer lifecycle:**
-  - **Scheduled on heartbeat:** `Ping` handler calls `ScheduleOrReset` with the full deadline after `RecordHeartbeat` updates `last_ping_at`.
-  - **Rescheduled on update:** `Update` handler recalculates remaining time from the current `last_ping_at` with the new interval/grace values.
-  - **Cancelled on delete:** `Delete` handler calls `Cancel` to remove the timer.
-  - **Hydrated on startup:** `LoadExisting` queries `GetActiveMonitorsWithPing` and schedules timers for all active monitors. Already-stale monitors fire immediately (duration ≤ 0).
-- **On expiry:** Calls `UpdateMonitorStatus` to transition to `"down"`, passing `LastPingAt` for the TOCTOU race guard (prevents overwriting a heartbeat that arrived between the timer firing and the status update). If the DB call fails, retries up to 3 times with 30s backoff; a heartbeat arriving between retries cancels the retry.
-- **Recovery:** Handled by the heartbeat endpoint — `RecordHeartbeat` transitions `down` → `active` on the next ping, and a new timer is scheduled.
-- **Alerts:** On expiry, down alerts are dispatched via `NotificationService` to all enabled channels (email if `notify_email = true`, Discord if `notify_discord = true`, Slack if `notify_slack = true`). On recovery (next heartbeat after down), recovery alerts are sent. Alerts are best-effort — errors are logged but not retried.
+### Stale Checker (`cmd/stalechecker/main.go`)
 
-**Graceful shutdown:** On SIGINT/SIGTERM, `timerMgr.StopAll()` cancels all timers and prevents new ones from being scheduled, then `srv.Shutdown()` drains HTTP requests, then `pool.Close()` releases DB connections.
+Replaces the in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers). Uses a DB-driven polling approach instead of in-memory timers.
+
+- **Deadline formula:** `trigger_at = last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. The first interval is the normal heartbeat window; `grace_period` is the number of additional missed intervals tolerated, with the grace portion capped at 1 hour to keep long-interval monitors from being silent for days. Examples: interval=60s, grace=3 → 240s (cap not hit); interval=86400s (24h), grace=3 → 90000s (25h after last ping; grace capped at 1h, was 96h pre-cap).
+- **`trigger_at` lifecycle:**
+  - **Updated on heartbeat:** `RecordHeartbeat` recalculates `trigger_at` after updating `last_ping_at`.
+  - **Updated on config change:** `UpdateMonitor` recalculates `trigger_at` when interval or grace period changes.
+  - **Polled by stale checker:** Every `POLL_INTERVAL` (default 10s), queries for monitors where `trigger_at < NOW()` and `status = 'active'`.
+- **On detection:** `FindMarkStaleAndEnqueueAlerts` atomically marks stale monitors as `"down"` and enqueues `"down"` alerts in a single CTE query. The `UPDATE` uses `FROM (SELECT ... FOR UPDATE SKIP LOCKED LIMIT @batch_size)` to select candidates; the `FOR UPDATE SKIP LOCKED` pattern allows multiple stalechecker instances to run concurrently without contention. The outer UPDATE re-checks `trigger_at < now()` as a TOCTOU guard against races with incoming heartbeats. A second CTE inserts the corresponding `"down"` alerts into `alert_queue` from the marked rows.
+- **Batch size:** Configurable, default 100 (set in `cmd/stalechecker/main.go`). Each poll tick processes up to one batch. A 30-second context timeout bounds each tick.
+- **Recovery:** Handled by the heartbeat endpoint — `RecordHeartbeat` transitions `down` → `active` on the next ping and enqueues a "recovery" alert.
+- **Metrics:** Exposes `watchemgo_stale_checks_total`, `watchemgo_alerts_enqueued_total`, and `watchemgo_monitor_event_insert_failed_total{event_type="down"}` on `METRICS_PORT` (default 9100). The last counter increments by `len(ids)` when `BatchInsertDownEvents` fails — reflecting rows lost rather than call failures, since the status flip and alert enqueue have already committed.
+
+### Alert Worker (`cmd/alertworker/main.go`)
+
+Consumes the `alert_queue` table and dispatches notifications via `NotificationService` (email/Discord/Slack).
+
+- **Polling:** Every `POLL_INTERVAL` (default 5s), `DequeueAlerts` atomically claims a batch of pending alerts using `FOR UPDATE SKIP LOCKED`, allowing multiple alertworker instances to run concurrently without contention.
+- **Dispatch:** Uses `NotificationService` to send alerts to all enabled channels per monitor (`notify_email`, `notify_discord`, `notify_slack`).
+- **Retries:** Failed alerts are retried up to `max_retries` times via `RetryAlert`. After exhausting retries, moved to `alert_history` via `FailAlertFinal`.
+- **Archival:** Completed alerts are atomically moved from `alert_queue` to `alert_history` via CTE (`DELETE ... RETURNING` + `INSERT`). This keeps `alert_queue` small.
+- **Stale processing recovery:** Each tick runs two cleanup queries before dequeuing new work: `ArchiveStaleProcessingFailed` archives alerts stuck in `processing` for >5 minutes that have exhausted retries to `alert_history` as `failed`. `ResetStaleProcessingToRetry` resets alerts stuck in `processing` for >5 minutes that still have retries left back to `pending` for another attempt. Both use `FOR UPDATE SKIP LOCKED`.
+- **Metrics:** Exposes `watchemgo_alerts_processed_total` and `watchemgo_alerts_failed_total` on `METRICS_PORT` (default 9200).
+- **Env vars:** SMTP, Discord, and Slack configuration env vars are consumed by the alert worker (moved from main.go).
+
+**Graceful shutdown:** On SIGINT/SIGTERM, the HTTP server calls `srv.Shutdown()` to drain requests, then `pool.Close()` releases DB connections. The stale checker and alert worker processes handle their own graceful shutdown independently.
 
 ---
 
 ## Notifications
 
-Alerts are dispatched by `NotificationService` (in `notify/service.go`) to all configured channels. Each channel is independently nil-safe — if the alerter is not configured, that channel is silently skipped. Delivery is best-effort: errors are logged but not retried.
+Alerts are dispatched by `NotificationService` (in `notify/service.go`) to all configured channels. `NotificationService` is instantiated **only** by the `alertworker` process — the main HTTP server and stale checker do not send alerts directly; they enqueue alerts into `alert_queue` for the alertworker to consume. Each channel is independently nil-safe — if the alerter is not configured, that channel is silently skipped. Delivery errors are retried up to `max_retries` times via the alert queue (see Alert Worker above). After exhausting retries, the alert is moved to `alert_history` with status `failed`.
 
 ### Email (SMTP)
 
@@ -330,7 +489,7 @@ Implemented via `DiscordAlerter` using the Discord Bot API v10. Configured via `
 - **DM mode (default):** If `discord_channel_id` is NULL, opens a DM channel with the user's linked Discord ID (from `user_providers`).
 - **Channel mode:** If `discord_channel_id` is set, sends to that channel with an `@here` ping prefix.
 - Only sent if the monitor's `notify_discord` column is `true` (default false).
-- `GetUserNotificationInfo` (replaces `GetUserEmailByMonitorID`) joins users + monitors + user_providers to fetch all notification context in one query.
+- `GetUserNotificationInfo` (replaces `GetUserEmailByMonitorID`) joins users + monitors + user_providers + slack_installations to fetch all notification context in one query.
 
 ### Discord Channel Picker
 
@@ -359,8 +518,9 @@ Implemented via `SlackAlerter` using the Slack Bot API. Unlike Discord (single g
 
 ### Alert Dispatch
 
-- **Down alerts:** Sent by `StaleTimerManager` when a monitor's heartbeat window expires.
-- **Recovery alerts:** Sent by `HeartbeatHandler` when a previously-down monitor receives a heartbeat. `RecordHeartbeat` uses a CTE to capture `previous_status` before the UPDATE.
+- **Down alerts:** Enqueued by the stale checker when a monitor's `trigger_at` expires. Dispatched by the alert worker.
+- **Recovery alerts:** Enqueued by the heartbeat handler when a previously-down monitor receives a heartbeat. `RecordHeartbeat` uses `UPDATE ... FROM (subquery)` to capture `previous_status` before the UPDATE. Dispatched by the alert worker.
+- **Retries:** Failed alerts are retried up to `max_retries` times by the alert worker. Each retry increments `retry_count` and stores the error in `error_detail`. Once retries are exhausted, the alert is moved to `alert_history` with status `failed`.
 
 ---
 

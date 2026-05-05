@@ -19,6 +19,9 @@ on:
         required: false
         type: boolean
         default: true
+      environment_name:
+        required: true
+        type: string
     secrets:
       VM_IP:
         required: true
@@ -74,6 +77,7 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment_name }}
 
     steps:
       - name: Set image names
@@ -119,9 +123,11 @@ jobs:
               done
             fi
 
-            # Stop and remove app + nginx only (NOT postgres)
+            # Stop and remove app + nginx + workers only (NOT postgres)
             docker stop nginx watchemgo || true
             docker rm nginx watchemgo || true
+            docker stop stalechecker alertworker || true
+            docker rm stalechecker alertworker || true
 
             # Run app container
             docker run -d \
@@ -140,6 +146,52 @@ jobs:
               -e "DISCORD_CLIENT_SECRET=${{ secrets.DISCORD_CLIENT_SECRET }}" \
               -e "DISCORD_CALLBACK_URL=${{ secrets.DISCORD_CALLBACK_URL }}" \
               -e "SESSION_SECRET=${{ secrets.SESSION_SECRET }}" \
+              -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
+              -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
+              -e "SLACK_CLIENT_SECRET=${{ secrets.SLACK_CLIENT_SECRET }}" \
+              -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
+              ${{ env.APP_IMAGE }}
+
+            # Start Redis for rate limiter (only if not already running)
+            if ! docker ps -q -f name=^redis$ | grep -q .; then
+              docker run -d \
+                --name redis \
+                --restart always \
+                --network watchemgo-net \
+                --memory 128m \
+                redis:7-alpine
+            fi
+
+            # Run nginx (OpenResty) container with rate limiting
+            docker run -d \
+              --name nginx \
+              --restart always \
+              --network watchemgo-net \
+              -p 80:80 \
+              -p 443:443 \
+              -p 9300:9300 \
+              --memory 128m \
+              -v /etc/letsencrypt:/etc/letsencrypt:ro \
+              -e "REDIS_URL=${{ vars.REDIS_URL }}" \
+              -e "RATE_LIMIT=${{ vars.RATE_LIMIT }}" \
+              ${{ env.NGINX_IMAGE }}
+
+            # Run stale checker container
+            docker run -d \
+              --name stalechecker \
+              --restart always \
+              --network watchemgo-net \
+              -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+              -e "POLL_INTERVAL=10s" \
+              ${{ env.APP_IMAGE }} ./stalechecker
+
+            # Run alert worker container
+            docker run -d \
+              --name alertworker \
+              --restart always \
+              --network watchemgo-net \
+              -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+              -e "SESSION_SECRET=${{ secrets.SESSION_SECRET }}" \
               -e "SMTP_HOST=${{ secrets.SMTP_HOST }}" \
               -e "SMTP_PORT=${{ secrets.SMTP_PORT }}" \
               -e "SMTP_USER=${{ secrets.SMTP_USER }}" \
@@ -147,19 +199,8 @@ jobs:
               -e "SMTP_FROM=${{ secrets.SMTP_FROM }}" \
               -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
               -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
-              -e "SLACK_CLIENT_SECRET=${{ secrets.SLACK_CLIENT_SECRET }}" \
-              -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
-              ${{ env.APP_IMAGE }}
-
-            # Run nginx container
-            docker run -d \
-              --name nginx \
-              --restart always \
-              --network watchemgo-net \
-              -p 80:80 \
-              -p 443:443 \
-              -v /etc/letsencrypt:/etc/letsencrypt:ro \
-              ${{ env.NGINX_IMAGE }}
+              -e "POLL_INTERVAL=5s" \
+              ${{ env.APP_IMAGE }} ./alertworker
 
             # Clean up old images (runs after containers start so current images are protected)
             docker image prune -f
@@ -185,23 +226,26 @@ jobs:
             # Allow established/related connections (required for return traffic)
             sudo iptables -A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 
-            # Allow Docker bridge/internal networks to reach monitoring ports
-            sudo iptables -A DOCKER-USER -s 172.16.0.0/12 -p tcp -m multiport --dports 9090,9091,3000 -j RETURN
+            # Allow Docker bridge/internal networks to reach monitoring/metrics ports
+            sudo iptables -A DOCKER-USER -s 172.16.0.0/12 -p tcp -m multiport --dports 9090,9091,9100,9200,9300,3000 -j RETURN
 
-            # Allow this VM's own IP to reach monitoring ports
-            sudo iptables -A DOCKER-USER -s ${{ secrets.VM_IP }} -p tcp -m multiport --dports 9090,9091,3000 -j RETURN
+            # Allow this VM's own IP to reach monitoring/metrics ports
+            sudo iptables -A DOCKER-USER -s ${{ secrets.VM_IP }} -p tcp -m multiport --dports 9090,9091,9100,9200,9300,3000 -j RETURN
 
             # Allow the monitoring VM (Prometheus) to scrape this VM's metrics
             if [ -n "${{ secrets.MONITORING_VM_IP }}" ]; then
-              sudo iptables -A DOCKER-USER -s ${{ secrets.MONITORING_VM_IP }} -p tcp --dport 9090 -j RETURN
+              sudo iptables -A DOCKER-USER -s ${{ secrets.MONITORING_VM_IP }} -p tcp -m multiport --dports 9090,9100,9200,9300 -j RETURN
             fi
 
             # Allow localhost
-            sudo iptables -A DOCKER-USER -s 127.0.0.0/8 -p tcp -m multiport --dports 9090,9091,3000 -j RETURN
+            sudo iptables -A DOCKER-USER -s 127.0.0.0/8 -p tcp -m multiport --dports 9090,9091,9100,9200,9300,3000 -j RETURN
 
-            # DROP all other traffic to monitoring ports
+            # DROP all other traffic to monitoring/metrics ports
             sudo iptables -A DOCKER-USER -p tcp --dport 9090 -j DROP
             sudo iptables -A DOCKER-USER -p tcp --dport 9091 -j DROP
+            sudo iptables -A DOCKER-USER -p tcp --dport 9100 -j DROP
+            sudo iptables -A DOCKER-USER -p tcp --dport 9200 -j DROP
+            sudo iptables -A DOCKER-USER -p tcp --dport 9300 -j DROP
             sudo iptables -A DOCKER-USER -p tcp --dport 3000 -j DROP
 
             # RETURN for all non-monitoring traffic (don't break other containers)
@@ -210,6 +254,9 @@ jobs:
             # --- UFW supplementary rules (defense in depth) ---
             sudo ufw deny 9090/tcp comment "metrics-deny-public" 2>/dev/null || true
             sudo ufw deny 9091/tcp comment "prometheus-deny-public" 2>/dev/null || true
+            sudo ufw deny 9100/tcp comment "stalechecker-metrics-deny-public" 2>/dev/null || true
+            sudo ufw deny 9200/tcp comment "alertworker-metrics-deny-public" 2>/dev/null || true
+            sudo ufw deny 9300/tcp comment "ratelimiter-metrics-deny-public" 2>/dev/null || true
             sudo ufw deny 3000/tcp comment "grafana-deny-public" 2>/dev/null || true
 
             echo "Firewall rules applied:"
@@ -284,6 +331,10 @@ jobs:
               --network watchemgo-net \
               -e "SMOKE_BASE_URL=http://watchemgo:8080" \
               -e "SMOKE_METRICS_URL=http://watchemgo:9090" \
+              -e "SMOKE_STALECHECKER_URL=http://stalechecker:9100" \
+              -e "SMOKE_ALERTWORKER_URL=http://alertworker:9200" \
+              -e "SMOKE_NGINX_URL=https://nginx" \
+              -e "SMOKE_NGINX_METRICS_URL=http://nginx:9300" \
               ${{ env.APP_IMAGE }} ./smoketest
 
       - name: Rollback on failure
@@ -306,6 +357,8 @@ jobs:
 
             docker stop nginx watchemgo || true
             docker rm nginx watchemgo || true
+            docker stop stalechecker alertworker || true
+            docker rm stalechecker alertworker || true
 
             docker run -d \
               --name watchemgo \
@@ -323,13 +376,21 @@ jobs:
               -e "DISCORD_CLIENT_SECRET=${{ secrets.DISCORD_CLIENT_SECRET }}" \
               -e "DISCORD_CALLBACK_URL=${{ secrets.DISCORD_CALLBACK_URL }}" \
               -e "SESSION_SECRET=${{ secrets.SESSION_SECRET }}" \
-              -e "SMTP_HOST=${{ secrets.SMTP_HOST }}" \
-              -e "SMTP_PORT=${{ secrets.SMTP_PORT }}" \
-              -e "SMTP_USER=${{ secrets.SMTP_USER }}" \
-              -e "SMTP_PASS=${{ secrets.SMTP_PASS }}" \
-              -e "SMTP_FROM=${{ secrets.SMTP_FROM }}" \
               -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
+              -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
+              -e "SLACK_CLIENT_SECRET=${{ secrets.SLACK_CLIENT_SECRET }}" \
+              -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
               "$PREV_APP"
+
+            # Start Redis for rate limiter (only if not already running)
+            if ! docker ps -q -f name=^redis$ | grep -q .; then
+              docker run -d \
+                --name redis \
+                --restart always \
+                --network watchemgo-net \
+                --memory 128m \
+                redis:7-alpine
+            fi
 
             docker run -d \
               --name nginx \
@@ -337,8 +398,35 @@ jobs:
               --network watchemgo-net \
               -p 80:80 \
               -p 443:443 \
+              -p 9300:9300 \
+              --memory 128m \
               -v /etc/letsencrypt:/etc/letsencrypt:ro \
+              -e "REDIS_URL=${{ vars.REDIS_URL }}" \
+              -e "RATE_LIMIT=${{ vars.RATE_LIMIT }}" \
               "$PREV_NGINX"
+
+            docker run -d \
+              --name stalechecker \
+              --restart always \
+              --network watchemgo-net \
+              -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+              -e "POLL_INTERVAL=10s" \
+              "$PREV_APP" ./stalechecker
+
+            docker run -d \
+              --name alertworker \
+              --restart always \
+              --network watchemgo-net \
+              -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+              -e "SESSION_SECRET=${{ secrets.SESSION_SECRET }}" \
+              -e "SMTP_HOST=${{ secrets.SMTP_HOST }}" \
+              -e "SMTP_PORT=${{ secrets.SMTP_PORT }}" \
+              -e "SMTP_USER=${{ secrets.SMTP_USER }}" \
+              -e "SMTP_PASS=${{ secrets.SMTP_PASS }}" \
+              -e "SMTP_FROM=${{ secrets.SMTP_FROM }}" \
+              -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
+              -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
+              "$PREV_APP" ./alertworker
 
             echo "Rollback complete"
             docker ps

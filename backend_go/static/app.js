@@ -11,27 +11,18 @@ let searchDebounce = null;
 let appConfig = {};
 const POLL_INTERVAL = 10000;
 
+function getCsrfToken() {
+  var match = document.cookie.match(new RegExp('(^| )__Host-csrf_token=([^;]+)'));
+  return match ? decodeURIComponent(match[2]) : '';
+}
+
 // ── Initialization ──
 
 async function init() {
   const params = new URLSearchParams(window.location.search);
-  const token = params.get('token');
-
   const linked = params.get('linked');
   const linkError = params.get('link_error');
-
-  if (token) {
-    window.history.replaceState({}, '', '/');
-    document.getElementById('login-status').textContent = 'Verifying...';
-
-    try {
-      const res = await fetch('/auth/verify?token=' + encodeURIComponent(token));
-      if (!res.ok) throw new Error('Token invalid or expired');
-    } catch {
-      document.getElementById('login-status').textContent = 'Login failed — token invalid or expired';
-      return;
-    }
-  }
+  const returnTo = params.get('return_to');
 
   if (linked || linkError) {
     window.history.replaceState({}, '', '/');
@@ -45,11 +36,16 @@ async function init() {
     if (cfgRes.ok) appConfig = await cfgRes.json();
     if (meRes.ok) {
       currentUser = await meRes.json();
-      showDashboard();
-      if (linked) {
-        openSettingsModal();
+      var fetchPromise = showDashboard();
+      if (returnTo === 'monitors') {
+        // User came from the add/edit-monitor modal — re-open it instead
+        // of bouncing to the settings modal. fetchServers() runs from
+        // showDashboard(); reuse its promise instead of fetching again.
+        await reopenPendingMonitorModal(linkError, fetchPromise);
+      } else if (linked) {
+        openSettingsModal('accounts');
       } else if (linkError === 'provider_taken') {
-        openSettingsModal();
+        openSettingsModal('accounts');
         var errEl = document.getElementById('settings-error');
         errEl.textContent = 'That account is already linked to a different user.';
         errEl.classList.add('show');
@@ -77,7 +73,7 @@ function showDashboard() {
 
   document.getElementById('dash-user-name').textContent = currentUser.name || 'User';
   const avatar = document.getElementById('dash-avatar');
-  if (currentUser.avatar_url) {
+  if (currentUser.avatar_url && currentUser.avatar_url.startsWith('https://')) {
     avatar.src = currentUser.avatar_url;
     avatar.style.display = '';
   } else {
@@ -95,7 +91,7 @@ function showDashboard() {
   currentSearch = '';
   document.getElementById('search-input').value = '';
 
-  fetchServers();
+  return fetchServers();
 }
 
 function onSortChange() {
@@ -412,6 +408,7 @@ function renderServerCard(server) {
       '<div class="kebab-wrapper">' +
         '<button class="btn-kebab" onclick="toggleMenu(this)">&#8942;</button>' +
         '<div class="kebab-menu">' +
+          '<button onclick="openAnalytics(this)">Analytics</button>' +
           '<button onclick="openEditModal(this)">Edit</button>' +
           '<button onclick="rotateKey(this)">Rotate Key</button>' +
           '<button class="danger" onclick="openDeleteModal(this)">Delete</button>' +
@@ -419,10 +416,10 @@ function renderServerCard(server) {
       '</div>' +
     '</div>' +
     '<div class="server-details">' +
-      '<span class="server-detail-item"><span class="server-detail-label">Interval:</span> ' + interval + '</span>' +
-      '<span class="server-detail-item"><span class="server-detail-label">Grace:</span> ' + grace + ' missed</span>' +
-      '<span class="server-detail-item"><span class="server-detail-label">Last ping:</span> <span class="last-ping-value">' + lastPing + '</span></span>' +
-      '<span class="server-detail-item"><span class="server-detail-label">Created:</span> ' + created + '</span>' +
+      '<span class="server-detail-item"><span class="server-detail-label">Interval:</span> ' + escapeHTML(interval) + '</span>' +
+      '<span class="server-detail-item"><span class="server-detail-label">Grace:</span> ' + escapeHTML(String(grace)) + ' missed</span>' +
+      '<span class="server-detail-item"><span class="server-detail-label">Last ping:</span> <span class="last-ping-value">' + escapeHTML(lastPing) + '</span></span>' +
+      '<span class="server-detail-item"><span class="server-detail-label">Created:</span> ' + escapeHTML(created) + '</span>' +
       renderNotifyBadges(server) +
     '</div>';
 
@@ -449,12 +446,28 @@ function openAddModal() {
   setSlackChannelID('srv', '');
   toggleDiscordConfig('srv');
   toggleSlackConfig('srv');
+
+  try {
+    var raw = sessionStorage.getItem('wemgo_pending_monitor');
+    var stash = raw ? JSON.parse(raw) : null;
+    if (stash && stash.channel) {
+      var cb = document.getElementById('srv-ch-' + stash.channel);
+      if (cb && !cb.checked) {
+        cb.checked = true;
+        if (stash.channel === 'discord') toggleDiscordConfig('srv');
+        if (stash.channel === 'slack') toggleSlackConfig('srv');
+      }
+      if (stash.name) document.getElementById('srv-name').value = stash.name;
+    }
+  } catch (e) { /* best-effort */ }
+
   document.getElementById('btn-create').disabled = false;
   document.getElementById('modal-overlay').classList.add('show');
 }
 
 function closeModal() {
   document.getElementById('modal-overlay').classList.remove('show');
+  sessionStorage.removeItem('wemgo_pending_monitor');
 }
 
 function onOverlayClick(e) {
@@ -482,7 +495,7 @@ async function submitAddServer() {
   try {
     const res = await fetch('/api/servers', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
       body: JSON.stringify({
         name: name,
         interval_sec: interval,
@@ -506,6 +519,7 @@ async function submitAddServer() {
     }
 
     const server = await res.json();
+    sessionStorage.removeItem('wemgo_pending_monitor');
     fetchServers(1);
     showTokenResult(server);
   } catch (err) {
@@ -529,6 +543,13 @@ function showTokenResult(server) {
 }
 
 // ── Kebab Menu ──
+
+function openAnalytics(btn) {
+  const card = btn.closest('.server-card');
+  if (!card) return;
+  closeAllMenus();
+  window.open('/monitor.html?id=' + encodeURIComponent(card.dataset.id), '_blank', 'noopener');
+}
 
 function toggleMenu(btn) {
   const menu = btn.nextElementSibling;
@@ -597,7 +618,7 @@ async function confirmDeleteServer() {
   btn.textContent = 'Deleting...';
 
   try {
-    const res = await fetch('/api/servers/' + pendingDelete.id, { method: 'DELETE' });
+    const res = await fetch('/api/servers/' + pendingDelete.id, { method: 'DELETE', headers: { 'X-CSRF-Token': getCsrfToken() } });
 
     if (res.status === 401) {
       closeDeleteModal();
@@ -650,7 +671,7 @@ async function confirmRotateKey() {
   btn.textContent = 'Rotating...';
 
   try {
-    const res = await fetch('/api/servers/' + pendingRotate.id + '/rotate', { method: 'POST' });
+    const res = await fetch('/api/servers/' + pendingRotate.id + '/rotate', { method: 'POST', headers: { 'X-CSRF-Token': getCsrfToken() } });
 
     if (res.status === 401) {
       closeRotateConfirmModal();
@@ -712,6 +733,7 @@ function openEditModal(btn) {
 function closeEditModal() {
   document.getElementById('edit-overlay').classList.remove('show');
   pendingEdit = null;
+  sessionStorage.removeItem('wemgo_pending_monitor');
 }
 
 function onEditOverlayClick(e) {
@@ -740,7 +762,7 @@ async function submitEditServer() {
 
     const res = await fetch('/api/servers/' + pendingEdit.id, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
       body: JSON.stringify({
         name: name,
         interval_sec: interval,
@@ -848,7 +870,7 @@ async function loadDiscordPicker(prefix) {
       if (res.status === 403) {
         // No Discord tokens — check if Discord is linked at all.
         picker.innerHTML = '<div class="hint">Connect your Discord account to enable notifications.</div>' +
-          '<a href="/auth/discord" class="btn-link-provider" style="margin-top: 8px; display: inline-flex;">' +
+          '<a href="/auth/discord?return_to=monitors" onclick="stashPendingMonitorEdit(\'discord\')" class="btn-link-provider" style="margin-top: 8px; display: inline-flex;">' +
           '<span class="settings-provider-icon">' + providerIcons.discord + '</span> Connect Discord</a>';
         return;
       }
@@ -971,7 +993,7 @@ function toggleSlackConfig(prefix) {
 
 function buildSlackInstallButton() {
   var slackSvg = '<svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M5.042 15.165a2.528 2.528 0 0 1-2.52 2.523A2.528 2.528 0 0 1 0 15.165a2.527 2.527 0 0 1 2.522-2.52h2.52v2.52zm1.271 0a2.527 2.527 0 0 1 2.521-2.52 2.527 2.527 0 0 1 2.521 2.52v6.313A2.528 2.528 0 0 1 8.834 24a2.528 2.528 0 0 1-2.521-2.522v-6.313zM8.834 5.042a2.528 2.528 0 0 1-2.521-2.52A2.528 2.528 0 0 1 8.834 0a2.528 2.528 0 0 1 2.521 2.522v2.52H8.834zm0 1.271a2.528 2.528 0 0 1 2.521 2.521 2.528 2.528 0 0 1-2.521 2.521H2.522A2.528 2.528 0 0 1 0 8.834a2.528 2.528 0 0 1 2.522-2.521h6.312zm10.122 2.521a2.528 2.528 0 0 1 2.522-2.521A2.528 2.528 0 0 1 24 8.834a2.528 2.528 0 0 1-2.522 2.521h-2.522V8.834zm-1.268 0a2.528 2.528 0 0 1-2.523 2.521 2.527 2.527 0 0 1-2.52-2.521V2.522A2.527 2.527 0 0 1 15.165 0a2.528 2.528 0 0 1 2.523 2.522v6.312zm-2.523 10.122a2.528 2.528 0 0 1 2.523 2.522A2.528 2.528 0 0 1 15.165 24a2.527 2.527 0 0 1-2.52-2.522v-2.522h2.52zm0-1.268a2.527 2.527 0 0 1-2.52-2.523 2.526 2.526 0 0 1 2.52-2.52h6.313A2.527 2.527 0 0 1 24 15.165a2.528 2.528 0 0 1-2.522 2.523h-6.313z"/></svg>';
-  return '<a href="/api/slack/install" class="slack-install-btn">' + slackSvg + 'Add to Slack</a>' +
+  return '<a href="/api/slack/install?return_to=monitors" onclick="stashPendingMonitorEdit(\'slack\')" class="slack-install-btn">' + slackSvg + 'Add to Slack</a>' +
     '<div class="slack-team-hint">' +
       '<details><summary>Wrong workspace?</summary>' +
         '<div class="slack-team-input-row">' +
@@ -988,8 +1010,83 @@ function slackInstallWithTeam(el) {
   // Accept "workspace-name.slack.com" or just "workspace-name" or a team ID like "T12345".
   var team = val.replace(/\.slack\.com\/?$/, '').replace(/^https?:\/\//, '');
   if (!team) { input.focus(); return false; }
-  window.location.href = '/api/slack/install?team=' + encodeURIComponent(team);
+  stashPendingMonitorEdit('slack');
+  window.location.href = '/api/slack/install?return_to=monitors&team=' + encodeURIComponent(team);
   return false;
+}
+
+// reopenPendingMonitorModal re-opens the add or edit monitor modal that the
+// user had open before they were sent through the OAuth link flow. The
+// in-progress state was saved to sessionStorage by stashPendingMonitorEdit.
+async function reopenPendingMonitorModal(linkError, fetchPromise) {
+  var raw = sessionStorage.getItem('wemgo_pending_monitor');
+  var stash = null;
+  try { stash = raw ? JSON.parse(raw) : null; } catch (e) { stash = null; }
+  sessionStorage.removeItem('wemgo_pending_monitor');
+
+  // Wait for the initial monitor list fetch kicked off by showDashboard().
+  await fetchPromise;
+
+  function showLinkErrorOn(prefix) {
+    if (linkError !== 'provider_taken') return;
+    var el = document.getElementById(prefix + '-error');
+    if (el) {
+      el.textContent = 'That account is already linked to a different user.';
+      el.classList.add('show');
+    }
+  }
+
+  var uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (stash && stash.editId && uuidRegex.test(stash.editId)) {
+    var card = document.querySelector('.server-card[data-id="' + stash.editId + '"]');
+    if (card) {
+      var btn = card.querySelector('.kebab-menu-btn') || card;
+      openEditModal(btn);
+      // Pre-check the channel the user was enabling.
+      if (stash.channel) {
+        var cb = document.getElementById('edit-ch-' + stash.channel);
+        if (cb && !cb.checked) {
+          cb.checked = true;
+          if (stash.channel === 'discord') toggleDiscordConfig('edit');
+          if (stash.channel === 'slack') toggleSlackConfig('edit');
+        }
+      }
+      showLinkErrorOn('edit');
+      return;
+    }
+  }
+  // Fall back to the add-service modal.
+  openAddModal();
+  if (stash && stash.channel) {
+    var addCb = document.getElementById('srv-ch-' + stash.channel);
+    if (addCb) {
+      addCb.checked = true;
+      if (stash.channel === 'discord') toggleDiscordConfig('srv');
+      if (stash.channel === 'slack') toggleSlackConfig('srv');
+    }
+  }
+  if (stash && stash.name) {
+    var nameInput = document.getElementById('srv-name');
+    if (nameInput) nameInput.value = stash.name;
+  }
+  showLinkErrorOn('form');
+}
+
+// stashPendingMonitorEdit records the in-progress add/edit-monitor modal
+// state in sessionStorage right before navigating to an OAuth flow, so the
+// post-link handler in init() can re-open the same modal with the channel
+// the user was enabling pre-checked.
+function stashPendingMonitorEdit(channel) {
+  try {
+    var payload = { channel: channel };
+    if (pendingEdit && pendingEdit.id) {
+      payload.editId = pendingEdit.id;
+    } else if (document.getElementById('modal-overlay').classList.contains('show')) {
+      payload.add = true;
+      payload.name = (document.getElementById('srv-name').value || '').trim();
+    }
+    sessionStorage.setItem('wemgo_pending_monitor', JSON.stringify(payload));
+  } catch (e) { /* best-effort */ }
 }
 
 async function loadSlackWorkspaces(prefix) {
@@ -1257,27 +1354,6 @@ function formatDate(timestamp) {
   return months[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
 }
 
-function timeAgo(timestamp) {
-  const now = Date.now();
-  const then = new Date(timestamp).getTime();
-  const diff = Math.floor((now - then) / 1000);
-  if (diff < 0) return 'just now';
-  if (diff < 60) return diff + 's ago';
-  if (diff < 3600) {
-    const m = Math.floor(diff / 60);
-    const s = diff % 60;
-    return s > 0 ? m + 'm ' + s + 's ago' : m + 'm ago';
-  }
-  if (diff < 86400) {
-    const h = Math.floor(diff / 3600);
-    const m = Math.floor((diff % 3600) / 60);
-    return m > 0 ? h + 'h ' + m + 'm ago' : h + 'h ago';
-  }
-  const d = Math.floor(diff / 86400);
-  const h = Math.floor((diff % 86400) / 3600);
-  return h > 0 ? d + 'd ' + h + 'h ago' : d + 'd ago';
-}
-
 function updateMonitorUsage(data) {
   const el = document.getElementById('monitor-usage');
   const addBtn = document.getElementById('btn-add-service');
@@ -1307,7 +1383,7 @@ function updateMonitorUsage(data) {
 
 function copyText(elementId) {
   const el = document.getElementById(elementId);
-  const text = el.textContent || el.innerText;
+  const text = el.dataset.fullKey || el.textContent || el.innerText;
   navigator.clipboard.writeText(text).then(function() {
     const container = el.closest('.code-block, .quickstart-code-block');
     const btn = container ? container.querySelector('.btn-copy') : null;
@@ -1317,12 +1393,6 @@ function copyText(elementId) {
       setTimeout(function() { btn.textContent = original; }, 1500);
     }
   });
-}
-
-function escapeHTML(str) {
-  const div = document.createElement('div');
-  div.appendChild(document.createTextNode(str));
-  return div.innerHTML;
 }
 
 // ── User Menu ──
@@ -1349,17 +1419,21 @@ const allProviders = ['google', 'github', 'discord'];
 
 var settingsEmail = ''; // Track current email for delete confirmation
 
-async function openSettingsModal() {
+async function openSettingsModal(tab) {
+  tab = tab || 'profile';
   closeUserMenu();
   document.getElementById('settings-error').classList.remove('show');
   document.getElementById('settings-profile-error').classList.remove('show');
   document.getElementById('settings-profile-success').classList.remove('show');
 
-  // Reset to Profile tab.
-  document.querySelectorAll('.settings-tab-btn').forEach(function(item) { item.classList.remove('active'); });
-  document.querySelectorAll('.settings-tab-btn')[0].classList.add('active');
+  document.querySelectorAll('.settings-tab-btn').forEach(function(item) { 
+    item.classList.remove('active'); 
+  });
+  var activeBtn = document.querySelector('.settings-tab-btn[data-tab="' + tab + '"]');
+  if (activeBtn) activeBtn.classList.add('active');
   document.querySelectorAll('.settings-tab').forEach(function(panel) { panel.classList.remove('active'); });
-  document.querySelector('.settings-tab[data-tab="profile"]').classList.add('active');
+  var activePanel = document.querySelector('.settings-tab[data-tab="' + tab + '"]');
+  if (activePanel) activePanel.classList.add('active');
   document.getElementById('delete-account-input').value = '';
   document.getElementById('btn-confirm-delete-account').disabled = true;
 
@@ -1402,7 +1476,7 @@ async function saveProfile() {
   try {
     var res = await fetch('/api/user', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrfToken() },
       body: JSON.stringify({ name: name, email: email }),
     });
     if (!res.ok) {
@@ -1510,7 +1584,7 @@ async function unlinkProvider(provider) {
   errEl.classList.remove('show');
 
   try {
-    var res = await fetch('/api/user/providers/' + encodeURIComponent(provider), { method: 'DELETE' });
+    var res = await fetch('/api/user/providers/' + encodeURIComponent(provider), { method: 'DELETE', headers: { 'X-CSRF-Token': getCsrfToken() } });
     if (res.status === 204) {
       // Clear cached data for the unlinked provider.
       if (provider === 'discord') discordGuilds = null;
@@ -1564,7 +1638,7 @@ function switchSettingsTab(e, tab) {
 
 function goBackFromDelete() {
   switchSettingsTab(null, 'profile');
-  document.querySelectorAll('.settings-tab-btn')[0].classList.add('active');
+  document.querySelector('.settings-tab-btn[data-tab="profile"]').classList.add('active');
 }
 
 function validateDeleteAccountInput() {
@@ -1578,7 +1652,7 @@ async function confirmDeleteAccount() {
   btn.textContent = 'Deleting...';
 
   try {
-    var res = await fetch('/api/user', { method: 'DELETE' });
+    var res = await fetch('/api/user', { method: 'DELETE', headers: { 'X-CSRF-Token': getCsrfToken() } });
     if (!res.ok) {
       var text = await res.text();
       throw new Error(text || 'Failed to delete account');

@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"log"
 )
 
@@ -24,6 +25,7 @@ type AlertContext struct {
 // the notify package doesn't import sqlc. Both pgtype.Text fields expose a
 // String field that is empty when the column is NULL.
 type NotificationInfoLike interface {
+	GetMonitorName() string
 	GetEmail() string
 	GetNotifyEmail() bool
 	GetNotifyDiscord() bool
@@ -34,12 +36,11 @@ type NotificationInfoLike interface {
 	GetSlackBotToken() string
 }
 
-// NewAlertContext builds an AlertContext from a monitor name and the DB
-// notification info row. Centralises the conversion so callers don't
-// repeat the field mapping.
-func NewAlertContext(monitorName string, info NotificationInfoLike) AlertContext {
+// NewAlertContext builds an AlertContext from the DB notification info row.
+// Centralises the conversion so callers don't repeat the field mapping.
+func NewAlertContext(info NotificationInfoLike) AlertContext {
 	return AlertContext{
-		MonitorName:      monitorName,
+		MonitorName:      info.GetMonitorName(),
 		Email:            info.GetEmail(),
 		NotifyEmail:      info.GetNotifyEmail(),
 		DiscordUserID:    info.GetDiscordUserID(),
@@ -51,15 +52,15 @@ func NewAlertContext(monitorName string, info NotificationInfoLike) AlertContext
 	}
 }
 
-// ChannelAlerter dispatches alerts via a specific notification channel.
-type ChannelAlerter interface {
+// channelAlerter dispatches alerts via a specific notification channel.
+type channelAlerter interface {
 	SendDown(ctx context.Context, ac AlertContext) error
 	SendRecovery(ctx context.Context, ac AlertContext) error
 	Enabled(ac AlertContext) bool
 	Name() string
 }
 
-// smtpChannel adapts an Alerter (SMTP) to ChannelAlerter.
+// smtpChannel adapts an Alerter (SMTP) to channelAlerter.
 type smtpChannel struct{ a Alerter }
 
 func (s smtpChannel) SendDown(ctx context.Context, ac AlertContext) error {
@@ -71,7 +72,7 @@ func (s smtpChannel) SendRecovery(ctx context.Context, ac AlertContext) error {
 func (s smtpChannel) Enabled(ac AlertContext) bool { return ac.NotifyEmail }
 func (s smtpChannel) Name() string                 { return "email" }
 
-// discordChannel adapts *DiscordAlerter to ChannelAlerter.
+// discordChannel adapts *DiscordAlerter to channelAlerter.
 type discordChannel struct{ a *DiscordAlerter }
 
 func (d discordChannel) SendDown(ctx context.Context, ac AlertContext) error {
@@ -83,7 +84,7 @@ func (d discordChannel) SendRecovery(ctx context.Context, ac AlertContext) error
 func (d discordChannel) Enabled(ac AlertContext) bool { return ac.NotifyDiscord }
 func (d discordChannel) Name() string                 { return "discord" }
 
-// slackChannel adapts *SlackAlerter to ChannelAlerter.
+// slackChannel adapts *SlackAlerter to channelAlerter.
 type slackChannel struct{ a *SlackAlerter }
 
 func (s slackChannel) SendDown(ctx context.Context, ac AlertContext) error {
@@ -97,7 +98,7 @@ func (s slackChannel) Name() string                 { return "slack" }
 
 // NotificationService dispatches alerts to all configured channels.
 type NotificationService struct {
-	alerters []ChannelAlerter
+	alerters []channelAlerter
 }
 
 // NewNotificationService creates a NotificationService with the given alerters.
@@ -116,27 +117,38 @@ func NewNotificationService(smtp Alerter, discord *DiscordAlerter, slack *SlackA
 	return svc
 }
 
-// dispatch sends an alert of the given kind to all enabled channels.
-// Errors are logged but not returned — delivery is best-effort.
-func (s *NotificationService) dispatch(ctx context.Context, ac AlertContext, kind string, send func(ChannelAlerter, context.Context, AlertContext) error) {
+// dispatch sends an alert of the given kind to all enabled channels,
+// skipping any channels listed in completed (already sent on a prior attempt).
+// Returns the names of newly succeeded channels and a joined error for failures.
+func (s *NotificationService) dispatch(ctx context.Context, ac AlertContext, kind string, send func(channelAlerter, context.Context, AlertContext) error, completed map[string]bool) (succeeded []string, err error) {
+	var errs []error
 	for _, a := range s.alerters {
+		if completed[a.Name()] {
+			log.Printf("notify: %s %s alert already sent for %q, skipping", a.Name(), kind, ac.MonitorName)
+			continue
+		}
 		if !a.Enabled(ac) {
 			continue
 		}
-		if err := send(a, ctx, ac); err != nil {
-			log.Printf("notify: %s %s alert failed for %q: %v", a.Name(), kind, ac.MonitorName, err)
+		if sendErr := send(a, ctx, ac); sendErr != nil {
+			log.Printf("notify: %s %s alert failed for %q: %v", a.Name(), kind, ac.MonitorName, sendErr)
+			errs = append(errs, sendErr)
 		} else {
 			log.Printf("notify: %s %s alert sent for %q", a.Name(), kind, ac.MonitorName)
+			succeeded = append(succeeded, a.Name())
 		}
 	}
+	return succeeded, errors.Join(errs...)
 }
 
-// SendDownAlert dispatches a down alert to all enabled channels.
-func (s *NotificationService) SendDownAlert(ctx context.Context, ac AlertContext) {
-	s.dispatch(ctx, ac, "down", ChannelAlerter.SendDown)
+// SendDownAlert dispatches a down alert to all enabled channels, skipping
+// any in completed. Returns newly succeeded channel names and any errors.
+func (s *NotificationService) SendDownAlert(ctx context.Context, ac AlertContext, completed map[string]bool) ([]string, error) {
+	return s.dispatch(ctx, ac, "down", channelAlerter.SendDown, completed)
 }
 
-// SendRecoveryAlert dispatches a recovery alert to all enabled channels.
-func (s *NotificationService) SendRecoveryAlert(ctx context.Context, ac AlertContext) {
-	s.dispatch(ctx, ac, "recovery", ChannelAlerter.SendRecovery)
+// SendRecoveryAlert dispatches a recovery alert to all enabled channels,
+// skipping any in completed. Returns newly succeeded channel names and any errors.
+func (s *NotificationService) SendRecoveryAlert(ctx context.Context, ac AlertContext, completed map[string]bool) ([]string, error) {
+	return s.dispatch(ctx, ac, "recovery", channelAlerter.SendRecovery, completed)
 }

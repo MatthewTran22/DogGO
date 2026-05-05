@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchemgo/auth"
 )
 
 func TestNewDiscordAlerter(t *testing.T) {
@@ -552,4 +555,52 @@ func TestDiscordClient_FetchGuildChannels_InvalidGuildID(t *testing.T) {
 	_, err := c.ListGuildChannels(context.Background())
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid guild ID")
+}
+
+// --- auth.RevokeProviderToken: Discord branch ---
+// Lives in notify/discord_test.go (alongside the rest of the Discord coverage)
+// because the revocation endpoint is a Discord OAuth concern even though the
+// helper itself lives in the auth package.
+
+func TestRevokeProviderToken_Discord(t *testing.T) {
+	t.Setenv("DISCORD_CLIENT_ID", "cid")
+	t.Setenv("DISCORD_CLIENT_SECRET", "csecret")
+
+	var gotForm, gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		gotForm = r.Form.Encode()
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	restore := auth.SetRevokeEndpoints(srv.URL, "http://unused/%s", "http://unused")
+	defer restore()
+
+	if err := auth.RevokeProviderToken(context.Background(), "discord", "tok-abc"); err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if !strings.Contains(gotForm, "token=tok-abc") || !strings.Contains(gotForm, "token_type_hint=access_token") {
+		t.Errorf("bad form body: %q", gotForm)
+	}
+	if !strings.HasPrefix(gotAuth, "Basic ") {
+		t.Errorf("expected basic auth header, got %q", gotAuth)
+	}
+}
+
+func TestRevokeProviderToken_Discord_UpstreamError(t *testing.T) {
+	t.Setenv("DISCORD_CLIENT_ID", "cid")
+	t.Setenv("DISCORD_CLIENT_SECRET", "csecret")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	restore := auth.SetRevokeEndpoints(srv.URL, "http://unused/%s", "http://unused")
+	defer restore()
+
+	err := auth.RevokeProviderToken(context.Background(), "discord", "tok")
+	if err == nil || !strings.Contains(err.Error(), "upstream status 500") {
+		t.Fatalf("expected upstream status error, got %v", err)
+	}
 }

@@ -11,6 +11,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AlertHistory struct {
+	ID          uuid.UUID          `json:"id"`
+	MonitorID   uuid.UUID          `json:"monitor_id"`
+	AlertType   string             `json:"alert_type"`
+	Status      string             `json:"status"`
+	RetryCount  int32              `json:"retry_count"`
+	MaxRetries  int32              `json:"max_retries"`
+	ErrorDetail pgtype.Text        `json:"error_detail"`
+	CreatedAt   time.Time          `json:"created_at"`
+	ProcessedAt pgtype.Timestamptz `json:"processed_at"`
+	MovedAt     time.Time          `json:"moved_at"`
+}
+
+type AlertQueue struct {
+	ID                uuid.UUID          `json:"id"`
+	MonitorID         uuid.UUID          `json:"monitor_id"`
+	AlertType         string             `json:"alert_type"`
+	Status            string             `json:"status"`
+	RetryCount        int32              `json:"retry_count"`
+	MaxRetries        int32              `json:"max_retries"`
+	ErrorDetail       pgtype.Text        `json:"error_detail"`
+	CreatedAt         time.Time          `json:"created_at"`
+	ProcessedAt       pgtype.Timestamptz `json:"processed_at"`
+	ChannelsCompleted string             `json:"channels_completed"`
+}
+
 type Monitor struct {
 	ID               uuid.UUID          `json:"id"`
 	ApiKey           uuid.UUID          `json:"api_key"`
@@ -27,6 +53,14 @@ type Monitor struct {
 	NotifySlack      bool               `json:"notify_slack"`
 	SlackChannelID   pgtype.Text        `json:"slack_channel_id"`
 	SlackWorkspaceID pgtype.Text        `json:"slack_workspace_id"`
+	TriggerAt        pgtype.Timestamptz `json:"trigger_at"`
+}
+
+type MonitorEvent struct {
+	ID         uuid.UUID `json:"id"`
+	MonitorID  uuid.UUID `json:"monitor_id"`
+	EventType  string    `json:"event_type"`
+	OccurredAt time.Time `json:"occurred_at"`
 }
 
 type SlackInstallation struct {

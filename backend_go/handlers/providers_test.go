@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,13 +16,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchemgo/auth"
 	"watchemgo/db/sqlc"
+	"watchemgo/encrypt"
 )
 
 // --- mock ---
 
 type mockProviderQuerier struct {
 	getProvidersFn      func(ctx context.Context, userID uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error)
+	getProviderTokensFn func(ctx context.Context, arg sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error)
 	unlinkProviderFn    func(ctx context.Context, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error)
 	getUserByIDFn       func(ctx context.Context, id uuid.UUID) (sqlc.User, error)
 	updateUserProfileFn func(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error)
@@ -33,6 +37,13 @@ func (m *mockProviderQuerier) GetProvidersByUserID(ctx context.Context, userID u
 		return m.getProvidersFn(ctx, userID)
 	}
 	return []sqlc.GetProvidersByUserIDRow{}, nil
+}
+
+func (m *mockProviderQuerier) GetProviderTokens(ctx context.Context, arg sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error) {
+	if m.getProviderTokensFn != nil {
+		return m.getProviderTokensFn(ctx, arg)
+	}
+	return sqlc.GetProviderTokensRow{}, nil
 }
 
 func (m *mockProviderQuerier) UnlinkProvider(ctx context.Context, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
@@ -294,6 +305,130 @@ func TestProviderUnlink_NilDiscord_NoPanic(t *testing.T) {
 	h.Unlink(rec, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
+}
+
+// --- Unlink: upstream revocation path ---
+
+func TestProviderUnlink_RevokesUpstreamToken(t *testing.T) {
+	// Stand up a fake Discord revoke endpoint and point auth.revokeEndpoints
+	// at it so the Unlink handler's best-effort RevokeProviderToken call
+	// actually round-trips through our fake instead of discord.com.
+	t.Setenv("DISCORD_CLIENT_ID", "cid")
+	t.Setenv("DISCORD_CLIENT_SECRET", "csecret")
+
+	done := make(chan string, 1) // receives the token posted to the fake revoke endpoint
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		done <- r.Form.Get("token")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	restore := auth.SetRevokeEndpoints(srv.URL, "http://unused/%s", "http://unused")
+	defer restore()
+
+	// Encrypt a known plaintext so the handler can DecryptNoTTL it.
+	ciphertext, err := encrypt.Encrypt([]byte("real-access-token"))
+	require.NoError(t, err)
+
+	h := &ProviderHandler{Queries: &mockProviderQuerier{
+		getProviderTokensFn: func(_ context.Context, arg sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error) {
+			assert.Equal(t, "discord", arg.Provider)
+			return sqlc.GetProviderTokensRow{
+				AccessToken: pgtype.Text{String: ciphertext, Valid: true},
+			}, nil
+		},
+		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("DELETE 1"), nil
+		},
+	}}
+
+	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
+	req.SetPathValue("provider", "discord")
+	rec := httptest.NewRecorder()
+	h.Unlink(rec, req)
+
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+
+	// The revocation now runs in a background goroutine — wait for it.
+	select {
+	case gotToken := <-done:
+		assert.Equal(t, "real-access-token", gotToken, "expected the decrypted plaintext token at the upstream")
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for upstream revoke endpoint to be called")
+	}
+}
+
+func TestProviderUnlink_NoStoredToken_SkipsRevoke(t *testing.T) {
+	// No AccessToken in the GetProviderTokens row → revoke must not be called.
+	var revokeHit bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		revokeHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	restore := auth.SetRevokeEndpoints(srv.URL, "http://unused/%s", "http://unused")
+	defer restore()
+
+	h := &ProviderHandler{Queries: &mockProviderQuerier{
+		getProviderTokensFn: func(context.Context, sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error) {
+			return sqlc.GetProviderTokensRow{}, nil // AccessToken.Valid == false
+		},
+		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("DELETE 1"), nil
+		},
+	}}
+
+	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
+	req.SetPathValue("provider", "discord")
+	rec := httptest.NewRecorder()
+	h.Unlink(rec, req)
+
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.False(t, revokeHit, "no stored token — revoke endpoint should not have been called")
+}
+
+func TestProviderUnlink_RevokeFailure_StillSucceeds(t *testing.T) {
+	// Upstream revoke returns 500; the unlink must still return 204 because
+	// revocation is best-effort (the DB row is already gone).
+	t.Setenv("DISCORD_CLIENT_ID", "cid")
+	t.Setenv("DISCORD_CLIENT_SECRET", "csecret")
+	done := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		defer func() { done <- struct{}{} }()
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	restore := auth.SetRevokeEndpoints(srv.URL, "http://unused/%s", "http://unused")
+	defer restore()
+
+	ciphertext, err := encrypt.Encrypt([]byte("tok"))
+	require.NoError(t, err)
+
+	h := &ProviderHandler{Queries: &mockProviderQuerier{
+		getProviderTokensFn: func(context.Context, sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error) {
+			return sqlc.GetProviderTokensRow{
+				AccessToken: pgtype.Text{String: ciphertext, Valid: true},
+			}, nil
+		},
+		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("DELETE 1"), nil
+		},
+	}}
+
+	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
+	req.SetPathValue("provider", "discord")
+	rec := httptest.NewRecorder()
+	h.Unlink(rec, req)
+
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+
+	// Wait for the background goroutine to hit the fake server before
+	// defer-restore() tears down the revoke endpoints.
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for background revoke goroutine")
+	}
 }
 
 // --- GetProfile tests ---

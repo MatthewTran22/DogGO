@@ -48,8 +48,7 @@ type Querier interface {
 // ServerHandler holds dependencies for server management endpoints.
 type ServerHandler struct {
 	Queries Querier
-	Timers  *StaleTimerManager // nil-safe: if nil, no timers are managed.
-	Pool    TxBeginner         // nil-safe: if nil, Create runs without a transaction (tests).
+	Pool    TxBeginner // nil-safe: if nil, Create runs without a transaction (tests).
 }
 
 // monitorResponse is the public representation of a monitor.
@@ -123,6 +122,7 @@ type listRowLike interface {
 		NotifySlack        bool               `json:"notify_slack"`
 		SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
 		SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
+		TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
 		SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
 		TotalCount         int64              `json:"total_count"`
 	}
@@ -144,6 +144,7 @@ type listRow struct {
 	NotifySlack        bool
 	SlackChannelID     pgtype.Text
 	SlackWorkspaceID   pgtype.Text
+	TriggerAt          pgtype.Timestamptz
 	SlackWorkspaceName pgtype.Text
 	TotalCount         int64
 }
@@ -168,6 +169,7 @@ func toListRow[T listRowLike](r T) listRow {
 		NotifySlack        bool               `json:"notify_slack"`
 		SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
 		SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
+		TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
 		SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
 		TotalCount         int64              `json:"total_count"`
 	}
@@ -187,6 +189,7 @@ func toListRow[T listRowLike](r T) listRow {
 		NotifySlack:        v.NotifySlack,
 		SlackChannelID:     v.SlackChannelID,
 		SlackWorkspaceID:   v.SlackWorkspaceID,
+		TriggerAt:          v.TriggerAt,
 		SlackWorkspaceName: v.SlackWorkspaceName,
 		TotalCount:         v.TotalCount,
 	}
@@ -335,6 +338,12 @@ func (req *serverRequest) slackWorkspacePG() pgtype.Text {
 const maxNameLen = 255
 
 func (req *serverRequest) validate() string {
+	if req.NotifyChannels == nil {
+		req.NotifyChannels = []string{"email"}
+	}
+	if len(req.NotifyChannels) == 0 {
+		return "at least one notification channel must be enabled"
+	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
 		return "name is required"
@@ -641,10 +650,6 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.Timers != nil && monitor.Status == "active" {
-		h.Timers.ScheduleFromMonitor(monitor)
-	}
-
 	writeJSON(w, http.StatusOK, toMonitorResponse(monitor))
 }
 
@@ -670,10 +675,6 @@ func (h *ServerHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if result.RowsAffected() == 0 {
 		http.Error(w, "monitor not found", http.StatusNotFound)
 		return
-	}
-
-	if h.Timers != nil {
-		h.Timers.Cancel(mid)
 	}
 
 	w.WriteHeader(http.StatusNoContent)

@@ -45,6 +45,10 @@ func Init() error {
 // Encrypt takes plaintext bytes and returns a base64url-encoded ciphertext.
 // A unix timestamp is prepended so Decrypt can enforce expiry.
 func Encrypt(plaintext []byte) (string, error) {
+	return encryptWithAAD(plaintext, nil)
+}
+
+func encryptWithAAD(plaintext, aad []byte) (string, error) {
 	if gcm == nil {
 		return "", errors.New("encrypt: call Init() before Encrypt()")
 	}
@@ -65,7 +69,7 @@ func Encrypt(plaintext []byte) (string, error) {
 	}
 
 	// nonce is prepended to the ciphertext
-	sealed := gcm.Seal(nonce, nonce, payload, nil)
+	sealed := gcm.Seal(nonce, nonce, payload, aad)
 	return base64.URLEncoding.EncodeToString(sealed), nil
 }
 
@@ -73,17 +77,16 @@ func Encrypt(plaintext []byte) (string, error) {
 // plaintext without enforcing any time-based expiry. Use this for tokens
 // whose lifecycle is managed externally (e.g., OAuth tokens).
 func DecryptNoTTL(encoded string) ([]byte, error) {
-	return decrypt(encoded, 0, false)
+	return decryptWithAAD(encoded, 0, false, nil)
 }
 
 // Decrypt takes a base64url-encoded ciphertext and returns the original
 // plaintext. Tokens older than maxAge are rejected.
 func Decrypt(encoded string, maxAge time.Duration) ([]byte, error) {
-	return decrypt(encoded, maxAge, true)
+	return decryptWithAAD(encoded, maxAge, true, nil)
 }
 
-// decrypt is the shared implementation for Decrypt and DecryptNoTTL.
-func decrypt(encoded string, maxAge time.Duration, checkTTL bool) ([]byte, error) {
+func decryptWithAAD(encoded string, maxAge time.Duration, checkTTL bool, aad []byte) ([]byte, error) {
 	if gcm == nil {
 		return nil, errors.New("encrypt: call Init() before Decrypt()")
 	}
@@ -100,7 +103,7 @@ func decrypt(encoded string, maxAge time.Duration, checkTTL bool) ([]byte, error
 
 	nonce, ciphertext := data[:nonceSize], data[nonceSize:]
 
-	payload, err := gcm.Open(nil, nonce, ciphertext, nil)
+	payload, err := gcm.Open(nil, nonce, ciphertext, aad)
 	if err != nil {
 		return nil, errors.New("encrypt: decryption failed — data was tampered with or wrong key")
 	}

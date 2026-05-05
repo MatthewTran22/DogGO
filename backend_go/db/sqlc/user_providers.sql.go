@@ -56,6 +56,29 @@ func (q *Queries) GetDiscordTokens(ctx context.Context, userID uuid.UUID) (GetDi
 	return i, err
 }
 
+const getProviderTokens = `-- name: GetProviderTokens :one
+SELECT access_token, refresh_token FROM user_providers
+WHERE user_id = $1 AND provider = $2
+`
+
+type GetProviderTokensParams struct {
+	UserID   uuid.UUID `json:"user_id"`
+	Provider string    `json:"provider"`
+}
+
+type GetProviderTokensRow struct {
+	AccessToken  pgtype.Text `json:"access_token"`
+	RefreshToken pgtype.Text `json:"refresh_token"`
+}
+
+// This query introduces technical debt because both GetDiscordTokens and the query below may retrieve Discord tokens. Please create a PR to address this in the future
+func (q *Queries) GetProviderTokens(ctx context.Context, arg GetProviderTokensParams) (GetProviderTokensRow, error) {
+	row := q.db.QueryRow(ctx, getProviderTokens, arg.UserID, arg.Provider)
+	var i GetProviderTokensRow
+	err := row.Scan(&i.AccessToken, &i.RefreshToken)
+	return i, err
+}
+
 const getProvidersByUserID = `-- name: GetProvidersByUserID :many
 SELECT provider, provider_id FROM user_providers
 WHERE user_id = $1

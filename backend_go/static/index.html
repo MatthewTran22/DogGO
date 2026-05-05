@@ -367,8 +367,8 @@ client.<span class="qs-fn">send</span>(req, <span class="qs-type">HttpResponse.B
       </div>
 
       <div class="settings-tabs">
-        <button class="settings-tab-btn active" onclick="switchSettingsTab(event, 'profile')">Profile</button>
-        <button class="settings-tab-btn" onclick="switchSettingsTab(event, 'accounts')">Accounts</button>
+        <button class="settings-tab-btn active" data-tab="profile" onclick="switchSettingsTab(event, 'profile')">Profile</button>
+        <button class="settings-tab-btn" data-tab="accounts" onclick="switchSettingsTab(event, 'accounts')">Accounts</button>
         <div class="settings-tab-indicator"></div>
       </div>
 
@@ -432,6 +432,7 @@ client.<span class="qs-fn">send</span>(req, <span class="qs-type">HttpResponse.B
     </div>
   </div>
 
+  <script src="/static/util.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

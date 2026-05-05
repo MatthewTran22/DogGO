@@ -161,3 +161,9 @@ docker-data/
 # Project Specific
 # ===========================
 # Add project-specific ignores below
+backend_go/watchemgo
+backend_go/smoketest
+backend_go/alertworker
+backend_go/stalechecker
+backend_go/ratelimiter
+backend_go/*.exe

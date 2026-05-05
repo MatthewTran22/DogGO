@@ -92,6 +92,10 @@ func (h *SlackHandler) Install(w http.ResponseWriter, r *http.Request) {
 	if team := r.URL.Query().Get("team"); team != "" && slackWorkspaceIDRe.MatchString(team) {
 		params.Set("team", team)
 	}
+	// Stash a return-to cookie if the install was initiated from the
+	// add/edit-monitor modal so Callback can redirect back to /monitors
+	// instead of the default landing page. Mirrors beginAuthHandler in main.go.
+	SetLinkReturnTo(w, r.URL.Query().Get("return_to"))
 	http.Redirect(w, r, slackOAuthURL+"?"+params.Encode(), http.StatusTemporaryRedirect)
 }
 
@@ -166,7 +170,7 @@ func (h *SlackHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
+	http.Redirect(w, r, LinkRedirectURL(w, r, "/?linked=slack"), http.StatusTemporaryRedirect)
 }
 
 // exchangeCode exchanges an OAuth code for a bot token at Slack's token endpoint.

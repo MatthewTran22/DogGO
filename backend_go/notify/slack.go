@@ -61,6 +61,14 @@ type slackResponse struct {
 	Error string `json:"error,omitempty"`
 }
 
+// slackError normalizes a Slack API error field into a formatted error.
+func slackError(errField string) error {
+	if errField == "" {
+		errField = "unknown error"
+	}
+	return fmt.Errorf("slack API error: %s", errField)
+}
+
 // ── SlackAlerter ────────────────────────────────────────────────────────────
 
 // SlackAlerter sends alert notifications via the Slack Bot API.
@@ -127,12 +135,12 @@ func (a *SlackAlerter) send(ctx context.Context, channelID, encryptedBotToken, t
 		"text":    text,
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("slack alert: marshal message: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.apiBase()+"/chat.postMessage", bytes.NewReader(body))
 	if err != nil {
-		return err
+		return fmt.Errorf("slack alert: create request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+botToken)
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
@@ -148,7 +156,7 @@ func (a *SlackAlerter) send(ctx context.Context, channelID, encryptedBotToken, t
 		return fmt.Errorf("failed to decode slack response: %w", err)
 	}
 	if !result.OK {
-		return fmt.Errorf("slack API error: %s", result.Error)
+		return slackError(result.Error)
 	}
 	return nil
 }
@@ -213,7 +221,7 @@ func (c *SlackClient) GetTeamName(ctx context.Context, botToken string) (string,
 		return "", fmt.Errorf("failed to decode slack auth.test response: %w", err)
 	}
 	if !result.OK {
-		return "", fmt.Errorf("slack API error: %s", result.Error)
+		return "", slackError(result.Error)
 	}
 	return result.TeamName, nil
 }
@@ -244,15 +252,14 @@ func (c *SlackClient) ListChannels(ctx context.Context, botToken string) ([]Slac
 		if err != nil {
 			return nil, fmt.Errorf("slack conversations.list request failed: %w", err)
 		}
+		defer func() { _ = resp.Body.Close() }()
 
 		var result slackChannelResponse
-		err = json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&result)
-		_ = resp.Body.Close()
-		if err != nil {
+		if err = json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&result); err != nil {
 			return nil, fmt.Errorf("failed to decode slack channels response: %w", err)
 		}
 		if !result.OK {
-			return nil, fmt.Errorf("slack API error: %s", result.Error)
+			return nil, slackError(result.Error)
 		}
 
 		for _, ch := range result.Channels {
