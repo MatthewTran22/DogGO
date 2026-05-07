@@ -1,4 +1,4 @@
-Multi-stage: build the React SPA with Node, then bake the static output into
+#Multi-stage: build the React SPA with Node, then bake the static output into
 # the OpenResty image so nginx serves it directly. Build context is the project
 # root (see docker-compose.yml), so paths are repo-relative.
 

@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import Logo from '../components/Logo'
 import ProviderIcon from '../components/ProviderIcon'
 import { useMe } from '../api/hooks/useSession'
@@ -10,6 +10,7 @@ import styles from './Login.module.css'
 function Login() {
   const navigate = useNavigate()
   const me = useMe()
+  const [params] = useSearchParams()
 
   // Backend OAuth callbacks redirect to /?linked=<provider> (or ?link_error=).
   // This hook reads those params, invalidates relevant caches, and forwards
@@ -17,10 +18,14 @@ function Login() {
   useOAuthReturn()
 
   useEffect(() => {
+    // When OAuth params are present, useOAuthReturn owns the redirect (it
+    // forwards with router state for reopenMonitor / openSettings). A second
+    // navigate from here would land on /dashboard without that state.
+    if (params.has('linked') || params.has('link_error')) return
     if (me.data) {
       navigate('/dashboard', { replace: true })
     }
-  }, [me.data, navigate])
+  }, [me.data, navigate, params])
 
   function signIn(provider: 'google' | 'github' | 'discord') {
     window.location.href = `/auth/${provider}`

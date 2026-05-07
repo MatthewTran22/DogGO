@@ -51,17 +51,6 @@ function ChannelCheckboxes({ value, onChange, idPrefix }: Props) {
           Slack
         </label>
       </div>
-      {value.discord ? (
-        <div className={styles.subConfig}>
-          DMs you by default (requires Discord sign-in). To send to a channel
-          instead, select a server and channel below.
-        </div>
-      ) : null}
-      {value.slack ? (
-        <div className={styles.subConfig}>
-          Select a Slack channel to send alerts to.
-        </div>
-      ) : null}
     </>
   )
 }

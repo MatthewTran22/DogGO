@@ -17,6 +17,7 @@ type Props = {
   onClose: () => void
   onSignedOut: () => void
   initialTab?: Tab
+  linkError?: string | null
 }
 
 const PROVIDER_LABEL: Record<Provider, string> = {
@@ -25,7 +26,13 @@ const PROVIDER_LABEL: Record<Provider, string> = {
   discord: 'Discord',
 }
 
-function SettingsModal({ open, onClose, onSignedOut, initialTab }: Props) {
+function SettingsModal({
+  open,
+  onClose,
+  onSignedOut,
+  initialTab,
+  linkError,
+}: Props) {
   const profileQuery = useUserProfile()
   const updateProfile = useUpdateProfile()
   const deleteAccount = useDeleteAccount()
@@ -47,9 +54,10 @@ function SettingsModal({ open, onClose, onSignedOut, initialTab }: Props) {
       setName(profileQuery.data.name)
       setEmail(profileQuery.data.email)
     }
-    // intentionally only depends on `open` — see comment above
+    // intentionally only depends on `open` and `profileQuery.data` — see
+    // comment above
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+  }, [open, profileQuery.data])
 
   function handleSaveProfile() {
     updateProfile.mutate({ name, email })
@@ -92,6 +100,11 @@ function SettingsModal({ open, onClose, onSignedOut, initialTab }: Props) {
       : unlinkProvider.error
         ? 'Failed to disconnect provider.'
         : undefined
+
+  const accountsLinkError =
+    linkError === 'provider_taken'
+      ? 'That account is already linked to a different user.'
+      : undefined
 
   const canDelete = deleteTyped === email && email !== ''
   const linkedProviders = providersQuery.data ?? []
@@ -190,6 +203,7 @@ function SettingsModal({ open, onClose, onSignedOut, initialTab }: Props) {
         ) : null}
         {tab === 'accounts' ? (
           <>
+            <FormError message={accountsLinkError} />
             {providersQuery.isLoading ? (
               <p>Loading…</p>
             ) : (

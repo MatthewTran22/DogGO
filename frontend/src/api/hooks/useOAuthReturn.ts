@@ -18,6 +18,7 @@ export function useOAuthReturn() {
   useEffect(() => {
     const linked = params.get('linked')
     const linkError = params.get('link_error')
+    const returnTo = params.get('return_to')
     if (!linked && !linkError) return
 
     if (linked) {
@@ -38,11 +39,25 @@ export function useOAuthReturn() {
     next.delete('return_to')
     setParams(next, { replace: true })
 
-    // Pass router state so the dashboard reopens the Settings modal on the
-    // Accounts tab — matching the legacy static UI.
+    // return_to=monitors means the user kicked off the OAuth flow from inside
+    // the Add/Edit Service modal — re-open that modal instead of Settings.
+    // The originating modal stashed its state in sessionStorage; Dashboard
+    // reads it on mount via getPendingMonitor().
+    if (returnTo === 'monitors') {
+      navigate('/dashboard', {
+        replace: true,
+        state: { reopenMonitor: true, linkError: linkError ?? null },
+      })
+      return
+    }
+
+    // Default: reopen the Settings modal on the Accounts tab.
     navigate('/dashboard', {
       replace: true,
-      state: { openSettings: 'accounts' as const },
+      state: {
+        openSettings: 'accounts' as const,
+        linkError: linkError ?? null,
+      },
     })
   }, [params, setParams, navigate, qc])
 }
