@@ -6,7 +6,11 @@
 //
 //	SMOKE_BASE_URL=http://watchemgo:8080 SMOKE_METRICS_URL=http://watchemgo:9090 \
 //	SMOKE_STALECHECKER_URL=http://stalechecker:9100 SMOKE_ALERTWORKER_URL=http://alertworker:9200 \
-//	SMOKE_NGINX_METRICS_URL=http://nginx:9300 SMOKE_NGINX_URL=http://nginx ./smoketest
+//	SMOKE_NGINX_METRICS_URL=http://nginx:9300 ./smoketest
+//
+// SMOKE_NGINX_URL and SMOKE_NGINX_METRICS_URL are optional. When both are
+// empty (e.g., on app-only VMs that do not deploy nginx), the nginx-related
+// checks are skipped instead of failing.
 package main
 
 import (
@@ -37,9 +41,6 @@ func main() {
 		"SMOKE_METRICS_URL",
 		"SMOKE_STALECHECKER_URL",
 		"SMOKE_ALERTWORKER_URL",
-		"SMOKE_NGINX_URL",
-		"SMOKE_NGINX_METRICS_URL",
-		"SMOKE_NGINX_URL",
 	}
 	var missing []string
 	for _, env := range required {
@@ -56,8 +57,15 @@ func main() {
 	metricsURL := os.Getenv("SMOKE_METRICS_URL")
 	stalecheckerURL := os.Getenv("SMOKE_STALECHECKER_URL")
 	alertworkerURL := os.Getenv("SMOKE_ALERTWORKER_URL")
-	nginxMetricsURL := os.Getenv("SMOKE_NGINX_METRICS_URL")
+	// Optional: only set on VMs that deploy nginx (i.e., the rate limiter).
+	// When empty, the nginx-related checks below are skipped.
 	nginxURL := os.Getenv("SMOKE_NGINX_URL")
+	nginxMetricsURL := os.Getenv("SMOKE_NGINX_METRICS_URL")
+	// Both must be set together; if only one is set, treat as misconfiguration.
+	if (nginxURL == "") != (nginxMetricsURL == "") {
+		fmt.Fprintln(os.Stderr, "SMOKE_NGINX_URL and SMOKE_NGINX_METRICS_URL must be set together (or both empty)")
+		os.Exit(1)
+	}
 
 	tests := []smokeTest{
 		// --- Infrastructure ---
@@ -164,30 +172,38 @@ func main() {
 	// Heartbeat through nginx exercises the Lua rate limiter so the
 	// watchemgo_ratelimit_checks_total counter is non-zero before the
 	// metrics scrape — lua-resty-prometheus omits never-touched counters.
-	tests = append(tests,
-		smokeTest{
-			Name:         "heartbeat-through-nginx",
-			Method:       "POST",
-			URL:          nginxURL + "/api/heartbeat",
-			Headers:      map[string]string{"Authorization": "Bearer 00000000-0000-0000-0000-000000000000"},
-			ExpectStatus: 404,
-		},
-		smokeTest{
-			Name:               "metrics-nginx-ratelimit",
-			Method:             "GET",
-			URL:                nginxMetricsURL + "/metrics",
-			ExpectStatus:       200,
-			ExpectBodyContains: "watchemgo_ratelimit_checks_total",
-		},
-	)
+	// Skipped on app-only VMs (no nginx deployed).
+	if nginxURL != "" {
+		tests = append(tests,
+			smokeTest{
+				Name:         "heartbeat-through-nginx",
+				Method:       "POST",
+				URL:          nginxURL + "/api/heartbeat",
+				Headers:      map[string]string{"Authorization": "Bearer 00000000-0000-0000-0000-000000000000"},
+				ExpectStatus: 404,
+			},
+			smokeTest{
+				Name:               "metrics-nginx-ratelimit",
+				Method:             "GET",
+				URL:                nginxMetricsURL + "/metrics",
+				ExpectStatus:       200,
+				ExpectBodyContains: "watchemgo_ratelimit_checks_total",
+			},
+		)
+	}
 
 	fmt.Println("=== DogGO Smoke Tests ===")
 	fmt.Printf("Base URL:         %s\n", baseURL)
 	fmt.Printf("Metrics URL:      %s\n", metricsURL)
 	fmt.Printf("Stalechecker URL: %s\n", stalecheckerURL)
 	fmt.Printf("Alertworker URL:  %s\n", alertworkerURL)
-	fmt.Printf("Nginx URL:        %s\n", nginxURL)
-	fmt.Printf("Nginx Metrics URL: %s\n\n", nginxMetricsURL)
+	if nginxURL != "" {
+		fmt.Printf("Nginx URL:        %s\n", nginxURL)
+		fmt.Printf("Nginx Metrics URL: %s\n", nginxMetricsURL)
+	} else {
+		fmt.Println("Nginx checks:     skipped (SMOKE_NGINX_URL not set)")
+	}
+	fmt.Println()
 
 	// Wait for readiness before running the full suite.
 	if err := waitForReady(baseURL+"/health/ready", 60*time.Second); err != nil {

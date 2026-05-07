@@ -19,6 +19,10 @@ on:
         required: false
         type: boolean
         default: true
+      deploy_nginx:
+        required: false
+        type: boolean
+        default: true
       environment_name:
         required: true
         type: string
@@ -91,14 +95,29 @@ jobs:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
+          command_timeout: 25m
           script: |
-            # Save current images for rollback before pulling new ones
+            # Save current images for rollback before pulling new ones.
+            # PREV_NGINX is only meaningful on VMs that deploy nginx; on
+            # app-only VMs the rollback step won't consult it.
             docker inspect --format='{{.Config.Image}}' watchemgo > /tmp/watchemgo-prev-image 2>/dev/null || true
             docker inspect --format='{{.Config.Image}}' nginx > /tmp/watchemgo-prev-nginx 2>/dev/null || true
 
+            pull_image() {
+              image="$1"
+              if docker image inspect "$image" >/dev/null 2>&1; then
+                echo "Image already present: $image"
+              else
+                echo "Pulling image: $image"
+                docker pull "$image"
+              fi
+            }
+
             # Pull latest images
-            docker pull ${{ env.APP_IMAGE }}
-            docker pull ${{ env.NGINX_IMAGE }}
+            pull_image "${{ env.APP_IMAGE }}"
+            if [ "${{ inputs.deploy_nginx }}" = "true" ]; then
+              pull_image "${{ env.NGINX_IMAGE }}"
+            fi
 
             # Create network and volume if they don't exist
             docker network create watchemgo-net || true
@@ -124,10 +143,7 @@ jobs:
             fi
 
             # Stop and remove app + nginx + workers only (NOT postgres)
-            docker stop nginx watchemgo || true
-            docker rm nginx watchemgo || true
-            docker stop stalechecker alertworker || true
-            docker rm stalechecker alertworker || true
+            docker rm -f nginx watchemgo stalechecker alertworker 2>/dev/null || true
 
             # Run app container
             docker run -d \
@@ -152,29 +168,38 @@ jobs:
               -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
               ${{ env.APP_IMAGE }}
 
-            # Start Redis for rate limiter (only if not already running)
-            if ! docker ps -q -f name=^redis$ | grep -q .; then
+            # nginx + redis are gated together: redis only exists to back
+            # the OpenResty Lua rate limiter, so app-only VMs skip both.
+            if [ "${{ inputs.deploy_nginx }}" = "true" ]; then
+              # Start Redis for rate limiter (only if not already running)
+              if ! docker ps -q -f name=^redis$ | grep -q .; then
+                docker run -d \
+                  --name redis \
+                  --restart always \
+                  --network watchemgo-net \
+                  --memory 128m \
+                  redis:7-alpine
+              fi
+
+              # Run nginx (OpenResty) container with rate limiting
               docker run -d \
-                --name redis \
+                --name nginx \
                 --restart always \
                 --network watchemgo-net \
+                -p 80:80 \
+                -p 443:443 \
+                -p 9300:9300 \
                 --memory 128m \
-                redis:7-alpine
+                -v /etc/letsencrypt:/etc/letsencrypt:ro \
+                -e "REDIS_URL=${{ vars.REDIS_URL }}" \
+                -e "RATE_LIMIT=${{ vars.RATE_LIMIT }}" \
+                ${{ env.NGINX_IMAGE }}
+            else
+              # App-only VM: ensure any leftover nginx/redis containers are
+              # removed so the host's port 80/443 are free and we don't keep
+              # an idle redis around. Safe to run repeatedly.
+              docker rm -f nginx redis 2>/dev/null || true
             fi
-
-            # Run nginx (OpenResty) container with rate limiting
-            docker run -d \
-              --name nginx \
-              --restart always \
-              --network watchemgo-net \
-              -p 80:80 \
-              -p 443:443 \
-              -p 9300:9300 \
-              --memory 128m \
-              -v /etc/letsencrypt:/etc/letsencrypt:ro \
-              -e "REDIS_URL=${{ vars.REDIS_URL }}" \
-              -e "RATE_LIMIT=${{ vars.RATE_LIMIT }}" \
-              ${{ env.NGINX_IMAGE }}
 
             # Run stale checker container
             docker run -d \
@@ -203,7 +228,7 @@ jobs:
               ${{ env.APP_IMAGE }} ./alertworker
 
             # Clean up old images (runs after containers start so current images are protected)
-            docker image prune -f
+            timeout 120s docker image prune -f || true
 
             # Check status
             docker ps
@@ -214,6 +239,7 @@ jobs:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
+          command_timeout: 25m
           script: |
             # --- DOCKER-USER iptables chain (Docker respects this chain) ---
             # Docker bypasses UFW by manipulating iptables directly.
@@ -283,6 +309,7 @@ jobs:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
+          command_timeout: 25m
           script: |
             docker volume create grafana-data || true
 
@@ -326,16 +353,25 @@ jobs:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
+          command_timeout: 25m
           script: |
+            # On app-only VMs (deploy_nginx=false), the nginx URLs are
+            # left empty and smoketest skips the nginx-related checks.
+            if [ "${{ inputs.deploy_nginx }}" = "true" ]; then
+              SMOKE_NGINX_URL="https://nginx"
+              SMOKE_NGINX_METRICS_URL="http://nginx:9300"
+            else
+              SMOKE_NGINX_URL=""
+              SMOKE_NGINX_METRICS_URL=""
+            fi
             docker run --rm \
               --network watchemgo-net \
               -e "SMOKE_BASE_URL=http://watchemgo:8080" \
               -e "SMOKE_METRICS_URL=http://watchemgo:9090" \
               -e "SMOKE_STALECHECKER_URL=http://stalechecker:9100" \
               -e "SMOKE_ALERTWORKER_URL=http://alertworker:9200" \
-              -e "SMOKE_NGINX_URL=https://nginx" \
-              -e "SMOKE_NGINX_METRICS_URL=http://nginx:9300" \
-              -e "SMOKE_NGINX_URL=http://nginx" \
+              -e "SMOKE_NGINX_URL=$SMOKE_NGINX_URL" \
+              -e "SMOKE_NGINX_METRICS_URL=$SMOKE_NGINX_METRICS_URL" \
               ${{ env.APP_IMAGE }} ./smoketest
 
       - name: Rollback on failure
@@ -345,21 +381,27 @@ jobs:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
+          command_timeout: 25m
           script: |
             PREV_APP=$(cat /tmp/watchemgo-prev-image 2>/dev/null || true)
             PREV_NGINX=$(cat /tmp/watchemgo-prev-nginx 2>/dev/null || true)
 
-            if [ -z "$PREV_APP" ] || [ -z "$PREV_NGINX" ]; then
-              echo "No previous images to rollback to (first deploy?)"
+            # PREV_APP is mandatory: without it we have nothing to roll back to.
+            # PREV_NGINX is only required on VMs that deploy nginx; when nginx
+            # has been crash-looping (no running container to inspect) the file
+            # is empty even though watchemgo itself was healthy, so don't let
+            # an empty PREV_NGINX block the watchemgo rollback.
+            if [ -z "$PREV_APP" ]; then
+              echo "No previous app image to rollback to (first deploy?)"
               exit 1
             fi
+            if [ "${{ inputs.deploy_nginx }}" = "true" ] && [ -z "$PREV_NGINX" ]; then
+              echo "No previous nginx image recorded; will roll back app/workers only"
+            fi
 
-            echo "Rolling back to: app=$PREV_APP nginx=$PREV_NGINX"
+            echo "Rolling back to: app=$PREV_APP nginx=${PREV_NGINX:-<none>}"
 
-            docker stop nginx watchemgo || true
-            docker rm nginx watchemgo || true
-            docker stop stalechecker alertworker || true
-            docker rm stalechecker alertworker || true
+            docker rm -f nginx watchemgo stalechecker alertworker 2>/dev/null || true
 
             docker run -d \
               --name watchemgo \
@@ -383,28 +425,32 @@ jobs:
               -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
               "$PREV_APP"
 
-            # Start Redis for rate limiter (only if not already running)
-            if ! docker ps -q -f name=^redis$ | grep -q .; then
+            # Skip nginx + redis rollback on app-only VMs, or when no
+            # previous nginx image was ever recorded for this VM.
+            if [ "${{ inputs.deploy_nginx }}" = "true" ] && [ -n "$PREV_NGINX" ]; then
+              # Start Redis for rate limiter (only if not already running)
+              if ! docker ps -q -f name=^redis$ | grep -q .; then
+                docker run -d \
+                  --name redis \
+                  --restart always \
+                  --network watchemgo-net \
+                  --memory 128m \
+                  redis:7-alpine
+              fi
+
               docker run -d \
-                --name redis \
+                --name nginx \
                 --restart always \
                 --network watchemgo-net \
+                -p 80:80 \
+                -p 443:443 \
+                -p 9300:9300 \
                 --memory 128m \
-                redis:7-alpine
+                -v /etc/letsencrypt:/etc/letsencrypt:ro \
+                -e "REDIS_URL=${{ vars.REDIS_URL }}" \
+                -e "RATE_LIMIT=${{ vars.RATE_LIMIT }}" \
+                "$PREV_NGINX"
             fi
-
-            docker run -d \
-              --name nginx \
-              --restart always \
-              --network watchemgo-net \
-              -p 80:80 \
-              -p 443:443 \
-              -p 9300:9300 \
-              --memory 128m \
-              -v /etc/letsencrypt:/etc/letsencrypt:ro \
-              -e "REDIS_URL=${{ vars.REDIS_URL }}" \
-              -e "RATE_LIMIT=${{ vars.RATE_LIMIT }}" \
-              "$PREV_NGINX"
 
             docker run -d \
               --name stalechecker \
