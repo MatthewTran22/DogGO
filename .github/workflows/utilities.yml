@@ -95,6 +95,7 @@ jobs:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
+          command_timeout: 25m
           script: |
             # Save current images for rollback before pulling new ones.
             # PREV_NGINX is only meaningful on VMs that deploy nginx; on
@@ -102,10 +103,20 @@ jobs:
             docker inspect --format='{{.Config.Image}}' watchemgo > /tmp/watchemgo-prev-image 2>/dev/null || true
             docker inspect --format='{{.Config.Image}}' nginx > /tmp/watchemgo-prev-nginx 2>/dev/null || true
 
+            pull_image() {
+              image="$1"
+              if docker image inspect "$image" >/dev/null 2>&1; then
+                echo "Image already present: $image"
+              else
+                echo "Pulling image: $image"
+                docker pull "$image"
+              fi
+            }
+
             # Pull latest images
-            docker pull ${{ env.APP_IMAGE }}
+            pull_image "${{ env.APP_IMAGE }}"
             if [ "${{ inputs.deploy_nginx }}" = "true" ]; then
-              docker pull ${{ env.NGINX_IMAGE }}
+              pull_image "${{ env.NGINX_IMAGE }}"
             fi
 
             # Create network and volume if they don't exist
@@ -132,10 +143,7 @@ jobs:
             fi
 
             # Stop and remove app + nginx + workers only (NOT postgres)
-            docker stop nginx watchemgo || true
-            docker rm nginx watchemgo || true
-            docker stop stalechecker alertworker || true
-            docker rm stalechecker alertworker || true
+            docker rm -f nginx watchemgo stalechecker alertworker 2>/dev/null || true
 
             # Run app container
             docker run -d \
@@ -190,8 +198,7 @@ jobs:
               # App-only VM: ensure any leftover nginx/redis containers are
               # removed so the host's port 80/443 are free and we don't keep
               # an idle redis around. Safe to run repeatedly.
-              docker stop nginx redis 2>/dev/null || true
-              docker rm nginx redis 2>/dev/null || true
+              docker rm -f nginx redis 2>/dev/null || true
             fi
 
             # Run stale checker container
@@ -221,7 +228,7 @@ jobs:
               ${{ env.APP_IMAGE }} ./alertworker
 
             # Clean up old images (runs after containers start so current images are protected)
-            docker image prune -f
+            timeout 120s docker image prune -f || true
 
             # Check status
             docker ps
@@ -232,6 +239,7 @@ jobs:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
+          command_timeout: 25m
           script: |
             # --- DOCKER-USER iptables chain (Docker respects this chain) ---
             # Docker bypasses UFW by manipulating iptables directly.
@@ -301,6 +309,7 @@ jobs:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
+          command_timeout: 25m
           script: |
             docker volume create grafana-data || true
 
@@ -344,6 +353,7 @@ jobs:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
+          command_timeout: 25m
           script: |
             # On app-only VMs (deploy_nginx=false), the nginx URLs are
             # left empty and smoketest skips the nginx-related checks.
@@ -371,6 +381,7 @@ jobs:
           host: ${{ secrets.VM_IP }}
           username: ubuntu
           key: ${{ secrets.VM_KEY }}
+          command_timeout: 25m
           script: |
             PREV_APP=$(cat /tmp/watchemgo-prev-image 2>/dev/null || true)
             PREV_NGINX=$(cat /tmp/watchemgo-prev-nginx 2>/dev/null || true)
@@ -390,10 +401,7 @@ jobs:
 
             echo "Rolling back to: app=$PREV_APP nginx=${PREV_NGINX:-<none>}"
 
-            docker stop nginx watchemgo || true
-            docker rm nginx watchemgo || true
-            docker stop stalechecker alertworker || true
-            docker rm stalechecker alertworker || true
+            docker rm -f nginx watchemgo stalechecker alertworker 2>/dev/null || true
 
             docker run -d \
               --name watchemgo \
