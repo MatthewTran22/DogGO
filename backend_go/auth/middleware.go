@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/markbates/goth/gothic"
@@ -80,9 +81,14 @@ func SaveSession(r *http.Request, w http.ResponseWriter, user SessionUser) ([]by
 		return nil, fmt.Errorf("marshal session user: %w", err)
 	}
 
-	session, err2 := gothic.Store.New(r, "watchemgo_user")
-	if err2 != nil {
-		return nil, fmt.Errorf("create session: %w", err2)
+	// Store.New always returns a usable (fresh) session. A non-nil error means
+	// the existing watchemgo_user cookie couldn't be decoded — typically an
+	// expired codec timestamp or a cookie signed under a previous
+	// SESSION_SECRET. We're about to overwrite session.Values anyway, so log
+	// and continue rather than blocking the user from logging in.
+	session, decodeErr := gothic.Store.New(r, "watchemgo_user")
+	if decodeErr != nil {
+		log.Printf("watchemgo_user cookie decode failed (overwriting with fresh session): %v", decodeErr)
 	}
 	session.Values["user_data"] = string(data)
 	if err := session.Save(r, w); err != nil {
