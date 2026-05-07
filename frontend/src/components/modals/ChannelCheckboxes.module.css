@@ -27,13 +27,3 @@
   accent-color: var(--accent-green);
   cursor: pointer;
 }
-
-.subConfig {
-  margin-top: var(--space-sm);
-  padding: 10px 12px;
-  background: var(--surface);
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius-sm);
-  font-size: 11px;
-  color: var(--text-dim);
-}

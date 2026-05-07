@@ -1,41 +1,112 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import Modal, { ModalActions } from '../Modal'
 import Button from '../Button'
 import CodeBlock from '../CodeBlock'
+import ProviderIcon from '../ProviderIcon'
 import { Field, FormError, TextInput } from '../Field'
 import ChannelCheckboxes from './ChannelCheckboxes'
+import DiscordPicker from './DiscordPicker'
+import SlackPicker from './SlackPicker'
 import { useCreateServer } from '../../api/hooks/useServers'
+import { useMe } from '../../api/hooks/useSession'
+import { useProviders } from '../../api/hooks/useProviders'
+import { queryKeys } from '../../api/queryKeys'
 import { ApiError } from '../../api/client'
+import {
+  clearPendingMonitor,
+  getPendingMonitor,
+  setPendingMonitor,
+} from '../../api/hooks/useOAuthReturn'
 import { parseInterval } from './intervalUtils'
+import pickerStyles from './ChannelPicker.module.css'
 import styles from './ResultModal.module.css'
 
 type Props = {
   open: boolean
   onClose: () => void
+  linkError?: string | null
 }
 
 type Phase = 'form' | 'result'
 
-function AddServiceModal({ open, onClose }: Props) {
+type Channels = { email: boolean; discord: boolean; slack: boolean }
+
+type PendingStash = {
+  add?: boolean
+  editId?: string | null
+  name?: string
+  channel?: 'email' | 'discord' | 'slack' | 'google'
+}
+
+// Maps the user's signup provider to the channel that should be checked by
+// default. Slack is never default-checked because it's not a sign-in method.
+function defaultChannelsForProvider(provider: string | undefined): Channels {
+  switch (provider) {
+    case 'google':
+      return { email: true, discord: false, slack: false }
+    case 'discord':
+      return { email: false, discord: true, slack: false }
+    default:
+      return { email: false, discord: false, slack: false }
+  }
+}
+
+function AddServiceModal({ open, onClose, linkError }: Props) {
+  const me = useMe()
+  const providersQuery = useProviders()
   const create = useCreateServer()
+  const qc = useQueryClient()
+
+  // Mirror legacy `discordGuilds = null` reset on modal open: drop any cached
+  // 403 / empty workspace list so a freshly opened modal reflects the latest
+  // OAuth/install state, not a snapshot from before the user linked.
+  useEffect(() => {
+    qc.invalidateQueries({ queryKey: queryKeys.discord.channels })
+    qc.invalidateQueries({ queryKey: queryKeys.slack.workspaces })
+  }, [qc])
+
+  // Hydrate from a pending OAuth-flow stash, if any. Read-and-clear runs
+  // once at mount; Dashboard remounts this modal via a key prop on every
+  // open, so consuming the stash here is safe.
+  const [initialStash] = useState<PendingStash | null>(() => {
+    const stash = getPendingMonitor<PendingStash>()
+    if (stash) clearPendingMonitor()
+    return stash
+  })
   const [phase, setPhase] = useState<Phase>('form')
-  const [name, setName] = useState('')
+  const [name, setName] = useState(initialStash?.name ?? '')
   const [interval, setInterval] = useState('00:05:00')
   const [grace, setGrace] = useState(3)
-  const [channels, setChannels] = useState({
-    email: true,
-    discord: false,
-    slack: false,
+  const [channels, setChannels] = useState<Channels>(() => {
+    const base = defaultChannelsForProvider(me.data?.provider)
+    if (initialStash?.channel === 'discord') base.discord = true
+    if (initialStash?.channel === 'slack') base.slack = true
+    if (initialStash?.channel === 'email' || initialStash?.channel === 'google') {
+      base.email = true
+    }
+    return base
   })
+  const [discordChannelId, setDiscordChannelId] = useState<string | null>(null)
+  const [slackWorkspaceId, setSlackWorkspaceId] = useState<string | null>(null)
+  const [slackChannelId, setSlackChannelId] = useState<string | null>(null)
   const [validationError, setValidationError] = useState<string | undefined>()
   const [apiKey, setApiKey] = useState('')
+
+  const linkedSet = new Set(
+    (providersQuery.data ?? []).map((p) => p.provider),
+  )
+  const googleLinked = linkedSet.has('google')
 
   function reset() {
     setPhase('form')
     setName('')
     setInterval('00:05:00')
     setGrace(3)
-    setChannels({ email: true, discord: false, slack: false })
+    setChannels(defaultChannelsForProvider(me.data?.provider))
+    setDiscordChannelId(null)
+    setSlackWorkspaceId(null)
+    setSlackChannelId(null)
     setValidationError(undefined)
     setApiKey('')
     create.reset()
@@ -44,6 +115,15 @@ function AddServiceModal({ open, onClose }: Props) {
   function handleClose() {
     reset()
     onClose()
+  }
+
+  function handleConnectGoogle() {
+    setPendingMonitor({
+      add: true,
+      editId: null,
+      name,
+      channel: 'google',
+    })
   }
 
   function handleSubmit() {
@@ -68,6 +148,9 @@ function AddServiceModal({ open, onClose }: Props) {
         interval_sec: intervalSec,
         grace_period: grace,
         notify_channels: notifyChannels,
+        discord_channel_id: channels.discord ? discordChannelId : null,
+        slack_workspace_id: channels.slack ? slackWorkspaceId : null,
+        slack_channel_id: channels.slack ? slackChannelId : null,
       },
       {
         onSuccess: (data) => {
@@ -78,8 +161,14 @@ function AddServiceModal({ open, onClose }: Props) {
     )
   }
 
+  const linkErrorMessage =
+    linkError === 'provider_taken'
+      ? 'That account is already linked to a different user.'
+      : undefined
+
   const submitError =
     validationError ??
+    linkErrorMessage ??
     (create.error instanceof ApiError
       ? create.error.message
       : create.error
@@ -135,6 +224,42 @@ function AddServiceModal({ open, onClose }: Props) {
               onChange={setChannels}
               idPrefix="srv"
             />
+            {channels.email && !googleLinked ? (
+              <div className={pickerStyles.picker}>
+                <div className={pickerStyles.hint}>
+                  Connect your Google account to send email alerts.
+                </div>
+                <a
+                  className={pickerStyles.connect}
+                  href="/auth/google?return_to=monitors"
+                  onClick={handleConnectGoogle}
+                >
+                  <ProviderIcon
+                    provider="google"
+                    className={pickerStyles.connectIcon}
+                  />
+                  Connect Google
+                </a>
+              </div>
+            ) : null}
+            {channels.discord ? (
+              <DiscordPicker
+                channelId={discordChannelId}
+                onChange={setDiscordChannelId}
+                pendingMonitorName={name}
+              />
+            ) : null}
+            {channels.slack ? (
+              <SlackPicker
+                workspaceId={slackWorkspaceId}
+                channelId={slackChannelId}
+                onChange={({ workspaceId, channelId }) => {
+                  setSlackWorkspaceId(workspaceId)
+                  setSlackChannelId(channelId)
+                }}
+                pendingMonitorName={name}
+              />
+            ) : null}
           </Field>
           <FormError message={submitError} />
           <ModalActions>
@@ -156,7 +281,7 @@ function AddServiceModal({ open, onClose }: Props) {
         </>
       ) : (
         <div className={styles.result}>
-          <h3 className={styles.heading}>Service created: {name}</h3>
+          <h3 className={styles.heading}>Service &quot;{name}&quot; created</h3>
           <div className={styles.label}>API Key</div>
           <CodeBlock value={apiKey} />
           <p className={styles.note}>

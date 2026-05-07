@@ -12,9 +12,20 @@ import QuickStartModal from '../components/modals/QuickStartModal'
 import SettingsModal, { type Tab as SettingsTab } from '../components/modals/SettingsModal'
 import { useMe } from '../api/hooks/useSession'
 import { useServers } from '../api/hooks/useServers'
+import {
+  clearPendingMonitor,
+  getPendingMonitor,
+} from '../api/hooks/useOAuthReturn'
 import { ApiError } from '../api/client'
 import type { Monitor } from '../types'
 import styles from './Dashboard.module.css'
+
+type PendingStash = {
+  add?: boolean
+  editId?: string | null
+  name?: string
+  channel?: 'email' | 'discord' | 'slack' | 'google'
+}
 
 type SortValue = 'created' | 'name' | 'status'
 
@@ -30,15 +41,49 @@ function Dashboard() {
   const servers = useServers({ page, sort, search })
 
   // OAuth-return: useOAuthReturn navigates here with state.openSettings set
-  // to the tab the modal should open on. Captured once at mount via lazy
-  // useState so it survives the state-clearing effect below.
+  // to the tab the modal should open on, OR with state.reopenMonitor when
+  // the user kicked off the OAuth flow from inside the Add/Edit Service
+  // modal. Both are captured once at mount via lazy useState so they survive
+  // the state-clearing effect below.
   const [oauthInitialTab, setOauthInitialTab] = useState<SettingsTab | null>(
     () => {
       const s = location.state as { openSettings?: SettingsTab } | null
       return s?.openSettings ?? null
     },
   )
-  const [addOpen, setAddOpen] = useState(false)
+  const [reopenMonitor] = useState<boolean>(() => {
+    const s = location.state as { reopenMonitor?: boolean } | null
+    return Boolean(s?.reopenMonitor)
+  })
+  // Scope link errors to the originating flow so the message doesn't leak
+  // across modals (e.g. Settings showing an error from a monitors-flow attempt).
+  const [linkErrorForMonitor, setLinkErrorForMonitor] = useState<string | null>(
+    () => {
+      const s = location.state as {
+        reopenMonitor?: boolean
+        linkError?: string | null
+      } | null
+      return s?.reopenMonitor ? (s.linkError ?? null) : null
+    },
+  )
+  const [linkErrorForSettings, setLinkErrorForSettings] = useState<
+    string | null
+  >(() => {
+    const s = location.state as {
+      openSettings?: SettingsTab
+      linkError?: string | null
+    } | null
+    return s?.openSettings ? (s.linkError ?? null) : null
+  })
+  const [pendingEditId, setPendingEditId] = useState<string | null>(() => {
+    if (!reopenMonitor) return null
+    const stash = getPendingMonitor<PendingStash>()
+    return stash?.editId ?? null
+  })
+
+  const [addOpen, setAddOpen] = useState(
+    () => reopenMonitor && pendingEditId === null,
+  )
   const [quickOpen, setQuickOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(oauthInitialTab !== null)
   const [editTarget, setEditTarget] = useState<Monitor | null>(null)
@@ -46,7 +91,7 @@ function Dashboard() {
   const [rotateTarget, setRotateTarget] = useState<Monitor | null>(null)
 
   // Clear the router state so a hard refresh of /dashboard after an OAuth
-  // return doesn't reopen the Settings modal again.
+  // return doesn't reopen the modal again.
   useEffect(() => {
     if (location.state) {
       navigate(location.pathname, { replace: true, state: null })
@@ -61,6 +106,18 @@ function Dashboard() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPage(1)
   }, [search, sort])
+
+  // Resolve the pending edit target once servers load. If the monitor isn't
+  // found, fall back to opening the Add modal so the user isn't stranded.
+  useEffect(() => {
+    if (!pendingEditId || !servers.data) return
+    const match = servers.data.servers.find((s) => s.id === pendingEditId)
+    if (!match) clearPendingMonitor()
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setEditTarget(match ?? null)
+    setAddOpen(match ? false : true)
+    setPendingEditId(null)
+  }, [pendingEditId, servers.data])
 
   // If /api/me returns 401, the global handler in App.tsx redirects to /.
   // Render nothing in the meantime to avoid a flash of the dashboard chrome.
@@ -146,13 +203,21 @@ function Dashboard() {
       <AddServiceModal
         key={`add-${addOpen}`}
         open={addOpen}
-        onClose={() => setAddOpen(false)}
+        onClose={() => {
+          setAddOpen(false)
+          setLinkErrorForMonitor(null)
+        }}
+        linkError={linkErrorForMonitor}
       />
       <EditServiceModal
         key={`edit-${editTarget?.id ?? 'closed'}`}
         open={editTarget !== null}
-        onClose={() => setEditTarget(null)}
+        onClose={() => {
+          setEditTarget(null)
+          setLinkErrorForMonitor(null)
+        }}
         service={editTarget}
+        linkError={linkErrorForMonitor}
       />
       <DeleteServiceModal
         key={`delete-${deleteTarget?.id ?? 'closed'}`}
@@ -171,9 +236,11 @@ function Dashboard() {
         key={`settings-${settingsOpen}`}
         open={settingsOpen}
         initialTab={oauthInitialTab ?? undefined}
+        linkError={linkErrorForSettings}
         onClose={() => {
           setSettingsOpen(false)
           setOauthInitialTab(null)
+          setLinkErrorForSettings(null)
         }}
         onSignedOut={() => navigate('/', { replace: true })}
       />

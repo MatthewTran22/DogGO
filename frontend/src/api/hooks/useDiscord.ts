@@ -8,6 +8,10 @@ export function useDiscordChannels(enabled = true) {
     queryKey: queryKeys.discord.channels,
     queryFn: getDiscordChannels,
     enabled,
+    // Force a fresh fetch every time a modal mounts the picker. Mirrors the
+    // legacy `discordGuilds = null` reset on modal open — guarantees the
+    // post-OAuth state isn't masked by a stale 403.
+    staleTime: 0,
     // 403 means the user needs to (re)link Discord — don't retry, the UI
     // shows a "Connect Discord" CTA.
     retry: (failureCount, error) => {

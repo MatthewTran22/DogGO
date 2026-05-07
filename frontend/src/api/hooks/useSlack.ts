@@ -11,6 +11,9 @@ export function useSlackWorkspaces(enabled = true) {
     queryKey: queryKeys.slack.workspaces,
     queryFn: getSlackWorkspaces,
     enabled,
+    // Force a fresh fetch on every modal mount so a workspace just installed
+    // via OAuth isn't masked by a cached empty list.
+    staleTime: 0,
   })
 }
 

@@ -1,4 +1,4 @@
-# Multi-stage: build the React SPA with Node, then bake the static output into
+#Multi-stage: build the React SPA with Node, then bake the static output into
 # the OpenResty image so nginx serves it directly. Build context is the project
 # root (see docker-compose.yml), so paths are repo-relative.
 
@@ -10,10 +10,17 @@ RUN pnpm install --frozen-lockfile
 COPY frontend/ ./
 RUN pnpm run build
 
-FROM openresty/openresty:alpine-fat
-
-# Install lua-resty-prometheus for metrics exposition
+# Builder stage: alpine-fat ships luarocks + a C toolchain so we can install
+# nginx-lua-prometheus. Neither is needed at runtime, so this layer is discarded.
+FROM openresty/openresty:alpine-fat AS builder
 RUN luarocks install nginx-lua-prometheus
+
+# Runtime stage: plain alpine OpenResty (no luarocks, no toolchain), with the
+# pure-Lua module copied in from the builder.
+FROM openresty/openresty:alpine
+
+COPY --from=builder /usr/local/openresty/luajit/share/lua/ \
+                    /usr/local/openresty/luajit/share/lua/
 
 # Remove default config
 RUN rm /etc/nginx/conf.d/default.conf 2>/dev/null || true
