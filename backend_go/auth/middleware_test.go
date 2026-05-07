@@ -246,3 +246,64 @@ func TestSaveSession_RoundTrip(t *testing.T) {
 	assert.Equal(t, http.StatusOK, readRec.Code)
 	assert.Equal(t, user, got)
 }
+
+// Regression: a user whose existing watchemgo_user cookie can't be decoded
+// (signed under an old SESSION_SECRET, or whose codec timestamp is older than
+// the current MaxAge window) must still be able to log in. gorilla/sessions
+// returns both a fresh session and a decode error from Store.New; SaveSession
+// must overwrite the stale cookie rather than abort.
+func TestSaveSession_OverwritesUndecodableCookie(t *testing.T) {
+	// Encode a cookie under an old secret.
+	oldStore := sessions.NewCookieStore([]byte("old-secret"))
+	oldStore.Options.Path = "/"
+	gothic.Store = oldStore
+
+	seedReq := httptest.NewRequest(http.MethodGet, "/callback", nil)
+	seedRec := httptest.NewRecorder()
+	staleSession, err := oldStore.New(seedReq, "watchemgo_user")
+	require.NoError(t, err)
+	staleSession.Values["user_data"] = `{"user_id":"old"}`
+	require.NoError(t, staleSession.Save(seedReq, seedRec))
+
+	staleCookies := seedRec.Result().Cookies()
+	require.NotEmpty(t, staleCookies)
+
+	// Rotate to a new secret. The stale cookie can no longer HMAC-verify.
+	newStore := sessions.NewCookieStore([]byte("new-secret"))
+	newStore.Options.Path = "/"
+	gothic.Store = newStore
+
+	// Sanity check: the stale cookie really is undecodable under the new store.
+	probeReq := httptest.NewRequest(http.MethodGet, "/callback", nil)
+	for _, c := range staleCookies {
+		probeReq.AddCookie(c)
+	}
+	_, decodeErr := newStore.New(probeReq, "watchemgo_user")
+	require.Error(t, decodeErr, "test premise broken: stale cookie should not decode under new secret")
+
+	// Now drive SaveSession with the stale cookie present. It must succeed
+	// and emit a fresh, decodable cookie.
+	user := SessionUser{
+		UserID:   "uid-new",
+		Email:    "new@example.com",
+		Name:     "New",
+		Provider: "google",
+	}
+	saveReq := httptest.NewRequest(http.MethodGet, "/callback", nil)
+	for _, c := range staleCookies {
+		saveReq.AddCookie(c)
+	}
+	saveRec := httptest.NewRecorder()
+
+	_, err = SaveSession(saveReq, saveRec, user)
+	require.NoError(t, err, "SaveSession must not abort when an undecodable cookie is present")
+
+	// The new cookie should round-trip cleanly under the new store.
+	readReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	for _, c := range saveRec.Result().Cookies() {
+		readReq.AddCookie(c)
+	}
+	got, ok := ParseSession(readReq)
+	require.True(t, ok, "newly written cookie must parse")
+	assert.Equal(t, "uid-new", got.UserID)
+}
