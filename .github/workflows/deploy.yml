@@ -154,6 +154,10 @@ jobs:
     with:
       run_health_check: true
       deploy_monitoring: true
+      # Canary VM has no Let's Encrypt cert for doggo.ink, so the OpenResty
+      # nginx container can't start. Until we split nginx onto its own VM,
+      # canary deploys watchemgo + workers only. See architecture.md.
+      deploy_nginx: false
       environment_name: production
     secrets:
       VM_IP: ${{ secrets.MATT_VM_IP }}
@@ -187,6 +191,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     uses: ./.github/workflows/utilities.yml
     with:
+      run_health_check: true
       deploy_monitoring: true
       environment_name: production
     secrets:
