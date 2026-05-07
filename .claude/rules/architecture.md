@@ -101,18 +101,20 @@
 
 ## CI/CD & Deployment
 - Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests + auto-rollback).
-- Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM).
-- `utilities.yml` reusable workflow: accepts `image_prefix` and `rollback_on_failure` inputs. Deploys watchemgo + stalechecker + alertworker + nginx + optional monitoring stack (Prometheus + Grafana).
+- Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM, smoke tests + auto-rollback).
+- `utilities.yml` reusable workflow: accepts `image_prefix`, `rollback_on_failure`, `run_health_check`, `deploy_monitoring`, and `deploy_nginx` inputs. Deploys watchemgo + stalechecker + alertworker + (optional nginx + redis) + optional monitoring stack (Prometheus + Grafana).
 - Path filters: CI runs only when `backend_go/**`, `nginx/**`, `db/**`, or `.github/workflows/**` changes.
 - `concurrency` group prevents overlapping deploys.
 - Firewall rules in DOCKER-USER iptables chain restrict monitoring ports (9090, 9091, 3000) to internal + monitoring VM only.
+- **`deploy_nginx` input (default `true`)** — when `false`, the deploy and rollback steps skip the nginx + redis containers and the smoke test omits `SMOKE_NGINX_URL`/`SMOKE_NGINX_METRICS_URL` (smoketest skips the nginx-related checks when those env vars are empty). Used today on canary because Matt's VM has no Let's Encrypt cert for `doggo.ink` so the OpenResty container can't start; longer-term this is the prototype for the next-semester nginx-on-its-own-VM split, where app VMs run watchemgo + workers only.
+- **Rollback gate (`utilities.yml` Rollback step):** requires `PREV_APP` (mandatory) and only consults `PREV_NGINX` when `deploy_nginx=true` *and* a previous nginx image was actually recorded. An empty `PREV_NGINX` (e.g., nginx was crash-looping at deploy time so `docker inspect` came back blank) no longer blocks rolling back the app/workers. Migrations are *not* rolled back — the workflow only swaps container images and relies on schema changes being forward-compatible.
 
 **Docker containers** — each VM runs these on the `watchemgo-net` network:
 - **watchemgo** — main HTTP server (port 8080 internal, 9090 Prometheus metrics)
-- **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis (ports 80, 443, 9300 Prometheus metrics)
+- **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis (ports 80, 443, 9300 Prometheus metrics) — *skipped on VMs deployed with `deploy_nginx: false`*
 - **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
 - **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
-- **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume)
+- **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume) — *lifecycle tied to nginx; skipped when `deploy_nginx: false`*
 - **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
 - **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)
 - **grafana** — dashboards (port 3000 external, only on deploy_monitoring VMs)

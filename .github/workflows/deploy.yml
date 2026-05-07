@@ -154,6 +154,7 @@ jobs:
     with:
       run_health_check: true
       deploy_monitoring: true
+      deploy_nginx: false
       environment_name: production
     secrets:
       VM_IP: ${{ secrets.MATT_VM_IP }}
@@ -187,6 +188,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     uses: ./.github/workflows/utilities.yml
     with:
+      run_health_check: true
       deploy_monitoring: true
       environment_name: production
     secrets:
