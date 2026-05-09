@@ -14,10 +14,17 @@ services:
     networks:
       - watchemgo-net
 
+  frontend:
+    build:
+      context: ./frontend
+    image: watchemgo-frontend:local
+
   nginx:
     build:
       context: .
       dockerfile: nginx/Dockerfile
+      args:
+        FRONTEND_IMAGE: watchemgo-frontend:local
     restart: always
     ports:
       - "80:80"
@@ -30,6 +37,7 @@ services:
     depends_on:
       - watchemgo
       - redis
+      - frontend
     networks:
       - watchemgo-net
 
