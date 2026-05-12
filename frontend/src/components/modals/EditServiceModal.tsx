@@ -16,7 +16,7 @@ import {
   getPendingMonitor,
   setPendingMonitor,
 } from '../../api/hooks/useOAuthReturn'
-import { formatInterval, parseInterval } from './intervalUtils'
+import { formatInterval, parseInterval, useIntervalMask } from './intervalUtils'
 import type { Monitor } from '../../types'
 import pickerStyles from './ChannelPicker.module.css'
 
@@ -62,7 +62,8 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
   const [interval, setInterval] = useState(() =>
     service ? formatInterval(service.interval_sec) : '00:05:00',
   )
-  const [grace, setGrace] = useState(() => service?.grace_period ?? 3)
+  const intervalMask = useIntervalMask(interval, setInterval)
+  const [grace, setGrace] = useState(() => String(service?.grace_period ?? 3))
   const [channels, setChannels] = useState(() => ({
     email:
       initialStash?.channel === 'email' || initialStash?.channel === 'google'
@@ -116,6 +117,11 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
       setValidationError('Interval must be in HH:MM:SS format')
       return
     }
+    const gracePeriod = parseInt(grace, 10)
+    if (!gracePeriod || gracePeriod < 1) {
+      setValidationError('Grace period must be at least 1.')
+      return
+    }
     setValidationError(undefined)
 
     const notifyChannels = (
@@ -126,7 +132,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
       {
         name: name.trim(),
         interval_sec: intervalSec,
-        grace_period: grace,
+        grace_period: gracePeriod,
         notify_channels: notifyChannels,
         discord_channel_id: channels.discord ? discordChannelId : null,
         slack_workspace_id: channels.slack ? slackWorkspaceId : null,
@@ -168,7 +174,8 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
         <TextInput
           id="edit-interval"
           value={interval}
-          onChange={(e) => setInterval(e.target.value)}
+          onChange={() => {}}
+          {...intervalMask}
           required
         />
       </Field>
@@ -182,7 +189,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
           type="number"
           min={1}
           value={grace}
-          onChange={(e) => setGrace(Number(e.target.value))}
+          onChange={(e) => setGrace(e.target.value)}
           required
         />
       </Field>
