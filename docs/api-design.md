@@ -398,10 +398,6 @@ backend_go/
 │   ├── slack.go             # Slack OAuth install, callback, channel listing (SlackHandler, SlackQuerier)
 │   ├── slack_test.go        # Slack handler unit tests (install redirect, callback exchange, channel listing)
 │   └── testmain_test.go     # TestMain — initializes encrypt for handler tests
-├── static/
-│   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification checkboxes, Discord server/channel picker, Slack channel picker)
-│   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector, Discord guild/channel dropdown picker, Slack channel picker)
-│   └── style.css            # Dark theme styles (includes .channel-group/.channel-option, .discord-picker/.discord-select, .slack-picker/.slack-select/.slack-install-btn)
 ```
 
 ---

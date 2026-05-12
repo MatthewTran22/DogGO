@@ -18,7 +18,7 @@ import {
   getPendingMonitor,
   setPendingMonitor,
 } from '../../api/hooks/useOAuthReturn'
-import { parseInterval } from './intervalUtils'
+import { parseInterval, useIntervalMask } from './intervalUtils'
 import pickerStyles from './ChannelPicker.module.css'
 import styles from './ResultModal.module.css'
 
@@ -77,7 +77,8 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   const [phase, setPhase] = useState<Phase>('form')
   const [name, setName] = useState(initialStash?.name ?? '')
   const [interval, setInterval] = useState('00:05:00')
-  const [grace, setGrace] = useState(3)
+  const intervalMask = useIntervalMask(interval, setInterval)
+  const [grace, setGrace] = useState('3')
   const [channels, setChannels] = useState<Channels>(() => {
     const base = defaultChannelsForProvider(me.data?.provider)
     if (initialStash?.channel === 'discord') base.discord = true
@@ -102,7 +103,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
     setPhase('form')
     setName('')
     setInterval('00:05:00')
-    setGrace(3)
+    setGrace('3')
     setChannels(defaultChannelsForProvider(me.data?.provider))
     setDiscordChannelId(null)
     setSlackWorkspaceId(null)
@@ -136,6 +137,11 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
       setValidationError('Interval must be in HH:MM:SS format')
       return
     }
+    const gracePeriod = parseInt(grace, 10)
+    if (!gracePeriod || gracePeriod < 1) {
+      setValidationError('Grace period must be at least 1.')
+      return
+    }
     setValidationError(undefined)
 
     const notifyChannels = (
@@ -146,7 +152,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
       {
         name: name.trim(),
         interval_sec: intervalSec,
-        grace_period: grace,
+        grace_period: gracePeriod,
         notify_channels: notifyChannels,
         discord_channel_id: channels.discord ? discordChannelId : null,
         slack_workspace_id: channels.slack ? slackWorkspaceId : null,
@@ -200,7 +206,8 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
             <TextInput
               id="srv-interval"
               value={interval}
-              onChange={(e) => setInterval(e.target.value)}
+              onChange={() => {}}
+              {...intervalMask}
               required
             />
           </Field>
@@ -214,7 +221,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
               type="number"
               min={1}
               value={grace}
-              onChange={(e) => setGrace(Number(e.target.value))}
+              onChange={(e) => setGrace(e.target.value)}
               required
             />
           </Field>

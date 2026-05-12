@@ -21,7 +21,6 @@ COPY --from=builder /app/watchemgo .
 COPY --from=builder /app/smoketest .
 COPY --from=builder /app/stalechecker .
 COPY --from=builder /app/alertworker .
-COPY --from=builder /app/static ./static
 
 EXPOSE 8080
 

@@ -36,7 +36,7 @@ DogGO is a web-based service designed to monitor public and private services and
 ## Prerequisites
 
 - [Go](https://go.dev/dl/) v1.25+
-- [Docker](https://docs.docker.com/get-docker/)
+wh- [Docker](https://docs.docker.com/get-docker/)
 - [Git](https://git-scm.com/downloads)
 - OAuth credentials for at least one provider (Google, GitHub, or Discord)
 

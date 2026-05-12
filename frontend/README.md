@@ -1,7 +1,8 @@
 # WatchEmGo Frontend
 
-Independent frontend for WatchEmGo. Not yet wired up to the backend — the Go
-server at `backend_go/` keeps serving its own static UI for now.
+React SPA for WatchEmGo. Built by `frontend/Dockerfile` and served by nginx
+(see `nginx/Dockerfile` — it copies the built `dist/` from the frontend image).
+The Go server is API-only.
 
 ## Stack
 
