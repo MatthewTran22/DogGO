@@ -134,6 +134,24 @@ describe('ServiceCard', () => {
     expect(getByText('Acme')).toBeInTheDocument()
   })
 
+  it('opens the analytics page in a new tab from the kebab menu', () => {
+    const openSpy = vi
+      .spyOn(window, 'open')
+      .mockImplementation(() => null)
+    const { getByText, getByRole } = render(
+      <ServiceCard
+        service={baseMonitor}
+        onEdit={() => {}}
+        onRotate={() => {}}
+        onDelete={() => {}}
+      />,
+    )
+
+    fireEvent.click(getByRole('button', { name: '⋮' }))
+    fireEvent.click(getByText('Analytics'))
+    expect(openSpy).toHaveBeenCalledWith('/monitor/m1', '_blank', 'noopener')
+  })
+
   it('opens the dropdown menu and dispatches edit/rotate/delete', () => {
     const onEdit = vi.fn()
     const onRotate = vi.fn()

@@ -17,6 +17,9 @@ export const queryKeys = {
     list: (params: ServersListParams) => ['servers', 'list', params] as const,
     detail: (id: string) => ['servers', 'detail', id] as const,
   },
+  monitorEvents: {
+    list: (id: string) => ['monitor-events', id] as const,
+  },
   discord: {
     channels: ['discord', 'channels'] as const,
   },

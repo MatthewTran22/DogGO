@@ -4,7 +4,25 @@
 
 export type MonitorStatus = 'active' | 'down' | 'pending' | 'paused'
 
+export type MonitorEventType = 'first_ping' | 'down' | 'recovery'
+
 export type Provider = 'google' | 'github' | 'discord'
+
+// GET /api/servers/{id}/events — handlers.EventsHandler.List response.
+// Cursor pagination: when next_before / next_before_id are non-null, supply
+// both as ?before=&before_id= on the next request.
+export type MonitorEvent = {
+  id: string
+  monitor_id: string
+  event_type: MonitorEventType
+  occurred_at: string
+}
+
+export type ListMonitorEventsResponse = {
+  events: MonitorEvent[]
+  next_before: string | null
+  next_before_id: string | null
+}
 
 // Monitor returned by GET /api/servers (list rows), GET /api/servers/{id},
 // PUT /api/servers/{id}. api_key is NOT included on these responses.

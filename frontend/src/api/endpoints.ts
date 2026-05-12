@@ -7,6 +7,7 @@ import type {
   AppConfig,
   DiscordGuildChannels,
   LinkedProvider,
+  ListMonitorEventsResponse,
   ListServersResponse,
   Monitor,
   MonitorWithKey,
@@ -68,6 +69,24 @@ export const deleteServer = (id: string) =>
 
 export const rotateApiKey = (id: string) =>
   apiFetch<RotateKeyResponse>(`/api/servers/${id}/rotate`, { method: 'POST' })
+
+// ── Monitor events ──────────────────────────────────────────────────────────
+
+export type MonitorEventsCursor = { before: string; before_id: string }
+
+export const listMonitorEvents = (
+  id: string,
+  cursor?: MonitorEventsCursor,
+) => {
+  const params = new URLSearchParams({ limit: '50' })
+  if (cursor) {
+    params.set('before', cursor.before)
+    params.set('before_id', cursor.before_id)
+  }
+  return apiFetch<ListMonitorEventsResponse>(
+    `/api/servers/${encodeURIComponent(id)}/events?${params.toString()}`,
+  )
+}
 
 // ── Discord ─────────────────────────────────────────────────────────────────
 
