@@ -8,7 +8,7 @@ export function formatInterval(seconds: number): string {
 }
 
 export function parseInterval(value: string): number | null {
-  const match = value.trim().match(/^(\d{1,2}):(\d{2}):(\d{2})$/)
+  const match = value.trim().match(/^(\d{1,3}):(\d{2}):(\d{2})$/)
   if (!match) return null
   const h = Number(match[1])
   const m = Number(match[2])
