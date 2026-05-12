@@ -56,7 +56,6 @@ function SettingsModal({
     }
     // intentionally only depends on `open` and `profileQuery.data` — see
     // comment above
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, profileQuery.data])
 
   function handleSaveProfile() {

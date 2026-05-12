@@ -68,8 +68,36 @@ jobs:
           SESSION_SECRET: test
         run: go test -v -race -coverprofile=coverage.out ./...
 
+  build-frontend:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Enable pnpm via corepack
+        run: corepack enable && corepack prepare pnpm@10.33.0 --activate
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm run lint
+
+      - name: Test
+        run: pnpm test
+
   build-images:
-    needs: [build]
+    needs: [build, build-frontend]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:

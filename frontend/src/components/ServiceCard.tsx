@@ -13,7 +13,7 @@ type Props = {
   onDelete: (service: Monitor) => void
 }
 
-function formatInterval(seconds: number) {
+function formatIntervalShort(seconds: number) {
   if (seconds <= 0) return '0s'
   const h = Math.floor(seconds / 3600)
   const m = Math.floor((seconds % 3600) / 60)
@@ -86,7 +86,7 @@ function ServiceCard({ service, onEdit, onRotate, onDelete }: Props) {
       <div className={styles.details}>
         <span className={styles.detailItem}>
           <span className={styles.detailLabel}>Interval:</span>
-          {formatInterval(service.interval_sec)}
+          {formatIntervalShort(service.interval_sec)}
         </span>
         <span className={styles.detailItem}>
           <span className={styles.detailLabel}>Grace:</span>
