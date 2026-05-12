@@ -58,6 +58,14 @@ function ServiceCard({ service, onEdit, onRotate, onDelete }: Props) {
             <MenuItem
               onClick={() => {
                 setMenuOpen(false)
+                window.open(`/monitor/${service.id}`, '_blank', 'noopener')
+              }}
+            >
+              Analytics
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                setMenuOpen(false)
                 onEdit(service)
               }}
             >

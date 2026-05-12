@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import Login from './routes/Login'
 import Dashboard from './routes/Dashboard'
 import AuthReturn from './routes/AuthReturn'
+import MonitorEvents from './routes/MonitorEvents'
 import { UNAUTHORIZED_EVENT } from './api/client'
 import { queryKeys } from './api/queryKeys'
 
@@ -52,6 +53,7 @@ function App() {
         <Routes>
           <Route path="/" element={<Login />} />
           <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/monitor/:id" element={<MonitorEvents />} />
           <Route path="/auth/return" element={<AuthReturn />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
