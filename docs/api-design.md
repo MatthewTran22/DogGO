@@ -134,16 +134,19 @@ Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/
 |---|---|---|
 | `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
 | `monitor_id` | `UUID` (FK → `monitors.id`, CASCADE) | The monitor this alert is for |
-| `alert_type` | `TEXT NOT NULL` | `"down"` or `"recovery"` |
+| `alert_type` | `TEXT NOT NULL` | `"down"`, `"recovery"`, or `"custom"` |
 | `status` | `TEXT NOT NULL` (default `'pending'`) | `pending` / `processing` (terminal states move to `alert_history`) |
 | `retry_count` | `INTEGER` (default 0) | Current retry attempt |
 | `max_retries` | `INTEGER` (default 3) | Maximum retry attempts before marking failed |
 | `error_detail` | `TEXT` (nullable) | Error message from last failed attempt |
 | `created_at` | `TIMESTAMPTZ` | When the alert was enqueued |
 | `processed_at` | `TIMESTAMPTZ` (nullable) | When the alert entered its current `processing` attempt (set by `DequeueAlerts`, cleared by `RetryAlert`); used by the stale-processing recovery to detect rows stuck in `processing` |
+| `service_message` | `TEXT` (nullable) | Free text the monitored service reported on its heartbeat. `NULL` except on `custom` alerts |
+| `service_status` | `TEXT` (nullable) | Free-text status the service reported (`error`, `warning`, anything). `NULL` except on `custom` alerts |
 
 - **Partial index:** On `created_at` where `status IN ('pending', 'processing')` for efficient polling by the alert worker.
-- **Producers:** The stale checker enqueues "down" alerts; the heartbeat handler enqueues "recovery" alerts.
+- **Producers:** The stale checker enqueues "down" alerts; the heartbeat handler enqueues "recovery" alerts and "custom" alerts (the latter whenever a heartbeat body carries a service-reported message/status).
+- **`service_*` naming:** prefixed to avoid colliding with `status` (the dispatch state) and to distinguish the user's reported text from `error_detail`, which is WatchEmGo's own dispatch-failure message.
 - **Consumer:** The alert worker process polls for pending alerts, dispatches notifications via `NotificationService`, then atomically moves the row to `alert_history` as `completed` or `failed`. Retryable failures stay in `alert_queue` with incremented `retry_count`.
 
 ### `alert_history` — completed and permanently failed alerts
@@ -152,7 +155,7 @@ Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/
 |---|---|---|
 | `id` | `UUID` (PK) | Original alert ID (from `alert_queue`) |
 | `monitor_id` | `UUID NOT NULL` | The monitor this alert was for (no FK — survives monitor deletion) |
-| `alert_type` | `TEXT NOT NULL` | `"down"` or `"recovery"` |
+| `alert_type` | `TEXT NOT NULL` | `"down"`, `"recovery"`, or `"custom"` |
 | `status` | `TEXT NOT NULL` | `"completed"` or `"failed"` |
 | `retry_count` | `INTEGER` | Final retry count |
 | `max_retries` | `INTEGER` | Maximum retry attempts |
@@ -160,6 +163,8 @@ Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/
 | `created_at` | `TIMESTAMPTZ` | When the alert was originally enqueued |
 | `processed_at` | `TIMESTAMPTZ` (nullable) | When the alert reached its terminal state |
 | `moved_at` | `TIMESTAMPTZ` | When the row was moved from `alert_queue` |
+| `service_message` | `TEXT` (nullable) | Carried over from `alert_queue` so a `custom` alert's reported text survives archival |
+| `service_status` | `TEXT` (nullable) | Carried over from `alert_queue` |
 
 - **Indexes:** `(monitor_id, created_at DESC)` for per-monitor history, `(alert_type, created_at DESC)` for filtering by type.
 - **No FK on `monitor_id`:** History is preserved even when monitors are deleted.
@@ -171,12 +176,15 @@ Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/
 |---|---|---|
 | `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
 | `monitor_id` | `UUID` (FK → `monitors.id`, CASCADE) | The monitor this event belongs to |
-| `event_type` | `TEXT NOT NULL` (CHECK in `'first_ping'`, `'down'`, `'recovery'`) | Kind of state transition |
-| `occurred_at` | `TIMESTAMPTZ NOT NULL` (default `now()`) | When the transition happened |
+| `event_type` | `TEXT NOT NULL` (CHECK in `'first_ping'`, `'down'`, `'recovery'`, `'custom'`) | Kind of event |
+| `occurred_at` | `TIMESTAMPTZ NOT NULL` (default `now()`) | When the event happened |
+| `service_message` | `TEXT` (nullable) | Free text the monitored service reported on its heartbeat. `NULL` except on `custom` events |
+| `service_status` | `TEXT` (nullable) | Free-text status the service reported. `NULL` except on `custom` events |
 
 - **Index:** `(monitor_id, occurred_at DESC)` — matches the per-monitor newest-first read pattern.
 - **Cascade on monitor delete:** events disappear with their monitor (unlike `alert_history`, which deliberately survives).
-- **Producers:** heartbeat handler inserts `first_ping` (on `pending → active`) and `recovery` (on `down → active`); stalechecker batch-inserts `down` rows after marking monitors stale.
+- **Producers:** heartbeat handler inserts `first_ping` (on `pending → active`) and `recovery` (on `down → active`); stalechecker batch-inserts `down` rows after marking monitors stale. The heartbeat handler also inserts `custom` rows whenever a heartbeat body carries a service-reported message/status.
+- **`custom` is not a state transition:** the monitor's status is unchanged. It records what the service said about itself, so it can occur on an `active → active` heartbeat where no other event type would. It is additive — a heartbeat that both transitions state *and* carries a report writes two rows.
 - **Write semantics:** non-transactional with the operation that produced them. If the event insert fails, the heartbeat / status flip is preserved and the failure is logged. Losing a log row is preferable to rolling back the user-visible state change.
 - **Backfill:** migration 000012 seeds `first_ping` for every existing monitor with `last_ping_at`. No synthetic `down` row for currently-down monitors — `trigger_at` is the stale-check deadline (not the actual transition moment) and `last_ping_at + interval` is also approximate, so seeding either would mislead the analytics page. Pre-existing down monitors get their first event row at the next real recovery or re-down.
 - **Retention:** Cleanup/retention of `monitor_events` is a future concern (tracked separately). Storage scales with state-transition incidents rather than traffic, but a flapping monitor (frequent down↔recovery cycles) will still grow the table over time.
@@ -266,6 +274,19 @@ POST  /api/heartbeat    Record a heartbeat (Authorization: Bearer <api_key>)
 - API key identifies the specific monitor
 - First heartbeat transitions monitor status from `pending` → `active`
 
+**Optional service-reported message/status.** The request body is optional. A service may report a problem inside itself while still pinging successfully:
+
+```json
+{ "message": "db connection pool exhausted", "status": "error" }
+```
+
+- Both fields are optional and independent — sending **either** one is enough. Sending neither (no body, `{}`, or empty strings) is an ordinary heartbeat with no extra behaviour.
+- When either is non-empty, the heartbeat additionally writes a `custom` row to `monitor_events` and enqueues a `custom` alert, dispatched to the monitor's configured channels (email/Discord/Slack) like any other alert.
+- This is **independent of the status transition**: it fires on any heartbeat carrying a report, `active`→`active` included, since that is the case where a still-healthy monitor needs to surface a problem the dead-man's-switch cannot see.
+- **WatchEmGo never validates the content of either field.** `status` is free text in the service's own vocabulary (`error`, `warning`, `db_timeout`, anything) — it is not a fixed enum, and unrecognized values are stored and displayed as-is rather than rejected. Whitespace is not trimmed.
+- Each field is capped at 2000 bytes (Discord's message limit) and **truncated, not rejected**, on a UTF-8 rune boundary. A body over 1 MB returns 400, as does a body that was sent but is not valid JSON. A request with no body at all is never an error.
+- Alert volume is the caller's responsibility: a service that attaches a report to every heartbeat raises an alert every time. There is no server-side throttling or deduplication (tracked separately as a future concern).
+
 ### Server Management (Authenticated — requires OAuth session)
 
 ```
@@ -305,8 +326,9 @@ PUT       /api/monitors/{id}/public-access         Set {"enabled": boolean} (own
 
 - `limit` defaults to 50 when omitted; otherwise must be between 1 and 200 inclusive — out-of-range or non-numeric values return 400.
 - The cursor is the tuple `(before, before_id)`: `before` is an RFC3339 timestamp, `before_id` is the row's UUID. Both must be supplied together — pass the previous response's `next_before` and `next_before_id` to fetch the next page. The tuple cursor avoids dropping rows when two events share the same `occurred_at`.
-- Response shape: `{"events": [{"id", "event_type", "occurred_at"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
-- `event_type` is one of `first_ping`, `down`, `recovery`.
+- Response shape: `{"events": [{"id", "event_type", "occurred_at", "service_message", "service_status"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
+- `event_type` is one of `first_ping`, `down`, `recovery`, `custom`.
+- `service_message` and `service_status` are the free text a service reported on its heartbeat (see POST /api/heartbeat above). Both are `null` on `first_ping`/`down`/`recovery` rows; on a `custom` row at least one is non-null, but either may be `null` on its own. Note the response field names are prefixed (`service_*`) while the heartbeat *request* body uses the bare `message`/`status`.
 - Access is enforced at the query layer via `m.user_id = viewer_user_id OR m.is_public`. Inaccessible and nonexistent monitors return the same 404.
 - `next_before` and `next_before_id` are both `null` when fewer than `limit` rows are returned (end of stream).
 

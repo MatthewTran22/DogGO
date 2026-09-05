@@ -35,15 +35,28 @@
 - Dashboard cards navigate in the same tab to the unified page; owner-only sharing controls live on that page. Nginx limits page-data/event reads to 30 requests/minute per IP (burst 10). Responses are `no-store`, and `/monitor/` HTML/JSON are `noindex`.
 
 ## Event Log (`monitor_events`)
-- One row per state transition: `first_ping` (pending→active), `down` (active→down), `recovery` (down→active). No row for active→active heartbeats — the table tracks transitions, not pings, so storage scales with incidents not with traffic. Retention/cleanup is a future concern (tracked separately) — a flapping monitor still grows the table unboundedly.
+- One row per state transition: `first_ping` (pending→active), `down` (active→down), `recovery` (down→active). No row for active→active heartbeats — the table tracks transitions, not pings, so storage scales with incidents not with traffic. Plus `custom` (see Service-Reported Messages below), the one event type that is *not* a transition. Retention/cleanup is a future concern (tracked separately) — a flapping monitor still grows the table unboundedly.
 - `ON DELETE CASCADE` from `monitors` — events disappear with their monitor. Different policy than `alert_history` (which survives) because event logs are user-facing per-monitor data, not system-internal debugging.
 - **Non-transactional writes:** event inserts happen *after* the heartbeat / stale-check completes. A failed insert is logged but never rolls back the status change. Heartbeat handler calls `InsertMonitorEvent`; stalechecker batch-inserts via `BatchInsertDownEvents` after `FindMarkStaleAndEnqueueAlerts`. Both paths increment `watchemgo_monitor_event_insert_failed_total{event_type=...}` on failure (heartbeat by 1, stalechecker by `len(ids)`) so silent row loss is observable.
+- Rows also carry nullable `service_message` / `service_status`, non-NULL only on `custom` events.
 - API: `GET /api/monitors/{id}/events?limit=N&before=T&before_id=U` — keyset pagination via the tuple cursor `(before, before_id)`, default 50, max 200. Both cursor fields must be supplied together; a bare timestamp would silently drop rows when two events share the same `occurred_at`. Owner-or-public access is repeated in SQL.
 - Frontend: the per-monitor analytics page is opened by clicking the dashboard card in the same tab and includes a back link, event log, uptime placeholder, and owner-only public-access controls.
 - **Backfill on migration 000012:** Only seeds `first_ping` rows for monitors with `last_ping_at`. No synthetic `down` row for currently-down monitors — `trigger_at` is the stale-check deadline and `last_ping_at + interval` is approximate, so seeding either would mislead the analytics page. Pre-existing down monitors get their first event row at the next real recovery or re-down.
 
+## Service-Reported Messages (optional heartbeat body)
+- `POST /api/heartbeat` accepts an **optional** JSON body, `handlers.ServiceMonitorMSG` — `{"message": "...", "status": "..."}`. It lets a service report a problem inside itself (DB pool exhausted, upstream quota) while still pinging successfully.
+- **Both fields optional and independent:** either one non-empty triggers; neither does nothing. The predicate is `ServiceMonitorMSG.reported()` — a bare `!= ""` check with no trimming, so whitespace counts as reported.
+- **Fires independently of the transition switch**, `active`→`active` included — that is precisely the case a still-healthy monitor needs to report through. Additive: a heartbeat that both transitions *and* reports writes two event rows and enqueues two alerts.
+- **Content is never validated.** `status` is free text in the service's own vocabulary, deliberately not an enum — only the `event_type`/`alert_type` columns are CHECK-constrained, to the single canonical value `custom`. This keeps arbitrary user strings out of the constrained columns while still displaying them.
+- **Size:** each field truncated (never rejected) at 2000 bytes on a rune boundary via `truncateUTF8`; the body reader is capped at the shared `maxBodySize` (1 MB), which does reject. An absent body is not an error — `io.EOF` from the decoder means "nothing reported", so the decoder must not treat it as malformed.
+- **Discord's 2000-char message cap** is enforced separately in `notify.sendMessage` (`truncateRunes`), since the ingest cap plus template overhead can exceed it. This also protects the pre-existing down/recovery templates.
+- **Column naming:** `service_message` / `service_status` on all three tables. A bare `status` would collide with `alert_queue.status` (dispatch state), and the prefix separates user-reported text from `error_detail` (watchemgo's own dispatch-failure text). The heartbeat *request* body still uses bare `message`/`status`; only the stored/response shape is prefixed.
+- **Archival:** `CompleteAlert` / `FailAlertFinal` / `ArchiveStaleProcessingFailed` enumerate columns rather than `SELECT *`, so both service columns are listed explicitly — omitting them silently drops the reported text on the move to `alert_history`.
+- **`AlertContext.ServiceMessage`/`.ServiceStatus`** are the only fields not built from `GetUserNotificationInfo`; `dispatchAlert` merges them in from the alert row, since they are per-alert data rather than monitor config.
+- **No throttling.** A service that reports on every heartbeat raises an alert every time. Deliberately deferred — see `docs/heartbeat-service-message-plan.md` open question 1.
+
 ## Status & Event Constants
-- `db/sqlc/constants.go` exports `MonitorStatus*`, `MonitorEvent*`, `AlertType*` for type-safe Go usage. **The migrations `CHECK` constraints are the single source of truth**; both Go constants and SQL string literals (in `db/queries/*.sql`) mirror them. Renaming a status requires updating all three places. Generating the Go consts from the migration would close the gap but is not worth the codegen complexity at current scale.
+- `db/sqlc/constants.go` exports `MonitorStatus*`, `MonitorEvent*` (incl. `MonitorEventCustom`), `AlertType*` (incl. `AlertTypeCustom`) for type-safe Go usage. **The migrations `CHECK` constraints are the single source of truth**; both Go constants and SQL string literals (in `db/queries/*.sql`) mirror them. Renaming a status requires updating all three places. Generating the Go consts from the migration would close the gap but is not worth the codegen complexity at current scale.
 
 ## Rate Limiter (OpenResty Lua)
 - Rate limiting runs as Lua scripts inside OpenResty (the nginx container), not a separate process.
@@ -81,7 +94,7 @@
 - `NewNotificationService(smtp, discord, slack)` is nil-safe — nil args skipped.
 - Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), `notify_slack` (default false).
 - `GetUserNotificationInfo` joins users + monitors + user_providers + slack_installations in one query. Also returns `monitor_name` — alertworker uses this single query instead of separate `GetMonitorByID` + notification info calls.
-- Adding a new channel: (1) implement alerter, (2) add ChannelAlerter adapter, (3) add parameter to NewNotificationService.
+- Adding a new channel: (1) implement alerter, (2) add ChannelAlerter adapter, (3) add parameter to NewNotificationService. Each alerter implements `SendDownAlert` / `SendRecoveryAlert` / `SendCustomAlert`; `notify.serviceDetail` renders the reported status/message for all three channels, omitting whichever field is empty.
 
 ## Discord Integration
 - Reuses OAuth application as bot. `DiscordHTTP` embedded struct shared by alerter and client (DRY).

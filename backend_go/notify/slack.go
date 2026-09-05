@@ -112,6 +112,18 @@ func (a *SlackAlerter) SendRecoveryAlert(ctx context.Context, monitorName, chann
 	return a.send(ctx, channelID, encryptedBotToken, slackAlertMessage(slackRecoveryTemplate, monitorName))
 }
 
+// SendCustomAlert sends a service-reported status/message to the specified
+// Slack channel. Either status or message may be empty, but not both. No
+// <!channel> mention: heartbeats are still arriving, so this is a warning
+// rather than an outage worth paging the whole channel for. The header
+// (:warning: + italic markdown) is Slack-specific; the body underneath is
+// shared with Discord/SMTP via customAlertBody.
+func (a *SlackAlerter) SendCustomAlert(ctx context.Context, monitorName, channelID, encryptedBotToken, status, message string) error {
+	header := fmt.Sprintf(":warning: *dogGO Notice: %s reported an issue*\n\n", monitorName)
+	text := header + customAlertBody(monitorName, status, message, "\n\n")
+	return a.send(ctx, channelID, encryptedBotToken, text)
+}
+
 func (a *SlackAlerter) send(ctx context.Context, channelID, encryptedBotToken, text string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("context cancelled before sending slack alert: %w", err)

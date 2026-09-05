@@ -12,16 +12,18 @@ import (
 )
 
 type AlertHistory struct {
-	ID          uuid.UUID          `json:"id"`
-	MonitorID   uuid.UUID          `json:"monitor_id"`
-	AlertType   string             `json:"alert_type"`
-	Status      string             `json:"status"`
-	RetryCount  int32              `json:"retry_count"`
-	MaxRetries  int32              `json:"max_retries"`
-	ErrorDetail pgtype.Text        `json:"error_detail"`
-	CreatedAt   time.Time          `json:"created_at"`
-	ProcessedAt pgtype.Timestamptz `json:"processed_at"`
-	MovedAt     time.Time          `json:"moved_at"`
+	ID             uuid.UUID          `json:"id"`
+	MonitorID      uuid.UUID          `json:"monitor_id"`
+	AlertType      string             `json:"alert_type"`
+	Status         string             `json:"status"`
+	RetryCount     int32              `json:"retry_count"`
+	MaxRetries     int32              `json:"max_retries"`
+	ErrorDetail    pgtype.Text        `json:"error_detail"`
+	CreatedAt      time.Time          `json:"created_at"`
+	ProcessedAt    pgtype.Timestamptz `json:"processed_at"`
+	MovedAt        time.Time          `json:"moved_at"`
+	ServiceMessage pgtype.Text        `json:"service_message"`
+	ServiceStatus  pgtype.Text        `json:"service_status"`
 }
 
 type AlertQueue struct {
@@ -35,6 +37,8 @@ type AlertQueue struct {
 	CreatedAt         time.Time          `json:"created_at"`
 	ProcessedAt       pgtype.Timestamptz `json:"processed_at"`
 	ChannelsCompleted string             `json:"channels_completed"`
+	ServiceMessage    pgtype.Text        `json:"service_message"`
+	ServiceStatus     pgtype.Text        `json:"service_status"`
 }
 
 type Monitor struct {
@@ -58,10 +62,12 @@ type Monitor struct {
 }
 
 type MonitorEvent struct {
-	ID         uuid.UUID `json:"id"`
-	MonitorID  uuid.UUID `json:"monitor_id"`
-	EventType  string    `json:"event_type"`
-	OccurredAt time.Time `json:"occurred_at"`
+	ID             uuid.UUID   `json:"id"`
+	MonitorID      uuid.UUID   `json:"monitor_id"`
+	EventType      string      `json:"event_type"`
+	OccurredAt     time.Time   `json:"occurred_at"`
+	ServiceMessage pgtype.Text `json:"service_message"`
+	ServiceStatus  pgtype.Text `json:"service_status"`
 }
 
 type SlackInstallation struct {
