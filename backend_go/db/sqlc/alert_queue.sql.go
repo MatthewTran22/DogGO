@@ -22,10 +22,10 @@ WITH moved AS (
           AND retry_count >= max_retries
         FOR UPDATE SKIP LOCKED
     )
-    RETURNING id, monitor_id, alert_type, retry_count, max_retries, error_detail, created_at
+    RETURNING id, monitor_id, alert_type, retry_count, max_retries, error_detail, created_at, service_message, service_status
 )
-INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at)
-SELECT moved.id, moved.monitor_id, moved.alert_type, 'failed', moved.retry_count, moved.max_retries, moved.error_detail, moved.created_at, now()
+INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status)
+SELECT moved.id, moved.monitor_id, moved.alert_type, 'failed', moved.retry_count, moved.max_retries, moved.error_detail, moved.created_at, now(), moved.service_message, moved.service_status
 FROM moved
 `
 
@@ -45,14 +45,17 @@ const completeAlert = `-- name: CompleteAlert :execrows
 WITH moved AS (
     DELETE FROM alert_queue
     WHERE alert_queue.id = $1
-    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.error_detail, alert_queue.created_at
+    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.error_detail, alert_queue.created_at, alert_queue.service_message, alert_queue.service_status
 )
-INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at)
-SELECT moved.id, moved.monitor_id, moved.alert_type, 'completed', moved.retry_count, moved.max_retries, moved.error_detail, moved.created_at, now()
+INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status)
+SELECT moved.id, moved.monitor_id, moved.alert_type, 'completed', moved.retry_count, moved.max_retries, moved.error_detail, moved.created_at, now(), moved.service_message, moved.service_status
 FROM moved
 `
 
 // Move a completed alert from alert_queue to alert_history.
+// service_message/service_status ride along so a 'custom' alert's reported text
+// survives archival — the columns are enumerated, not SELECT *, so a new column
+// must be added here or it is silently dropped on the move to history.
 func (q *Queries) CompleteAlert(ctx context.Context, id uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, completeAlert, id)
 	if err != nil {
@@ -72,7 +75,7 @@ WHERE id IN (
     LIMIT $1
     FOR UPDATE SKIP LOCKED
 )
-RETURNING id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, channels_completed
+RETURNING id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, channels_completed, service_message, service_status
 `
 
 func (q *Queries) DequeueAlerts(ctx context.Context, batchSize int32) ([]AlertQueue, error) {
@@ -95,6 +98,8 @@ func (q *Queries) DequeueAlerts(ctx context.Context, batchSize int32) ([]AlertQu
 			&i.CreatedAt,
 			&i.ProcessedAt,
 			&i.ChannelsCompleted,
+			&i.ServiceMessage,
+			&i.ServiceStatus,
 		); err != nil {
 			return nil, err
 		}
@@ -107,18 +112,28 @@ func (q *Queries) DequeueAlerts(ctx context.Context, batchSize int32) ([]AlertQu
 }
 
 const enqueueAlert = `-- name: EnqueueAlert :one
-INSERT INTO alert_queue (monitor_id, alert_type)
-VALUES ($1, $2)
-RETURNING id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, channels_completed
+INSERT INTO alert_queue (monitor_id, alert_type, service_message, service_status)
+VALUES ($1, $2, $3, $4)
+RETURNING id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, channels_completed, service_message, service_status
 `
 
 type EnqueueAlertParams struct {
-	MonitorID uuid.UUID `json:"monitor_id"`
-	AlertType string    `json:"alert_type"`
+	MonitorID      uuid.UUID   `json:"monitor_id"`
+	AlertType      string      `json:"alert_type"`
+	ServiceMessage pgtype.Text `json:"service_message"`
+	ServiceStatus  pgtype.Text `json:"service_status"`
 }
 
+// service_message and service_status are NULL for 'down' and 'recovery' alerts.
+// They carry the service-reported text on 'custom' alerts, where either one may
+// still be NULL — the caller may send only a message or only a status.
 func (q *Queries) EnqueueAlert(ctx context.Context, arg EnqueueAlertParams) (AlertQueue, error) {
-	row := q.db.QueryRow(ctx, enqueueAlert, arg.MonitorID, arg.AlertType)
+	row := q.db.QueryRow(ctx, enqueueAlert,
+		arg.MonitorID,
+		arg.AlertType,
+		arg.ServiceMessage,
+		arg.ServiceStatus,
+	)
 	var i AlertQueue
 	err := row.Scan(
 		&i.ID,
@@ -131,6 +146,8 @@ func (q *Queries) EnqueueAlert(ctx context.Context, arg EnqueueAlertParams) (Ale
 		&i.CreatedAt,
 		&i.ProcessedAt,
 		&i.ChannelsCompleted,
+		&i.ServiceMessage,
+		&i.ServiceStatus,
 	)
 	return i, err
 }
@@ -139,10 +156,10 @@ const failAlertFinal = `-- name: FailAlertFinal :execrows
 WITH moved AS (
     DELETE FROM alert_queue
     WHERE alert_queue.id = $1
-    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.error_detail, alert_queue.created_at
+    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.error_detail, alert_queue.created_at, alert_queue.service_message, alert_queue.service_status
 )
-INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at)
-SELECT moved.id, moved.monitor_id, moved.alert_type, 'failed', moved.retry_count + 1, moved.max_retries, $2, moved.created_at, now()
+INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status)
+SELECT moved.id, moved.monitor_id, moved.alert_type, 'failed', moved.retry_count + 1, moved.max_retries, $2, moved.created_at, now(), moved.service_message, moved.service_status
 FROM moved
 `
 

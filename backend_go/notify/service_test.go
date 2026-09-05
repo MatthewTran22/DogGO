@@ -6,32 +6,50 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // mockSMTPAlerter tracks calls for testing.
 type mockSMTPAlerter struct {
 	downCalls     []alertCall
 	recoveryCalls []alertCall
+	customCalls   []alertCall
 	downErr       error
 	recoveryErr   error
+	customErr     error
 }
 
 type alertCall struct {
 	MonitorName string
 	Email       string
+	// Status and Message are populated only for custom alerts.
+	Status  string
+	Message string
 }
 
 func (m *mockSMTPAlerter) SendDownAlert(_ context.Context, monitorName, toEmail string) error {
-	m.downCalls = append(m.downCalls, alertCall{monitorName, toEmail})
+	m.downCalls = append(m.downCalls, alertCall{MonitorName: monitorName, Email: toEmail})
 	return m.downErr
 }
 
 func (m *mockSMTPAlerter) SendRecoveryAlert(_ context.Context, monitorName, toEmail string) error {
-	m.recoveryCalls = append(m.recoveryCalls, alertCall{monitorName, toEmail})
+	m.recoveryCalls = append(m.recoveryCalls, alertCall{MonitorName: monitorName, Email: toEmail})
 	return m.recoveryErr
+}
+
+func (m *mockSMTPAlerter) SendCustomAlert(_ context.Context, monitorName, toEmail, status, message string) error {
+	m.customCalls = append(m.customCalls, alertCall{
+		MonitorName: monitorName,
+		Email:       toEmail,
+		Status:      status,
+		Message:     message,
+	})
+	return m.customErr
 }
 
 // mockNotificationInfo implements NotificationInfoLike for testing NewAlertContext.
@@ -483,4 +501,270 @@ func TestNewAlertContext_SlackFields(t *testing.T) {
 	assert.True(t, ac.NotifySlack)
 	assert.Equal(t, "C01234ABCDE", ac.SlackChannelID)
 	assert.Equal(t, "encrypted-token", ac.SlackBotToken)
+}
+
+// --- Custom (service-reported) alert tests ---
+
+// TestServiceDetail renders the reported status/message, omitting whichever the
+// service left empty so no stray "Message:" label appears for a field it never
+// sent.
+func TestServiceDetail(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  string
+		message string
+		sep     string
+		want    string
+	}{
+		{
+			name:    "both fields",
+			status:  "error",
+			message: "db pool exhausted",
+			sep:     "\n\n",
+			want:    "Reported status: error\n\nMessage: db pool exhausted",
+		},
+		{
+			name:    "status only",
+			status:  "warning",
+			message: "",
+			sep:     "\n\n",
+			want:    "Reported status: warning",
+		},
+		{
+			name:    "message only",
+			status:  "",
+			message: "disk almost full",
+			sep:     "\n\n",
+			want:    "Message: disk almost full",
+		},
+		{
+			name:    "CRLF separator for email",
+			status:  "error",
+			message: "boom",
+			sep:     "\r\n\r\n",
+			want:    "Reported status: error\r\n\r\nMessage: boom",
+		},
+		{
+			name: "both empty renders nothing",
+			want: "",
+		},
+		{
+			name:    "content is rendered verbatim, never interpreted",
+			status:  "*not markdown*",
+			message: "line1\nline2",
+			sep:     "\n\n",
+			want:    "Reported status: *not markdown*\n\nMessage: line1\nline2",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, serviceDetail(tt.status, tt.message, tt.sep))
+		})
+	}
+}
+
+func TestNotificationService_SendCustomAlert_Email(t *testing.T) {
+	smtp := &mockSMTPAlerter{}
+	svc := NewNotificationService(smtp, nil, nil)
+
+	_, err := svc.SendCustomAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		Email:          "u@example.com",
+		NotifyEmail:    true,
+		ServiceStatus:  "error",
+		ServiceMessage: "db pool exhausted",
+	}, nil)
+
+	assert.NoError(t, err)
+	require.Len(t, smtp.customCalls, 1)
+	assert.Equal(t, "prod-api", smtp.customCalls[0].MonitorName)
+	assert.Equal(t, "u@example.com", smtp.customCalls[0].Email)
+	assert.Equal(t, "error", smtp.customCalls[0].Status)
+	assert.Equal(t, "db pool exhausted", smtp.customCalls[0].Message)
+	assert.Empty(t, smtp.downCalls, "custom must not dispatch as a down alert")
+	assert.Empty(t, smtp.recoveryCalls)
+}
+
+// TestNotificationService_SendCustomAlert_OneFieldOnly covers the two partial
+// cases the trigger condition permits.
+func TestNotificationService_SendCustomAlert_OneFieldOnly(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  string
+		message string
+	}{
+		{"status only", "warning", ""},
+		{"message only", "", "upstream slow"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			smtp := &mockSMTPAlerter{}
+			svc := NewNotificationService(smtp, nil, nil)
+
+			_, err := svc.SendCustomAlert(context.Background(), AlertContext{
+				MonitorName:    "prod-api",
+				Email:          "u@example.com",
+				NotifyEmail:    true,
+				ServiceStatus:  tt.status,
+				ServiceMessage: tt.message,
+			}, nil)
+
+			assert.NoError(t, err)
+			require.Len(t, smtp.customCalls, 1)
+			assert.Equal(t, tt.status, smtp.customCalls[0].Status)
+			assert.Equal(t, tt.message, smtp.customCalls[0].Message)
+		})
+	}
+}
+
+// TestNotificationService_SendCustomAlert_DiscordChannel asserts the reported
+// text actually reaches the outgoing Discord payload.
+func TestNotificationService_SendCustomAlert_DiscordChannel(t *testing.T) {
+	var messageBody map[string]string
+	discordServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&messageBody)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer discordServer.Close()
+
+	svc := NewNotificationService(nil, newTestDiscordAlerter(discordServer.URL), nil)
+
+	_, err := svc.SendCustomAlert(context.Background(), AlertContext{
+		MonitorName:      "prod-api",
+		NotifyDiscord:    true,
+		DiscordChannelID: "111222333444",
+		ServiceStatus:    "error",
+		ServiceMessage:   "db pool exhausted",
+	}, nil)
+
+	assert.NoError(t, err)
+	content := messageBody["content"]
+	assert.Contains(t, content, "prod-api")
+	assert.Contains(t, content, "Reported status: error")
+	assert.Contains(t, content, "Message: db pool exhausted")
+	assert.Contains(t, content, "@here", "channel sends mention the channel")
+	assert.NotContains(t, content, "is DOWN", "a reporting service is not down")
+}
+
+// TestNotificationService_SendCustomAlert_DiscordTruncatesToLimit guards
+// Discord's hard 2000-character cap: a max-length service message plus the
+// surrounding template would otherwise be rejected outright.
+func TestNotificationService_SendCustomAlert_DiscordTruncatesToLimit(t *testing.T) {
+	var messageBody map[string]string
+	discordServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&messageBody)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer discordServer.Close()
+
+	svc := NewNotificationService(nil, newTestDiscordAlerter(discordServer.URL), nil)
+
+	_, err := svc.SendCustomAlert(context.Background(), AlertContext{
+		MonitorName:      "prod-api",
+		NotifyDiscord:    true,
+		DiscordChannelID: "111222333444",
+		ServiceMessage:   strings.Repeat("x", 2000), // the ingest cap
+	}, nil)
+
+	assert.NoError(t, err)
+	assert.LessOrEqual(t, len([]rune(messageBody["content"])), 2000,
+		"content must fit Discord's 2000-character limit")
+}
+
+func TestTruncateRunes(t *testing.T) {
+	tests := []struct {
+		name     string
+		in       string
+		maxRunes int
+		wantLen  int
+		wantCut  bool
+	}{
+		{"under limit", "abc", 10, 3, false},
+		{"exactly at limit", "abcde", 5, 5, false},
+		{"over limit", "abcdef", 5, 5, true},
+		{"multi-byte counted as characters", strings.Repeat("😀", 10), 5, 5, true},
+		{"empty string", "", 5, 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := truncateRunes(tt.in, tt.maxRunes)
+			assert.Equal(t, tt.wantLen, len([]rune(got)))
+			assert.True(t, utf8.ValidString(got))
+			if tt.wantCut {
+				assert.True(t, strings.HasSuffix(got, "…"), "a cut message is marked incomplete")
+			} else {
+				assert.Equal(t, tt.in, got)
+			}
+		})
+	}
+}
+
+// TestNotificationService_SendCustomAlert_NilSafety mirrors the existing
+// nil-channel coverage for the new alert type.
+func TestNotificationService_SendCustomAlert_NilSafety(t *testing.T) {
+	svc := NewNotificationService(nil, nil, nil)
+
+	succeeded, err := svc.SendCustomAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		ServiceMessage: "boom",
+	}, nil)
+
+	assert.NoError(t, err)
+	assert.Empty(t, succeeded)
+}
+
+// TestNotificationService_SendCustomAlert_DisabledChannelSkipped confirms the
+// per-monitor opt-in flags gate custom alerts exactly as they gate down alerts.
+func TestNotificationService_SendCustomAlert_DisabledChannelSkipped(t *testing.T) {
+	smtp := &mockSMTPAlerter{}
+	svc := NewNotificationService(smtp, nil, nil)
+
+	succeeded, err := svc.SendCustomAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		Email:          "u@example.com",
+		NotifyEmail:    false, // opted out
+		ServiceMessage: "boom",
+	}, nil)
+
+	assert.NoError(t, err)
+	assert.Empty(t, succeeded)
+	assert.Empty(t, smtp.customCalls)
+}
+
+// TestNotificationService_SendCustomAlert_SkipsCompletedChannel keeps retries
+// from re-notifying a channel that already succeeded.
+func TestNotificationService_SendCustomAlert_SkipsCompletedChannel(t *testing.T) {
+	smtp := &mockSMTPAlerter{}
+	svc := NewNotificationService(smtp, nil, nil)
+
+	succeeded, err := svc.SendCustomAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		Email:          "u@example.com",
+		NotifyEmail:    true,
+		ServiceMessage: "boom",
+	}, map[string]bool{"email": true})
+
+	assert.NoError(t, err)
+	assert.Empty(t, succeeded)
+	assert.Empty(t, smtp.customCalls, "already-sent channel must be skipped")
+}
+
+// TestNotificationService_SendCustomAlert_ErrorPropagates ensures a failing
+// channel surfaces an error so the alert is retried rather than silently lost.
+func TestNotificationService_SendCustomAlert_ErrorPropagates(t *testing.T) {
+	smtp := &mockSMTPAlerter{customErr: fmt.Errorf("SMTP failed")}
+	svc := NewNotificationService(smtp, nil, nil)
+
+	succeeded, err := svc.SendCustomAlert(context.Background(), AlertContext{
+		MonitorName:    "prod-api",
+		Email:          "u@example.com",
+		NotifyEmail:    true,
+		ServiceMessage: "boom",
+	}, nil)
+
+	assert.Error(t, err)
+	assert.Empty(t, succeeded)
 }

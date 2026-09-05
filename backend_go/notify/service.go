@@ -19,6 +19,14 @@ type AlertContext struct {
 	NotifySlack      bool
 	SlackChannelID   string // from monitors
 	SlackBotToken    string // encrypted bot token from user_providers (per-workspace)
+
+	// ServiceMessage and ServiceStatus carry text the monitored service reported
+	// on its own heartbeat. Set only for custom alerts, and only one of the two
+	// is guaranteed non-empty. Unlike every other field here they come from the
+	// alert row, not from GetUserNotificationInfo, so NewAlertContext leaves
+	// them empty and the caller fills them in.
+	ServiceMessage string
+	ServiceStatus  string
 }
 
 // NotificationInfoLike abstracts the sqlc.GetUserNotificationInfoRow type so
@@ -56,6 +64,7 @@ func NewAlertContext(info NotificationInfoLike) AlertContext {
 type channelAlerter interface {
 	SendDown(ctx context.Context, ac AlertContext) error
 	SendRecovery(ctx context.Context, ac AlertContext) error
+	SendCustom(ctx context.Context, ac AlertContext) error
 	Enabled(ac AlertContext) bool
 	Name() string
 }
@@ -69,6 +78,9 @@ func (s smtpChannel) SendDown(ctx context.Context, ac AlertContext) error {
 func (s smtpChannel) SendRecovery(ctx context.Context, ac AlertContext) error {
 	return s.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.Email)
 }
+func (s smtpChannel) SendCustom(ctx context.Context, ac AlertContext) error {
+	return s.a.SendCustomAlert(ctx, ac.MonitorName, ac.Email, ac.ServiceStatus, ac.ServiceMessage)
+}
 func (s smtpChannel) Enabled(ac AlertContext) bool { return ac.NotifyEmail }
 func (s smtpChannel) Name() string                 { return "email" }
 
@@ -81,6 +93,9 @@ func (d discordChannel) SendDown(ctx context.Context, ac AlertContext) error {
 func (d discordChannel) SendRecovery(ctx context.Context, ac AlertContext) error {
 	return d.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID)
 }
+func (d discordChannel) SendCustom(ctx context.Context, ac AlertContext) error {
+	return d.a.SendCustomAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID, ac.ServiceStatus, ac.ServiceMessage)
+}
 func (d discordChannel) Enabled(ac AlertContext) bool { return ac.NotifyDiscord }
 func (d discordChannel) Name() string                 { return "discord" }
 
@@ -92,6 +107,9 @@ func (s slackChannel) SendDown(ctx context.Context, ac AlertContext) error {
 }
 func (s slackChannel) SendRecovery(ctx context.Context, ac AlertContext) error {
 	return s.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken)
+}
+func (s slackChannel) SendCustom(ctx context.Context, ac AlertContext) error {
+	return s.a.SendCustomAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken, ac.ServiceStatus, ac.ServiceMessage)
 }
 func (s slackChannel) Enabled(ac AlertContext) bool { return ac.NotifySlack }
 func (s slackChannel) Name() string                 { return "slack" }
@@ -151,4 +169,11 @@ func (s *NotificationService) SendDownAlert(ctx context.Context, ac AlertContext
 // skipping any in completed. Returns newly succeeded channel names and any errors.
 func (s *NotificationService) SendRecoveryAlert(ctx context.Context, ac AlertContext, completed map[string]bool) ([]string, error) {
 	return s.dispatch(ctx, ac, "recovery", channelAlerter.SendRecovery, completed)
+}
+
+// SendCustomAlert dispatches a service-reported message/status to all enabled
+// channels, skipping any in completed. Returns newly succeeded channel names
+// and any errors.
+func (s *NotificationService) SendCustomAlert(ctx context.Context, ac AlertContext, completed map[string]bool) ([]string, error) {
+	return s.dispatch(ctx, ac, "custom", channelAlerter.SendCustom, completed)
 }

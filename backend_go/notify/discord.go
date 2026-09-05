@@ -22,6 +22,10 @@ var ErrDiscordUnauthorized = errors.New("discord: unauthorized (token expired or
 
 var discordAPIBase = "https://discord.com/api/v10"
 
+// maxDiscordMessageRunes is Discord's hard limit on message content, counted in
+// characters rather than bytes. Exceeding it is rejected with a 400.
+const maxDiscordMessageRunes = 2000
+
 // DiscordHTTP provides shared HTTP plumbing for Discord API calls.
 // Both DiscordAlerter and DiscordClient embed this so they can share
 // a single HTTP client and bot token.
@@ -82,15 +86,20 @@ func NewDiscordAlerter(h *DiscordHTTP) *DiscordAlerter {
 	return &DiscordAlerter{DiscordHTTP: h}
 }
 
+// herePrefix returns the @here mention used when alerting a channel. DMs get
+// no prefix — there is nobody else in the conversation to notify.
+func herePrefix(channelID string) string {
+	if channelID != "" {
+		return "@here\n"
+	}
+	return ""
+}
+
 // formatMessage builds a Discord alert message with an optional @here prefix
 // (added when sending to a channel rather than a DM).
 func formatMessage(channelID, template, monitorName string) string {
-	prefix := ""
-	if channelID != "" {
-		prefix = "@here\n"
-	}
 	return fmt.Sprintf(template,
-		prefix,
+		herePrefix(channelID),
 		monitorName,
 		monitorName,
 		time.Now().UTC().Format("Mon, Jan 2 2006 at 3:04 PM UTC"),
@@ -118,6 +127,18 @@ func (d *DiscordAlerter) SendDownAlert(ctx context.Context, monitorName, discord
 // SendRecoveryAlert sends a recovery alert to the specified Discord target.
 func (d *DiscordAlerter) SendRecoveryAlert(ctx context.Context, monitorName, discordUserID, channelID string) error {
 	return d.send(ctx, discordUserID, channelID, formatMessage(channelID, recoveryTemplate, monitorName))
+}
+
+// SendCustomAlert sends a service-reported status/message to the specified
+// Discord target. Either status or message may be empty, but not both.
+// It deliberately does not claim the monitor is down — heartbeats are still
+// arriving; the service is reporting a problem the dead-man's-switch cannot
+// see. The header (herePrefix + bold markdown) is Discord-specific; the body
+// underneath is shared with Slack/SMTP via customAlertBody.
+func (d *DiscordAlerter) SendCustomAlert(ctx context.Context, monitorName, discordUserID, channelID, status, message string) error {
+	header := fmt.Sprintf("%s**dogGO Notice: %s reported an issue**\n\n", herePrefix(channelID), monitorName)
+	content := header + customAlertBody(monitorName, status, message, "\n\n")
+	return d.send(ctx, discordUserID, channelID, content)
 }
 
 // send delivers a message to the given channel or DM. If channelID is empty,
@@ -177,11 +198,28 @@ func (d *DiscordAlerter) createDMChannel(ctx context.Context, userID string) (st
 	return result.ID, nil
 }
 
+// truncateRunes caps s at maxRunes characters, appending an ellipsis so a cut
+// message is visibly incomplete. Slicing by byte would split a multi-byte
+// character; Discord counts characters, so the budget is counted the same way.
+func truncateRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	const ellipsis = "…"
+	return string(runes[:maxRunes-len([]rune(ellipsis))]) + ellipsis
+}
+
 // sendMessage posts a message to a Discord channel.
 func (d *DiscordAlerter) sendMessage(ctx context.Context, channelID, content string) error {
 	if !validSnowflake(channelID) {
 		return fmt.Errorf("discord: invalid channel ID %q", channelID)
 	}
+
+	// A service-reported message is capped at 2000 bytes on ingest, which the
+	// surrounding template can push past Discord's 2000-character limit. Cut
+	// here rather than let Discord reject the whole alert.
+	content = truncateRunes(content, maxDiscordMessageRunes)
 
 	body, err := json.Marshal(map[string]string{"content": content})
 	if err != nil {

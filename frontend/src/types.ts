@@ -4,18 +4,23 @@
 
 export type MonitorStatus = 'active' | 'down' | 'pending' | 'paused'
 
-export type MonitorEventType = 'first_ping' | 'down' | 'recovery'
+export type MonitorEventType = 'first_ping' | 'down' | 'recovery' | 'custom'
 
 export type Provider = 'google' | 'github' | 'discord'
 
 // GET /api/servers/{id}/events — handlers.EventsHandler.List response.
 // Cursor pagination: when next_before / next_before_id are non-null, supply
 // both as ?before=&before_id= on the next request.
+// service_message / service_status carry text the monitored service reported on
+// its own heartbeat. Non-null only on 'custom' events, and either one alone may
+// be set — a service can report just a message or just a status.
 export type MonitorEvent = {
   id: string
   monitor_id: string
   event_type: MonitorEventType
   occurred_at: string
+  service_message: string | null
+  service_status: string | null
 }
 
 export type ListMonitorEventsResponse = {

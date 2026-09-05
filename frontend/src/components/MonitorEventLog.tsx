@@ -10,6 +10,7 @@ const EVENT_LABELS: Record<MonitorEventType, string> = {
   first_ping: 'First ping',
   recovery: 'Recovered',
   down: 'Down',
+  custom: 'Reported',
 }
 
 function timeAgo(iso: string): string {
@@ -51,6 +52,27 @@ function sinceText(event: MonitorEvent, older: MonitorEvent | undefined): string
     new Date(event.occurred_at).getTime() -
     new Date(older.occurred_at).getTime()
   return formatDuration(ms)
+}
+
+// Renders whatever the monitored service reported alongside its heartbeat.
+// Both fields are optional and independent, so each is rendered only when
+// present; older event types have both null and render nothing.
+function ReportedDetail({ event }: { event: MonitorEvent }) {
+  if (event.service_status === null && event.service_message === null) {
+    return null
+  }
+  return (
+    <div className={styles.reported}>
+      {event.service_status !== null ? (
+        <span className={styles.reportedStatus}>
+          Service error: {event.service_status}
+        </span>
+      ) : null}
+      {event.service_message !== null ? (
+        <p className={styles.reportedMessage}>{event.service_message}</p>
+      ) : null}
+    </div>
+  )
 }
 
 function MonitorEventLog({ monitorId }: Props) {
@@ -96,6 +118,7 @@ function MonitorEventLog({ monitorId }: Props) {
                 <span className={`${styles.pill} ${styles[e.event_type]}`}>
                   {EVENT_LABELS[e.event_type]}
                 </span>
+                <ReportedDetail event={e} />
               </td>
               <td className={styles.colSince}>
                 {sinceText(e, events[i + 1])}
