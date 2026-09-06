@@ -195,8 +195,8 @@ describe('service-reported message and status', () => {
     const { findByText, getByText } = wrap(<MonitorEventLog monitorId="m1" />)
 
     expect(await findByText('Reported')).toBeInTheDocument()
-    expect(getByText('Service error: error')).toBeInTheDocument()
-    expect(getByText('db pool exhausted')).toBeInTheDocument()
+    expect(getByText('Service status: error')).toBeInTheDocument()
+    expect(getByText('Service message: db pool exhausted')).toBeInTheDocument()
   })
 
   it('renders a status with no message', async () => {
@@ -206,8 +206,8 @@ describe('service-reported message and status', () => {
 
     const { findByText, queryByText } = wrap(<MonitorEventLog monitorId="m1" />)
 
-    expect(await findByText('Service error: warning')).toBeInTheDocument()
-    expect(queryByText('db pool exhausted')).not.toBeInTheDocument()
+    expect(await findByText('Service status: warning')).toBeInTheDocument()
+    expect(queryByText(/db pool exhausted/)).not.toBeInTheDocument()
   })
 
   it('renders a message with no status', async () => {
@@ -217,7 +217,9 @@ describe('service-reported message and status', () => {
 
     const { findByText } = wrap(<MonitorEventLog monitorId="m1" />)
 
-    expect(await findByText('disk almost full')).toBeInTheDocument()
+    expect(
+      await findByText('Service message: disk almost full'),
+    ).toBeInTheDocument()
   })
 
   it('renders free-form status values verbatim, not just error/warning', async () => {
@@ -228,7 +230,7 @@ describe('service-reported message and status', () => {
     const { findByText } = wrap(<MonitorEventLog monitorId="m1" />)
 
     expect(
-      await findByText('Service error: db_timeout_degraded'),
+      await findByText('Service status: db_timeout_degraded'),
     ).toBeInTheDocument()
   })
 
@@ -240,7 +242,7 @@ describe('service-reported message and status', () => {
     const { findByText } = wrap(<MonitorEventLog monitorId="m1" />)
 
     const el = await findByText(/line one/)
-    expect(el.textContent).toBe('line one\nline two')
+    expect(el.textContent).toBe('Service message: line one\nline two')
   })
 
   it('renders message text as plain text, never as markup', async () => {
@@ -250,7 +252,9 @@ describe('service-reported message and status', () => {
 
     const { findByText, container } = wrap(<MonitorEventLog monitorId="m1" />)
 
-    expect(await findByText('<img src=x onerror=alert(1)>')).toBeInTheDocument()
+    expect(
+      await findByText('Service message: <img src=x onerror=alert(1)>'),
+    ).toBeInTheDocument()
     expect(container.querySelector('img')).toBeNull()
   })
 
@@ -364,7 +368,7 @@ describe('suppressed-report count', () => {
     await findAllByText('Reported')
     // Two 'custom' rows share the same reported text, but only one should
     // carry the suppressed-count note.
-    expect(getAllByText('db pool exhausted')).toHaveLength(2)
+    expect(getAllByText('Service message: db pool exhausted')).toHaveLength(2)
     expect(getAllByText(/similar report/i)).toHaveLength(1)
   })
 })
