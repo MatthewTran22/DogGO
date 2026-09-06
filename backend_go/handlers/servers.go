@@ -24,7 +24,6 @@ import (
 // discordSnowflakeRe matches a valid Discord snowflake ID (17-21 digits).
 var discordSnowflakeRe = regexp.MustCompile(`^\d{17,21}$`)
 
-
 // TxBeginner abstracts transaction creation. *pgxpool.Pool satisfies this.
 type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
@@ -54,21 +53,42 @@ type ServerHandler struct {
 // monitorResponse is the public representation of a monitor.
 // api_key is deliberately omitted — it's only returned on Create and Rotate.
 type monitorResponse struct {
-	ID               uuid.UUID  `json:"id"`
-	UserID           uuid.UUID  `json:"user_id"`
-	Name             string     `json:"name"`
-	IntervalSec      int32      `json:"interval_sec"`
-	GracePeriod      int32      `json:"grace_period"`
-	Status           string     `json:"status"`
-	LastPingAt       *time.Time `json:"last_ping_at"`
-	CreatedAt        time.Time  `json:"created_at"`
-	NotifyEmail      bool       `json:"notify_email"`
-	NotifyDiscord    bool       `json:"notify_discord"`
-	DiscordChannelID *string    `json:"discord_channel_id"`
-	NotifySlack        bool    `json:"notify_slack"`
-	SlackChannelID     *string `json:"slack_channel_id"`
-	SlackWorkspaceID   *string `json:"slack_workspace_id"`
-	SlackWorkspaceName *string `json:"slack_workspace_name,omitempty"`
+	ID                 uuid.UUID  `json:"id"`
+	UserID             uuid.UUID  `json:"user_id"`
+	Name               string     `json:"name"`
+	IntervalSec        int32      `json:"interval_sec"`
+	GracePeriod        int32      `json:"grace_period"`
+	Status             string     `json:"status"`
+	LastPingAt         *time.Time `json:"last_ping_at"`
+	CreatedAt          time.Time  `json:"created_at"`
+	NotifyEmail        bool       `json:"notify_email"`
+	NotifyDiscord      bool       `json:"notify_discord"`
+	DiscordChannelID   *string    `json:"discord_channel_id"`
+	NotifySlack        bool       `json:"notify_slack"`
+	SlackChannelID     *string    `json:"slack_channel_id"`
+	SlackWorkspaceID   *string    `json:"slack_workspace_id"`
+	SlackWorkspaceName *string    `json:"slack_workspace_name,omitempty"`
+	errorMessageStatus
+}
+
+// errorMessageStatus holds the service-reported error rate limiting state for
+// a monitor. ErrorMessageLastPinged is when a 'custom' report was last
+// actually logged (nil if never), and ErrorMessageSuppressedCount is how many
+// reports the 5-minute cooldown has suppressed since then. The monitor page
+// renders them together as "N similar reports since <time>", so a throttled
+// service still surfaces. Embedded anonymously in monitorResponse so the JSON
+// output is unchanged — encoding/json flattens embedded struct fields.
+type errorMessageStatus struct {
+	ErrorMessageLastPinged      *time.Time `json:"error_message_last_pinged"`
+	ErrorMessageSuppressedCount int32      `json:"error_message_suppressed_count"`
+}
+
+// pgtimePtr converts a pgtype.Timestamptz to *time.Time, returning nil if not valid.
+func pgtimePtr(t pgtype.Timestamptz) *time.Time {
+	if t.Valid {
+		return &t.Time
+	}
+	return nil
 }
 
 // pgtextPtr converts a pgtype.Text to *string, returning nil if not valid.
@@ -80,25 +100,25 @@ func pgtextPtr(t pgtype.Text) *string {
 }
 
 func toMonitorResponse(m sqlc.Monitor) monitorResponse {
-	var lastPing *time.Time
-	if m.LastPingAt.Valid {
-		lastPing = &m.LastPingAt.Time
-	}
 	return monitorResponse{
-		ID:               m.ID,
-		UserID:           m.UserID,
-		Name:             m.Name,
-		IntervalSec:      m.IntervalSec,
-		GracePeriod:      m.GracePeriod,
-		Status:           m.Status,
-		LastPingAt:       lastPing,
-		CreatedAt:        m.CreatedAt,
-		NotifyEmail:      m.NotifyEmail,
-		NotifyDiscord:    m.NotifyDiscord,
-		DiscordChannelID: pgtextPtr(m.DiscordChannelID),
-		NotifySlack:      m.NotifySlack,
-		SlackChannelID:   pgtextPtr(m.SlackChannelID),
-		SlackWorkspaceID: pgtextPtr(m.SlackWorkspaceID),
+		ID:                          m.ID,
+		UserID:                      m.UserID,
+		Name:                        m.Name,
+		IntervalSec:                 m.IntervalSec,
+		GracePeriod:                 m.GracePeriod,
+		Status:                      m.Status,
+		LastPingAt:                  pgtimePtr(m.LastPingAt),
+		CreatedAt:                   m.CreatedAt,
+		NotifyEmail:                 m.NotifyEmail,
+		NotifyDiscord:               m.NotifyDiscord,
+		DiscordChannelID:            pgtextPtr(m.DiscordChannelID),
+		NotifySlack:                 m.NotifySlack,
+		SlackChannelID:              pgtextPtr(m.SlackChannelID),
+		SlackWorkspaceID:            pgtextPtr(m.SlackWorkspaceID),
+		errorMessageStatus: errorMessageStatus{
+			ErrorMessageLastPinged:      pgtimePtr(m.ErrorMessageLastPinged),
+			ErrorMessageSuppressedCount: m.ErrorMessageSuppressedCount,
+		},
 	}
 }
 
@@ -107,46 +127,50 @@ func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 // interface lets us write a single conversion function instead of three.
 type listRowLike interface {
 	~struct {
-		ID                 uuid.UUID          `json:"id"`
-		ApiKey             uuid.UUID          `json:"api_key"`
-		UserID             uuid.UUID          `json:"user_id"`
-		Name               string             `json:"name"`
-		IntervalSec        int32              `json:"interval_sec"`
-		GracePeriod        int32              `json:"grace_period"`
-		Status             string             `json:"status"`
-		LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
-		CreatedAt          time.Time          `json:"created_at"`
-		NotifyEmail        bool               `json:"notify_email"`
-		NotifyDiscord      bool               `json:"notify_discord"`
-		DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
-		NotifySlack        bool               `json:"notify_slack"`
-		SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
-		SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
-		TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
-		SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
-		TotalCount         int64              `json:"total_count"`
+		ID                          uuid.UUID          `json:"id"`
+		ApiKey                      uuid.UUID          `json:"api_key"`
+		UserID                      uuid.UUID          `json:"user_id"`
+		Name                        string             `json:"name"`
+		IntervalSec                 int32              `json:"interval_sec"`
+		GracePeriod                 int32              `json:"grace_period"`
+		Status                      string             `json:"status"`
+		LastPingAt                  pgtype.Timestamptz `json:"last_ping_at"`
+		CreatedAt                   time.Time          `json:"created_at"`
+		NotifyEmail                 bool               `json:"notify_email"`
+		NotifyDiscord               bool               `json:"notify_discord"`
+		DiscordChannelID            pgtype.Text        `json:"discord_channel_id"`
+		NotifySlack                 bool               `json:"notify_slack"`
+		SlackChannelID              pgtype.Text        `json:"slack_channel_id"`
+		SlackWorkspaceID            pgtype.Text        `json:"slack_workspace_id"`
+		TriggerAt                   pgtype.Timestamptz `json:"trigger_at"`
+		ErrorMessageLastPinged      pgtype.Timestamptz `json:"error_message_last_pinged"`
+		ErrorMessageSuppressedCount int32              `json:"error_message_suppressed_count"`
+		SlackWorkspaceName          pgtype.Text        `json:"slack_workspace_name"`
+		TotalCount                  int64              `json:"total_count"`
 	}
 }
 
 // listRow holds the fields common to all ListMonitorsByUserIDBy* row types.
 type listRow struct {
-	ID                 uuid.UUID
-	UserID             uuid.UUID
-	Name               string
-	IntervalSec        int32
-	GracePeriod        int32
-	Status             string
-	LastPingAt         pgtype.Timestamptz
-	CreatedAt          time.Time
-	NotifyEmail        bool
-	NotifyDiscord      bool
-	DiscordChannelID   pgtype.Text
-	NotifySlack        bool
-	SlackChannelID     pgtype.Text
-	SlackWorkspaceID   pgtype.Text
-	TriggerAt          pgtype.Timestamptz
-	SlackWorkspaceName pgtype.Text
-	TotalCount         int64
+	ID                          uuid.UUID
+	UserID                      uuid.UUID
+	Name                        string
+	IntervalSec                 int32
+	GracePeriod                 int32
+	Status                      string
+	LastPingAt                  pgtype.Timestamptz
+	CreatedAt                   time.Time
+	NotifyEmail                 bool
+	NotifyDiscord               bool
+	DiscordChannelID            pgtype.Text
+	NotifySlack                 bool
+	SlackChannelID              pgtype.Text
+	SlackWorkspaceID            pgtype.Text
+	TriggerAt                   pgtype.Timestamptz
+	ErrorMessageLastPinged      pgtype.Timestamptz
+	ErrorMessageSuppressedCount int32
+	SlackWorkspaceName          pgtype.Text
+	TotalCount                  int64
 }
 
 // toListRow converts any sqlc-generated list row type to the unified listRow.
@@ -154,44 +178,48 @@ func toListRow[T listRowLike](r T) listRow {
 	// The type constraint guarantees identical field layout, so we convert
 	// via the underlying struct type.
 	type raw struct {
-		ID                 uuid.UUID          `json:"id"`
-		ApiKey             uuid.UUID          `json:"api_key"`
-		UserID             uuid.UUID          `json:"user_id"`
-		Name               string             `json:"name"`
-		IntervalSec        int32              `json:"interval_sec"`
-		GracePeriod        int32              `json:"grace_period"`
-		Status             string             `json:"status"`
-		LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
-		CreatedAt          time.Time          `json:"created_at"`
-		NotifyEmail        bool               `json:"notify_email"`
-		NotifyDiscord      bool               `json:"notify_discord"`
-		DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
-		NotifySlack        bool               `json:"notify_slack"`
-		SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
-		SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
-		TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
-		SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
-		TotalCount         int64              `json:"total_count"`
+		ID                          uuid.UUID          `json:"id"`
+		ApiKey                      uuid.UUID          `json:"api_key"`
+		UserID                      uuid.UUID          `json:"user_id"`
+		Name                        string             `json:"name"`
+		IntervalSec                 int32              `json:"interval_sec"`
+		GracePeriod                 int32              `json:"grace_period"`
+		Status                      string             `json:"status"`
+		LastPingAt                  pgtype.Timestamptz `json:"last_ping_at"`
+		CreatedAt                   time.Time          `json:"created_at"`
+		NotifyEmail                 bool               `json:"notify_email"`
+		NotifyDiscord               bool               `json:"notify_discord"`
+		DiscordChannelID            pgtype.Text        `json:"discord_channel_id"`
+		NotifySlack                 bool               `json:"notify_slack"`
+		SlackChannelID              pgtype.Text        `json:"slack_channel_id"`
+		SlackWorkspaceID            pgtype.Text        `json:"slack_workspace_id"`
+		TriggerAt                   pgtype.Timestamptz `json:"trigger_at"`
+		ErrorMessageLastPinged      pgtype.Timestamptz `json:"error_message_last_pinged"`
+		ErrorMessageSuppressedCount int32              `json:"error_message_suppressed_count"`
+		SlackWorkspaceName          pgtype.Text        `json:"slack_workspace_name"`
+		TotalCount                  int64              `json:"total_count"`
 	}
 	v := raw(r)
 	return listRow{
-		ID:                 v.ID,
-		UserID:             v.UserID,
-		Name:               v.Name,
-		IntervalSec:        v.IntervalSec,
-		GracePeriod:        v.GracePeriod,
-		Status:             v.Status,
-		LastPingAt:         v.LastPingAt,
-		CreatedAt:          v.CreatedAt,
-		NotifyEmail:        v.NotifyEmail,
-		NotifyDiscord:      v.NotifyDiscord,
-		DiscordChannelID:   v.DiscordChannelID,
-		NotifySlack:        v.NotifySlack,
-		SlackChannelID:     v.SlackChannelID,
-		SlackWorkspaceID:   v.SlackWorkspaceID,
-		TriggerAt:          v.TriggerAt,
-		SlackWorkspaceName: v.SlackWorkspaceName,
-		TotalCount:         v.TotalCount,
+		ID:                          v.ID,
+		UserID:                      v.UserID,
+		Name:                        v.Name,
+		IntervalSec:                 v.IntervalSec,
+		GracePeriod:                 v.GracePeriod,
+		Status:                      v.Status,
+		LastPingAt:                  v.LastPingAt,
+		CreatedAt:                   v.CreatedAt,
+		NotifyEmail:                 v.NotifyEmail,
+		NotifyDiscord:               v.NotifyDiscord,
+		DiscordChannelID:            v.DiscordChannelID,
+		NotifySlack:                 v.NotifySlack,
+		SlackChannelID:              v.SlackChannelID,
+		SlackWorkspaceID:            v.SlackWorkspaceID,
+		TriggerAt:                   v.TriggerAt,
+		ErrorMessageLastPinged:      v.ErrorMessageLastPinged,
+		ErrorMessageSuppressedCount: v.ErrorMessageSuppressedCount,
+		SlackWorkspaceName:          v.SlackWorkspaceName,
+		TotalCount:                  v.TotalCount,
 	}
 }
 
@@ -205,30 +233,30 @@ func toListRows[T listRowLike](rows []T) []listRow {
 }
 
 func listRowToResponse(r listRow) monitorResponse {
-	var lastPing *time.Time
-	if r.LastPingAt.Valid {
-		lastPing = &r.LastPingAt.Time
-	}
 	var slackWorkspaceName *string
 	if r.SlackWorkspaceName.Valid && r.SlackWorkspaceName.String != "" {
 		slackWorkspaceName = &r.SlackWorkspaceName.String
 	}
 	return monitorResponse{
-		ID:                 r.ID,
-		UserID:             r.UserID,
-		Name:               r.Name,
-		IntervalSec:        r.IntervalSec,
-		GracePeriod:        r.GracePeriod,
-		Status:             r.Status,
-		LastPingAt:         lastPing,
-		CreatedAt:          r.CreatedAt,
-		NotifyEmail:        r.NotifyEmail,
-		NotifyDiscord:      r.NotifyDiscord,
-		DiscordChannelID:   pgtextPtr(r.DiscordChannelID),
-		NotifySlack:        r.NotifySlack,
-		SlackChannelID:     pgtextPtr(r.SlackChannelID),
-		SlackWorkspaceID:   pgtextPtr(r.SlackWorkspaceID),
-		SlackWorkspaceName: slackWorkspaceName,
+		ID:                          r.ID,
+		UserID:                      r.UserID,
+		Name:                        r.Name,
+		IntervalSec:                 r.IntervalSec,
+		GracePeriod:                 r.GracePeriod,
+		Status:                      r.Status,
+		LastPingAt:                  pgtimePtr(r.LastPingAt),
+		CreatedAt:                   r.CreatedAt,
+		NotifyEmail:                 r.NotifyEmail,
+		NotifyDiscord:               r.NotifyDiscord,
+		DiscordChannelID:            pgtextPtr(r.DiscordChannelID),
+		NotifySlack:                 r.NotifySlack,
+		SlackChannelID:              pgtextPtr(r.SlackChannelID),
+		SlackWorkspaceID:            pgtextPtr(r.SlackWorkspaceID),
+		SlackWorkspaceName:          slackWorkspaceName,
+		errorMessageStatus: errorMessageStatus{
+			ErrorMessageLastPinged:      pgtimePtr(r.ErrorMessageLastPinged),
+			ErrorMessageSuppressedCount: r.ErrorMessageSuppressedCount,
+		},
 	}
 }
 

@@ -37,7 +37,7 @@ func (q *Queries) CheckMonitorLimit(ctx context.Context, id uuid.UUID) (CheckMon
 const createMonitor = `-- name: CreateMonitor :one
 INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at
+RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at, error_message_last_pinged, error_message_suppressed_count
 `
 
 type CreateMonitorParams struct {
@@ -84,6 +84,8 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		&i.SlackChannelID,
 		&i.SlackWorkspaceID,
 		&i.TriggerAt,
+		&i.ErrorMessageLastPinged,
+		&i.ErrorMessageSuppressedCount,
 	)
 	return i, err
 }
@@ -150,7 +152,7 @@ func (q *Queries) FindMarkStaleAndEnqueueAlerts(ctx context.Context, batchSize i
 }
 
 const getMonitor = `-- name: GetMonitor :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at, error_message_last_pinged, error_message_suppressed_count FROM monitors
 WHERE id = $1 AND user_id = $2
 `
 
@@ -179,12 +181,14 @@ func (q *Queries) GetMonitor(ctx context.Context, arg GetMonitorParams) (Monitor
 		&i.SlackChannelID,
 		&i.SlackWorkspaceID,
 		&i.TriggerAt,
+		&i.ErrorMessageLastPinged,
+		&i.ErrorMessageSuppressedCount,
 	)
 	return i, err
 }
 
 const getMonitorByID = `-- name: GetMonitorByID :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at, error_message_last_pinged, error_message_suppressed_count FROM monitors
 WHERE id = $1
 `
 
@@ -208,6 +212,8 @@ func (q *Queries) GetMonitorByID(ctx context.Context, id uuid.UUID) (Monitor, er
 		&i.SlackChannelID,
 		&i.SlackWorkspaceID,
 		&i.TriggerAt,
+		&i.ErrorMessageLastPinged,
+		&i.ErrorMessageSuppressedCount,
 	)
 	return i, err
 }
@@ -281,7 +287,7 @@ func (q *Queries) GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (Ge
 }
 
 const listMonitorsByUserIDByCreated = `-- name: ListMonitorsByUserIDByCreated :many
-SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, m.error_message_last_pinged, m.error_message_suppressed_count, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
 FROM monitors m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
 WHERE m.user_id = $1
@@ -298,24 +304,26 @@ type ListMonitorsByUserIDByCreatedParams struct {
 }
 
 type ListMonitorsByUserIDByCreatedRow struct {
-	ID                 uuid.UUID          `json:"id"`
-	ApiKey             uuid.UUID          `json:"api_key"`
-	UserID             uuid.UUID          `json:"user_id"`
-	Name               string             `json:"name"`
-	IntervalSec        int32              `json:"interval_sec"`
-	GracePeriod        int32              `json:"grace_period"`
-	Status             string             `json:"status"`
-	LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt          time.Time          `json:"created_at"`
-	NotifyEmail        bool               `json:"notify_email"`
-	NotifyDiscord      bool               `json:"notify_discord"`
-	DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack        bool               `json:"notify_slack"`
-	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
-	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
-	TotalCount         int64              `json:"total_count"`
+	ID                          uuid.UUID          `json:"id"`
+	ApiKey                      uuid.UUID          `json:"api_key"`
+	UserID                      uuid.UUID          `json:"user_id"`
+	Name                        string             `json:"name"`
+	IntervalSec                 int32              `json:"interval_sec"`
+	GracePeriod                 int32              `json:"grace_period"`
+	Status                      string             `json:"status"`
+	LastPingAt                  pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt                   time.Time          `json:"created_at"`
+	NotifyEmail                 bool               `json:"notify_email"`
+	NotifyDiscord               bool               `json:"notify_discord"`
+	DiscordChannelID            pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack                 bool               `json:"notify_slack"`
+	SlackChannelID              pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID            pgtype.Text        `json:"slack_workspace_id"`
+	TriggerAt                   pgtype.Timestamptz `json:"trigger_at"`
+	ErrorMessageLastPinged      pgtype.Timestamptz `json:"error_message_last_pinged"`
+	ErrorMessageSuppressedCount int32              `json:"error_message_suppressed_count"`
+	SlackWorkspaceName          pgtype.Text        `json:"slack_workspace_name"`
+	TotalCount                  int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMonitorsByUserIDByCreatedParams) ([]ListMonitorsByUserIDByCreatedRow, error) {
@@ -349,6 +357,8 @@ func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMon
 			&i.SlackChannelID,
 			&i.SlackWorkspaceID,
 			&i.TriggerAt,
+			&i.ErrorMessageLastPinged,
+			&i.ErrorMessageSuppressedCount,
 			&i.SlackWorkspaceName,
 			&i.TotalCount,
 		); err != nil {
@@ -363,7 +373,7 @@ func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMon
 }
 
 const listMonitorsByUserIDByName = `-- name: ListMonitorsByUserIDByName :many
-SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, m.error_message_last_pinged, m.error_message_suppressed_count, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
 FROM monitors m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
 WHERE m.user_id = $1
@@ -380,24 +390,26 @@ type ListMonitorsByUserIDByNameParams struct {
 }
 
 type ListMonitorsByUserIDByNameRow struct {
-	ID                 uuid.UUID          `json:"id"`
-	ApiKey             uuid.UUID          `json:"api_key"`
-	UserID             uuid.UUID          `json:"user_id"`
-	Name               string             `json:"name"`
-	IntervalSec        int32              `json:"interval_sec"`
-	GracePeriod        int32              `json:"grace_period"`
-	Status             string             `json:"status"`
-	LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt          time.Time          `json:"created_at"`
-	NotifyEmail        bool               `json:"notify_email"`
-	NotifyDiscord      bool               `json:"notify_discord"`
-	DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack        bool               `json:"notify_slack"`
-	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
-	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
-	TotalCount         int64              `json:"total_count"`
+	ID                          uuid.UUID          `json:"id"`
+	ApiKey                      uuid.UUID          `json:"api_key"`
+	UserID                      uuid.UUID          `json:"user_id"`
+	Name                        string             `json:"name"`
+	IntervalSec                 int32              `json:"interval_sec"`
+	GracePeriod                 int32              `json:"grace_period"`
+	Status                      string             `json:"status"`
+	LastPingAt                  pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt                   time.Time          `json:"created_at"`
+	NotifyEmail                 bool               `json:"notify_email"`
+	NotifyDiscord               bool               `json:"notify_discord"`
+	DiscordChannelID            pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack                 bool               `json:"notify_slack"`
+	SlackChannelID              pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID            pgtype.Text        `json:"slack_workspace_id"`
+	TriggerAt                   pgtype.Timestamptz `json:"trigger_at"`
+	ErrorMessageLastPinged      pgtype.Timestamptz `json:"error_message_last_pinged"`
+	ErrorMessageSuppressedCount int32              `json:"error_message_suppressed_count"`
+	SlackWorkspaceName          pgtype.Text        `json:"slack_workspace_name"`
+	TotalCount                  int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonitorsByUserIDByNameParams) ([]ListMonitorsByUserIDByNameRow, error) {
@@ -431,6 +443,8 @@ func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonito
 			&i.SlackChannelID,
 			&i.SlackWorkspaceID,
 			&i.TriggerAt,
+			&i.ErrorMessageLastPinged,
+			&i.ErrorMessageSuppressedCount,
 			&i.SlackWorkspaceName,
 			&i.TotalCount,
 		); err != nil {
@@ -445,7 +459,7 @@ func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonito
 }
 
 const listMonitorsByUserIDByStatus = `-- name: ListMonitorsByUserIDByStatus :many
-SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, m.error_message_last_pinged, m.error_message_suppressed_count, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
 FROM monitors m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
 WHERE m.user_id = $1
@@ -462,24 +476,26 @@ type ListMonitorsByUserIDByStatusParams struct {
 }
 
 type ListMonitorsByUserIDByStatusRow struct {
-	ID                 uuid.UUID          `json:"id"`
-	ApiKey             uuid.UUID          `json:"api_key"`
-	UserID             uuid.UUID          `json:"user_id"`
-	Name               string             `json:"name"`
-	IntervalSec        int32              `json:"interval_sec"`
-	GracePeriod        int32              `json:"grace_period"`
-	Status             string             `json:"status"`
-	LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt          time.Time          `json:"created_at"`
-	NotifyEmail        bool               `json:"notify_email"`
-	NotifyDiscord      bool               `json:"notify_discord"`
-	DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack        bool               `json:"notify_slack"`
-	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
-	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
-	TotalCount         int64              `json:"total_count"`
+	ID                          uuid.UUID          `json:"id"`
+	ApiKey                      uuid.UUID          `json:"api_key"`
+	UserID                      uuid.UUID          `json:"user_id"`
+	Name                        string             `json:"name"`
+	IntervalSec                 int32              `json:"interval_sec"`
+	GracePeriod                 int32              `json:"grace_period"`
+	Status                      string             `json:"status"`
+	LastPingAt                  pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt                   time.Time          `json:"created_at"`
+	NotifyEmail                 bool               `json:"notify_email"`
+	NotifyDiscord               bool               `json:"notify_discord"`
+	DiscordChannelID            pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack                 bool               `json:"notify_slack"`
+	SlackChannelID              pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID            pgtype.Text        `json:"slack_workspace_id"`
+	TriggerAt                   pgtype.Timestamptz `json:"trigger_at"`
+	ErrorMessageLastPinged      pgtype.Timestamptz `json:"error_message_last_pinged"`
+	ErrorMessageSuppressedCount int32              `json:"error_message_suppressed_count"`
+	SlackWorkspaceName          pgtype.Text        `json:"slack_workspace_name"`
+	TotalCount                  int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMonitorsByUserIDByStatusParams) ([]ListMonitorsByUserIDByStatusRow, error) {
@@ -513,6 +529,8 @@ func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMoni
 			&i.SlackChannelID,
 			&i.SlackWorkspaceID,
 			&i.TriggerAt,
+			&i.ErrorMessageLastPinged,
+			&i.ErrorMessageSuppressedCount,
 			&i.SlackWorkspaceName,
 			&i.TotalCount,
 		); err != nil {
@@ -600,6 +618,59 @@ func (q *Queries) RotateAPIKey(ctx context.Context, arg RotateAPIKeyParams) (uui
 	return api_key, err
 }
 
+const tryClaimErrorMessageSlot = `-- name: TryClaimErrorMessageSlot :one
+UPDATE monitors m
+SET error_message_last_pinged = CASE WHEN prev.claimable THEN now() ELSE prev.error_message_last_pinged END,
+    error_message_suppressed_count = CASE WHEN prev.claimable THEN 0 ELSE prev.error_message_suppressed_count + 1 END
+FROM (
+    SELECT p.id,
+           p.error_message_last_pinged,
+           p.error_message_suppressed_count,
+           (p.error_message_last_pinged IS NULL OR p.error_message_last_pinged < now() - interval '5 minutes') AS claimable
+    FROM monitors p
+    WHERE p.id = $1
+    FOR UPDATE
+) prev
+WHERE m.id = prev.id
+RETURNING prev.claimable AS claimed, m.error_message_suppressed_count AS suppressed_count
+`
+
+type TryClaimErrorMessageSlotRow struct {
+	Claimed         pgtype.Bool `json:"claimed"`
+	SuppressedCount int32       `json:"suppressed_count"`
+}
+
+// Enforces the 5-minute per-monitor cooldown on service-reported 'custom'
+// events/alerts. Called only when a heartbeat actually carries a message or
+// status, so ordinary heartbeats never pay for it.
+//
+// claimed = true  → the window was free (never claimed, or last claim is older
+//
+//	than 5 minutes). The window resets to now(), the suppressed
+//	count resets to 0, and the caller logs the event + enqueues
+//	the alert.
+//
+// claimed = false → still inside the cooldown. The window is left untouched and
+//
+//	suppressed_count increments; the caller skips the event and
+//	the alert. The report is not lost — the count is surfaced on
+//	the monitor's page as "N similar reports since <window>".
+//
+// The FROM (subquery ... FOR UPDATE) captures the PRE-update values so claimable
+// is usable in RETURNING; reading error_message_last_pinged there directly would
+// see the value this same statement just wrote (see gotchas.md, "CTE refs in
+// RETURNING are NULL"). FOR UPDATE serializes concurrent heartbeats for the same
+// monitor, so only one of them can claim a given window.
+//
+// The 5-minute window is a literal here and nowhere else — same convention as
+// the 3600-second grace cap in RecordHeartbeat above.
+func (q *Queries) TryClaimErrorMessageSlot(ctx context.Context, monitorID uuid.UUID) (TryClaimErrorMessageSlotRow, error) {
+	row := q.db.QueryRow(ctx, tryClaimErrorMessageSlot, monitorID)
+	var i TryClaimErrorMessageSlotRow
+	err := row.Scan(&i.Claimed, &i.SuppressedCount)
+	return i, err
+}
+
 const updateMonitor = `-- name: UpdateMonitor :one
 UPDATE monitors
 SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
@@ -609,7 +680,7 @@ SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_d
         ELSE trigger_at
     END
 WHERE id = $1 AND user_id = $11
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at
+RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at, error_message_last_pinged, error_message_suppressed_count
 `
 
 type UpdateMonitorParams struct {
@@ -658,6 +729,8 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 		&i.SlackChannelID,
 		&i.SlackWorkspaceID,
 		&i.TriggerAt,
+		&i.ErrorMessageLastPinged,
+		&i.ErrorMessageSuppressedCount,
 	)
 	return i, err
 }

@@ -42,7 +42,11 @@ function MonitorEvents() {
 
       <section className={styles.section}>
         <div className={styles.sectionHeading}>Event log</div>
-        <MonitorEventLog monitorId={id} />
+        <MonitorEventLog
+          monitorId={id}
+          suppressedCount={monitor.data?.error_message_suppressed_count ?? 0}
+          suppressedSince={monitor.data?.error_message_last_pinged ?? null}
+        />
       </section>
 
       <section className={styles.section}>

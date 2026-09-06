@@ -68,6 +68,43 @@ FROM (SELECT id, status AS previous_status FROM monitors WHERE api_key = @api_ke
 WHERE m.api_key = @api_key AND m.id = prev.id
 RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, prev.previous_status;
 
+-- name: TryClaimErrorMessageSlot :one
+-- Enforces the 5-minute per-monitor cooldown on service-reported 'custom'
+-- events/alerts. Called only when a heartbeat actually carries a message or
+-- status, so ordinary heartbeats never pay for it.
+--
+-- claimed = true  → the window was free (never claimed, or last claim is older
+--                   than 5 minutes). The window resets to now(), the suppressed
+--                   count resets to 0, and the caller logs the event + enqueues
+--                   the alert.
+-- claimed = false → still inside the cooldown. The window is left untouched and
+--                   suppressed_count increments; the caller skips the event and
+--                   the alert. The report is not lost — the count is surfaced on
+--                   the monitor's page as "N similar reports since <window>".
+--
+-- The FROM (subquery ... FOR UPDATE) captures the PRE-update values so claimable
+-- is usable in RETURNING; reading error_message_last_pinged there directly would
+-- see the value this same statement just wrote (see gotchas.md, "CTE refs in
+-- RETURNING are NULL"). FOR UPDATE serializes concurrent heartbeats for the same
+-- monitor, so only one of them can claim a given window.
+--
+-- The 5-minute window is a literal here and nowhere else — same convention as
+-- the 3600-second grace cap in RecordHeartbeat above.
+UPDATE monitors m
+SET error_message_last_pinged = CASE WHEN prev.claimable THEN now() ELSE prev.error_message_last_pinged END,
+    error_message_suppressed_count = CASE WHEN prev.claimable THEN 0 ELSE prev.error_message_suppressed_count + 1 END
+FROM (
+    SELECT p.id,
+           p.error_message_last_pinged,
+           p.error_message_suppressed_count,
+           (p.error_message_last_pinged IS NULL OR p.error_message_last_pinged < now() - interval '5 minutes') AS claimable
+    FROM monitors p
+    WHERE p.id = @monitor_id
+    FOR UPDATE
+) prev
+WHERE m.id = prev.id
+RETURNING prev.claimable AS claimed, m.error_message_suppressed_count AS suppressed_count;
+
 -- name: GetUserNotificationInfo :one
 -- SYSTEM-ONLY: Called by heartbeat/timer handlers after the monitor has already
 -- been authenticated or resolved internally. Do NOT call with user-supplied

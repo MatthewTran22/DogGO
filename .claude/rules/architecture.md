@@ -44,7 +44,17 @@
 - **Column naming:** `service_message` / `service_status` on all three tables. A bare `status` would collide with `alert_queue.status` (dispatch state), and the prefix separates user-reported text from `error_detail` (watchemgo's own dispatch-failure text). The heartbeat *request* body still uses bare `message`/`status`; only the stored/response shape is prefixed.
 - **Archival:** `CompleteAlert` / `FailAlertFinal` / `ArchiveStaleProcessingFailed` enumerate columns rather than `SELECT *`, so both service columns are listed explicitly — omitting them silently drops the reported text on the move to `alert_history`.
 - **`AlertContext.ServiceMessage`/`.ServiceStatus`** are the only fields not built from `GetUserNotificationInfo`; `dispatchAlert` merges them in from the alert row, since they are per-alert data rather than monitor config.
-- **No throttling.** A service that reports on every heartbeat raises an alert every time. Deliberately deferred — see `docs/heartbeat-service-message-plan.md` open question 1.
+
+## Service-Reported Message Rate Limit (5-minute cooldown)
+Implements Option C of `docs/heartbeat-service-message-plan.md` open question 1; design in `docs/error-message-rate-limit-plan.md`.
+- **One logged report per monitor per 5 minutes.** `TryClaimErrorMessageSlot` (migration 000014) gates both the `custom` event insert *and* the `custom` alert enqueue. Without it, a service reporting on every heartbeat floods the event log and every notification channel.
+- **Two columns on `monitors`:** `error_message_last_pinged` (window start; NULL until the first report) and `error_message_suppressed_count` (reports withheld since then, reset to 0 on each granted claim). No index — both are only ever addressed by `monitors.id`.
+- **Claim is one atomic statement**, same `UPDATE ... FROM (SELECT ... FOR UPDATE)` shape as `RecordHeartbeat`: the subquery captures the pre-update `claimable` flag for `RETURNING` (reading the column directly there would see the value the same statement just wrote — see gotchas.md), and the row lock makes concurrent reporting heartbeats resolve to exactly one winner.
+- **Nothing is silently dropped.** A refused claim increments the suppressed count, which `GET /api/servers/{id}` returns and the monitor page renders as "N similar reports since \<time\>". This is why the two columns are user-facing, not just internal gating state.
+- **Fails closed.** If the claim query errors (DB timeout, pool exhaustion), the report is skipped rather than logged — a struggling database must not turn every heartbeat into an alert. The heartbeat itself still returns 200 in all three cases (granted / suppressed / check failed).
+- **Gates the custom path only.** `first_ping` / `down` / `recovery` transitions are rare by nature and are never rate limited.
+- **The 5-minute window is a SQL literal** in `TryClaimErrorMessageSlot`, not mirrored as a Go constant — same convention as the 3600-second grace cap in `RecordHeartbeat`.
+- **No Prometheus metric for throttling** (deliberate): suppression is expected behavior, and its visibility requirement is user-facing, met by the on-page count.
 
 ## Status & Event Constants
 - `db/sqlc/constants.go` exports `MonitorStatus*`, `MonitorEvent*` (incl. `MonitorEventCustom`), `AlertType*` (incl. `AlertTypeCustom`) for type-safe Go usage. **The migrations `CHECK` constraints are the single source of truth**; both Go constants and SQL string literals (in `db/queries/*.sql`) mirror them. Renaming a status requires updating all three places. Generating the Go consts from the migration would close the gap but is not worth the codegen complexity at current scale.
