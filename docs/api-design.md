@@ -122,6 +122,8 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `slack_workspace_id` | `TEXT` (nullable) | Slack workspace (team) ID. Links to `slack_installations.team_id` for per-workspace bot token lookup. |
 | `last_ping_at` | `TIMESTAMPTZ` | Timestamp of most recent heartbeat |
 | `trigger_at` | `TIMESTAMPTZ` (nullable) | Computed stale-check deadline: `last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. Updated on heartbeat and monitor config changes. Polled by the stale checker process. |
+| `error_message_last_pinged` | `TIMESTAMPTZ` (nullable) | Start of the current service-reported-message cooldown: when a `custom` report was last actually logged. NULL until the first one. |
+| `error_message_suppressed_count` | `INTEGER NOT NULL` (default 0) | Reports withheld by the 5-minute cooldown since `error_message_last_pinged`. Reset to 0 each time a report is logged. Rendered on the monitor page as "N similar reports since \<time\>". |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
 
 Indexes: `idx_monitors_user_id` on `monitors(user_id)` for per-user lookups, `idx_monitors_api_key` on `monitors(api_key)` for heartbeat lookups, partial index on `trigger_at` for efficient stale-check polling by the stale checker process.
@@ -285,7 +287,9 @@ POST  /api/heartbeat    Record a heartbeat (Authorization: Bearer <api_key>)
 - This is **independent of the status transition**: it fires on any heartbeat carrying a report, `active`→`active` included, since that is the case where a still-healthy monitor needs to surface a problem the dead-man's-switch cannot see.
 - **WatchEmGo never validates the content of either field.** `status` is free text in the service's own vocabulary (`error`, `warning`, `db_timeout`, anything) — it is not a fixed enum, and unrecognized values are stored and displayed as-is rather than rejected. Whitespace is not trimmed.
 - Each field is capped at 2000 bytes (Discord's message limit) and **truncated, not rejected**, on a UTF-8 rune boundary. A body over 1 MB returns 400, as does a body that was sent but is not valid JSON. A request with no body at all is never an error.
-- Alert volume is the caller's responsibility: a service that attaches a report to every heartbeat raises an alert every time. There is no server-side throttling or deduplication (tracked separately as a future concern).
+- **Rate limited to one logged report per monitor per 5 minutes.** A service that attaches a report to every heartbeat would otherwise raise an alert every time. The cooldown is claimed atomically against `monitors.error_message_last_pinged` (`TryClaimErrorMessageSlot`); reports arriving inside the window write no `monitor_events` row and enqueue no alert.
+- Suppressed reports are **counted, not dropped**: `monitors.error_message_suppressed_count` increments, and the monitor page renders "N similar reports since \<time\>" so a still-failing service stays visible between logged rows. The count resets when the next report is logged.
+- The heartbeat itself always returns `200` whether its report was logged, suppressed, or skipped because the cooldown could not be evaluated (a DB error fails closed — see `docs/error-message-rate-limit-plan.md`).
 
 ### Server Management (Authenticated — requires OAuth session)
 

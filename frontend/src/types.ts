@@ -46,6 +46,12 @@ export type Monitor = {
   slack_channel_id: string | null
   slack_workspace_id: string | null
   slack_workspace_name?: string | null
+  // Service-reported error rate limiting: when a 'custom' report was last
+  // logged (null if never), and how many further reports the 5-minute cooldown
+  // has suppressed since then. Together they render as "N similar reports since
+  // <time>", so a throttled service is visible without an event row per ping.
+  error_message_last_pinged: string | null
+  error_message_suppressed_count: number
 }
 
 // POST /api/servers returns the raw sqlc.Monitor which includes api_key.

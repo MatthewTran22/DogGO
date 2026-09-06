@@ -26,6 +26,10 @@ export function useServer(id: string | undefined) {
     queryKey: id ? queryKeys.servers.detail(id) : queryKeys.servers.detail(''),
     queryFn: () => getServer(id as string),
     enabled: Boolean(id),
+    // Same cadence as the dashboard list: the monitor page shows live state
+    // (status, and the suppressed-report count that climbs while a service is
+    // inside its report cooldown), which would otherwise sit stale on screen.
+    refetchInterval: POLL_MS,
   })
 }
 

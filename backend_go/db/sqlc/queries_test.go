@@ -1873,3 +1873,177 @@ func TestFailAlertFinal_PreservesServiceFields(t *testing.T) {
 	assert.Equal(t, "upstream slow", message)
 	assert.Equal(t, "warning", status)
 }
+
+// ---------------------------------------------------------------------------
+// Service-reported message rate limiting (migration 000014)
+// ---------------------------------------------------------------------------
+
+// backdateErrorMessageWindow moves a monitor's cooldown start into the past, so
+// window expiry can be tested without waiting five real minutes.
+func backdateErrorMessageWindow(t *testing.T, pool *pgxpool.Pool, monitorID uuid.UUID, age time.Duration) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(),
+		"UPDATE monitors SET error_message_last_pinged = now() - $2::interval WHERE id = $1",
+		monitorID, fmt.Sprintf("%d seconds", int(age.Seconds())))
+	require.NoError(t, err)
+}
+
+// TestTryClaimErrorMessageSlot_NewMonitor covers the first report a monitor ever
+// sends: the column is NULL, so the window is free.
+func TestTryClaimErrorMessageSlot_NewMonitor(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "rl-new@example.com")
+	m := createTestMonitor(t, q, user.ID, "rl-new-monitor")
+	require.False(t, m.ErrorMessageLastPinged.Valid, "a new monitor starts with no window")
+	require.Equal(t, int32(0), m.ErrorMessageSuppressedCount)
+
+	claim, err := q.TryClaimErrorMessageSlot(ctx, m.ID)
+	require.NoError(t, err)
+	assert.True(t, claim.Claimed.Bool, "first report claims the window")
+	assert.Equal(t, int32(0), claim.SuppressedCount)
+
+	got, err := q.GetMonitorByID(ctx, m.ID)
+	require.NoError(t, err)
+	assert.True(t, got.ErrorMessageLastPinged.Valid, "claiming stamps the window")
+	assert.WithinDuration(t, time.Now(), got.ErrorMessageLastPinged.Time, 10*time.Second)
+}
+
+// TestTryClaimErrorMessageSlot_WithinCooldown is the rate limit doing its job:
+// repeat reports are refused and counted rather than logged.
+func TestTryClaimErrorMessageSlot_WithinCooldown(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "rl-cooldown@example.com")
+	m := createTestMonitor(t, q, user.ID, "rl-cooldown-monitor")
+
+	first, err := q.TryClaimErrorMessageSlot(ctx, m.ID)
+	require.NoError(t, err)
+	require.True(t, first.Claimed.Bool)
+
+	// Each refused report increments the counter the monitor page renders.
+	for want := int32(1); want <= 3; want++ {
+		claim, err := q.TryClaimErrorMessageSlot(ctx, m.ID)
+		require.NoError(t, err)
+		assert.False(t, claim.Claimed.Bool, "still inside the cooldown")
+		assert.Equal(t, want, claim.SuppressedCount, "suppressed report %d is counted", want)
+	}
+
+	got, err := q.GetMonitorByID(ctx, m.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), got.ErrorMessageSuppressedCount)
+}
+
+// TestTryClaimErrorMessageSlot_WindowBoundary pins both sides of the 5-minute
+// edge: just inside still refuses, just outside grants and clears the count.
+func TestTryClaimErrorMessageSlot_WindowBoundary(t *testing.T) {
+	tests := []struct {
+		name        string
+		age         time.Duration
+		wantClaimed bool
+	}{
+		{"just inside the window", 4*time.Minute + 50*time.Second, false},
+		{"just past the window", 5*time.Minute + 10*time.Second, true},
+		{"long past the window", time.Hour, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q, pool := testSetup(t)
+			ctx := context.Background()
+
+			user := createTestUser(t, q, "rl-boundary@example.com")
+			m := createTestMonitor(t, q, user.ID, "rl-boundary-monitor")
+
+			_, e := q.TryClaimErrorMessageSlot(ctx, m.ID)
+			require.NoError(t, e)
+			_, e = q.TryClaimErrorMessageSlot(ctx, m.ID) // one suppressed report on the books
+			require.NoError(t, e)
+
+			backdateErrorMessageWindow(t, pool, m.ID, tt.age)
+
+			claim, e := q.TryClaimErrorMessageSlot(ctx, m.ID)
+			require.NoError(t, e)
+			assert.Equal(t, tt.wantClaimed, claim.Claimed.Bool)
+
+			if tt.wantClaimed {
+				assert.Equal(t, int32(0), claim.SuppressedCount, "a granted window clears the backlog count")
+			} else {
+				assert.Positive(t, claim.SuppressedCount, "a refused report is still counted")
+			}
+		})
+	}
+}
+
+// TestTryClaimErrorMessageSlot_IsolatedPerMonitor keeps one noisy service from
+// throttling another: the window lives on the monitor row, not globally.
+func TestTryClaimErrorMessageSlot_IsolatedPerMonitor(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "rl-isolated@example.com")
+	noisy := createTestMonitor(t, q, user.ID, "rl-noisy-monitor")
+	quiet := createTestMonitor(t, q, user.ID, "rl-quiet-monitor")
+
+	for range 3 {
+		_, e := q.TryClaimErrorMessageSlot(ctx, noisy.ID)
+		require.NoError(t, e)
+	}
+
+	claim, e := q.TryClaimErrorMessageSlot(ctx, quiet.ID)
+	require.NoError(t, e)
+	assert.True(t, claim.Claimed.Bool, "a second monitor has its own window")
+}
+
+// TestTryClaimErrorMessageSlot_UnknownMonitor documents the deleted-monitor race:
+// the UPDATE matches nothing and returns no rows, which the handler treats as
+// "not claimed" via the query error.
+func TestTryClaimErrorMessageSlot_UnknownMonitor(t *testing.T) {
+	q, _ := testSetup(t)
+
+	_, e := q.TryClaimErrorMessageSlot(context.Background(), uuid.New())
+	assert.Error(t, e, "no row to claim must not silently succeed")
+}
+
+// TestTryClaimErrorMessageSlot_Concurrent is the reason the query uses
+// FOR UPDATE: concurrent reporting heartbeats for one monitor must produce
+// exactly one granted window, with every other attempt counted.
+func TestTryClaimErrorMessageSlot_Concurrent(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "rl-concurrent@example.com")
+	m := createTestMonitor(t, q, user.ID, "rl-concurrent-monitor")
+
+	const attempts = 10
+	results := make(chan bool, attempts)
+	var wg sync.WaitGroup
+	for range attempts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			claim, e := q.TryClaimErrorMessageSlot(ctx, m.ID)
+			if !assert.NoError(t, e) {
+				return
+			}
+			results <- claim.Claimed.Bool
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	granted := 0
+	for claimed := range results {
+		if claimed {
+			granted++
+		}
+	}
+	assert.Equal(t, 1, granted, "exactly one concurrent claim may win the window")
+
+	got, e := q.GetMonitorByID(ctx, m.ID)
+	require.NoError(t, e)
+	assert.Equal(t, int32(attempts-1), got.ErrorMessageSuppressedCount,
+		"every losing claim is counted exactly once")
+}

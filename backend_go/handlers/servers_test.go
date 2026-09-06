@@ -1503,6 +1503,64 @@ func TestGet_ReturnsNotifyEmail(t *testing.T) {
 	assert.True(t, got.NotifyEmail)
 }
 
+// TestGet_ReturnsErrorMessageRateLimitFields pins the wire names and null
+// handling of the suppressed-report fields. The monitor page reads these exact
+// keys to render "N similar reports since <time>", so a rename or an omitted
+// field silently blanks that notice rather than failing anywhere visible.
+func TestGet_ReturnsErrorMessageRateLimitFields(t *testing.T) {
+	tests := []struct {
+		name         string
+		lastPinged   pgtype.Timestamptz
+		count        int32
+		wantPingedAt any
+		wantCount    float64
+	}{
+		{
+			name:         "never reported",
+			lastPinged:   pgtype.Timestamptz{},
+			count:        0,
+			wantPingedAt: nil,
+			wantCount:    0,
+		},
+		{
+			name:         "reports suppressed inside the cooldown",
+			lastPinged:   pgtype.Timestamptz{Time: time.Date(2026, 5, 10, 12, 5, 0, 0, time.UTC), Valid: true},
+			count:        45,
+			wantPingedAt: "2026-05-10T12:05:00Z",
+			wantCount:    45,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := sampleMonitor(testUserID)
+			want.ErrorMessageLastPinged = tt.lastPinged
+			want.ErrorMessageSuppressedCount = tt.count
+
+			mock := &mockQuerier{
+				getMonitorFn: func(_ context.Context, _ sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+					return want, nil
+				},
+			}
+			h := &ServerHandler{Queries: mock}
+
+			req := authReq(http.MethodGet, "/api/servers/"+want.ID.String(), nil)
+			req.SetPathValue("id", want.ID.String())
+			rec := httptest.NewRecorder()
+			h.Get(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+
+			// Decoded as a map, not monitorResponse, so the assertion is on the
+			// JSON the frontend actually receives rather than on Go field names.
+			var got map[string]any
+			require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+			assert.Equal(t, tt.wantPingedAt, got["error_message_last_pinged"])
+			assert.Equal(t, tt.wantCount, got["error_message_suppressed_count"])
+		})
+	}
+}
+
 // --- Search tests ---
 
 func TestList_SearchParam(t *testing.T) {

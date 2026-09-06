@@ -262,3 +262,106 @@ describe('service-reported message and status', () => {
     expect(cells[1].children).toHaveLength(1)
   })
 })
+
+describe('suppressed-report count', () => {
+  // Two 'custom' rows (newest-first, matching API order) so tests can assert
+  // the count only ever attaches to the most recent one.
+  const TWO_CUSTOM: ListMonitorEventsResponse = {
+    events: [
+      {
+        id: 'c2',
+        monitor_id: 'm1',
+        event_type: 'custom',
+        occurred_at: '2026-05-10T11:30:00Z',
+        service_status: 'error',
+        service_message: 'db pool exhausted',
+      },
+      {
+        id: 'c1',
+        monitor_id: 'm1',
+        event_type: 'custom',
+        occurred_at: '2026-05-10T10:00:00Z',
+        service_status: 'error',
+        service_message: 'db pool exhausted',
+      },
+    ],
+    next_before: null,
+    next_before_id: null,
+  }
+
+  it('says nothing when nothing has been suppressed', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(TWO_CUSTOM)
+
+    const { findAllByText, queryByText } = wrap(
+      <MonitorEventLog monitorId="m1" suppressedCount={0} />,
+    )
+
+    await findAllByText('Reported')
+    expect(queryByText(/similar report/i)).not.toBeInTheDocument()
+  })
+
+  it('reports the count and the window it started in, without mentioning a cooldown', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(TWO_CUSTOM)
+
+    const { findByText } = wrap(
+      <MonitorEventLog
+        monitorId="m1"
+        suppressedCount={45}
+        suppressedSince="2026-05-10T11:35:00Z"
+      />,
+    )
+
+    const notice = await findByText(/45 similar reports since/i)
+    const expected = new Date('2026-05-10T11:35:00Z').toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+    expect(notice).toHaveTextContent(expected)
+    expect(notice).not.toHaveTextContent(/cooldown/i)
+  })
+
+  it('singularizes a lone suppressed report', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(TWO_CUSTOM)
+
+    const { findByText, queryByText } = wrap(
+      <MonitorEventLog
+        monitorId="m1"
+        suppressedCount={1}
+        suppressedSince="2026-05-10T11:35:00Z"
+      />,
+    )
+
+    await findByText(/1 similar report since/i)
+    expect(queryByText(/1 similar reports/i)).not.toBeInTheDocument()
+  })
+
+  it('still shows the count when the window timestamp is missing', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(TWO_CUSTOM)
+
+    const { findByText } = wrap(
+      <MonitorEventLog monitorId="m1" suppressedCount={3} suppressedSince={null} />,
+    )
+
+    const notice = await findByText(/3 similar reports/i)
+    expect(notice).not.toHaveTextContent(/since/i)
+    expect(notice).not.toHaveTextContent(/Invalid Date/i)
+  })
+
+  it('attaches the count only to the most recent custom row, not older ones', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(TWO_CUSTOM)
+
+    const { findAllByText, getAllByText } = wrap(
+      <MonitorEventLog
+        monitorId="m1"
+        suppressedCount={2}
+        suppressedSince="2026-05-10T11:35:00Z"
+      />,
+    )
+
+    await findAllByText('Reported')
+    // Two 'custom' rows share the same reported text, but only one should
+    // carry the suppressed-count note.
+    expect(getAllByText('db pool exhausted')).toHaveLength(2)
+    expect(getAllByText(/similar report/i)).toHaveLength(1)
+  })
+})
