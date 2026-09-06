@@ -87,12 +87,14 @@ function ReportedDetail({
   return (
     <div className={styles.reported}>
       {event.service_status !== null ? (
-        <span className={styles.reportedStatus}>
-          Service error: {event.service_status}
-        </span>
+        <p className={styles.reportedStatus}>
+          {`Service status: ${event.service_status}`}
+        </p>
       ) : null}
       {event.service_message !== null ? (
-        <p className={styles.reportedMessage}>{event.service_message}</p>
+        <p className={styles.reportedMessage}>
+          {`Service message: ${event.service_message}`}
+        </p>
       ) : null}
       {suppressedCount ? (
         <p className={styles.suppressedNote}>
