@@ -1,6 +1,7 @@
 # Architecture Decisions
 
 ## Routing & Auth
+- **Go is API-only.** It serves `/api/*`, `/auth/*`, and `/health*` only. The SPA at `/` and all assets are served by nginx (which bakes the React build into its image — see Docker containers section). The Go server has no `/`, `/static/`, or asset handlers.
 - Go 1.22+ enhanced `http.ServeMux` with `r.PathValue()` — no manual string parsing or third-party router.
 - `withProvider()` in main.go clones the request before injecting the `provider` query param for gothic. Never mutate `r.URL` directly.
 - Auth routes: `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`.
@@ -29,7 +30,7 @@
 - `ON DELETE CASCADE` from `monitors` — events disappear with their monitor. Different policy than `alert_history` (which survives) because event logs are user-facing per-monitor data, not system-internal debugging.
 - **Non-transactional writes:** event inserts happen *after* the heartbeat / stale-check completes. A failed insert is logged but never rolls back the status change. Heartbeat handler calls `InsertMonitorEvent`; stalechecker batch-inserts via `BatchInsertDownEvents` after `FindMarkStaleAndEnqueueAlerts`. Both paths increment `watchemgo_monitor_event_insert_failed_total{event_type=...}` on failure (heartbeat by 1, stalechecker by `len(ids)`) so silent row loss is observable.
 - API: `GET /api/servers/{id}/events?limit=N&before=T&before_id=U` — keyset pagination via the tuple cursor `(before, before_id)`, default 50, max 200. Both cursor fields must be supplied together; a bare timestamp would silently drop rows when two events share the same `occurred_at` (the SQL orders by `occurred_at DESC, id DESC` and uses `(occurred_at, id) < (before, before_id)`). Ownership enforced at the query layer via `JOIN monitors ON user_id`.
-- Frontend: `static/monitor.html` is a per-monitor analytics page opened in a new tab from the dashboard kebab menu. Hosts the event log table v1; reserves space for an uptime visualization in a follow-up. Served from main.go's `GET /monitor.html` route.
+- Frontend: the per-monitor analytics page (event log table v1) lives in the React SPA under `frontend/`. Opened from the dashboard kebab menu; reserves space for an uptime visualization follow-up.
 - **Backfill on migration 000012:** Only seeds `first_ping` rows for monitors with `last_ping_at`. No synthetic `down` row for currently-down monitors — `trigger_at` is the stale-check deadline and `last_ping_at + interval` is approximate, so seeding either would mislead the analytics page. Pre-existing down monitors get their first event row at the next real recovery or re-down.
 
 ## Status & Event Constants
@@ -103,7 +104,8 @@
 - Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests + auto-rollback).
 - Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM, smoke tests + auto-rollback).
 - `utilities.yml` reusable workflow: accepts `image_prefix`, `rollback_on_failure`, `run_health_check`, `deploy_monitoring`, and `deploy_nginx` inputs. Deploys watchemgo + stalechecker + alertworker + (optional nginx + redis) + optional monitoring stack (Prometheus + Grafana).
-- Path filters: CI runs only when `backend_go/**`, `nginx/**`, `db/**`, or `.github/workflows/**` changes.
+- Path filters: CI runs only when `backend_go/**`,  `frontend/**`,`nginx/**`, `db/**`, or `.github/workflows/**` changes.
+- **Frontend gate:** `build-frontend` job runs `pnpm run lint` + `pnpm test` (Vitest) in parallel with the Go `build` job. Both must pass before `build-images` runs. Node 20 + pnpm 10.33.0 via corepack to match `frontend/Dockerfile`.
 - `concurrency` group prevents overlapping deploys.
 - Firewall rules in DOCKER-USER iptables chain restrict monitoring ports (9090, 9091, 3000) to internal + monitoring VM only.
 - **`deploy_nginx` input (default `true`)** — when `false`, the deploy and rollback steps skip the nginx + redis containers and the smoke test omits `SMOKE_NGINX_URL`/`SMOKE_NGINX_METRICS_URL` (smoketest skips the nginx-related checks when those env vars are empty). Used today on canary because Matt's VM has no Let's Encrypt cert for `doggo.ink` so the OpenResty container can't start; longer-term this is the prototype for the next-semester nginx-on-its-own-VM split, where app VMs run watchemgo + workers only.
@@ -111,7 +113,7 @@
 
 **Docker containers** — each VM runs these on the `watchemgo-net` network:
 - **watchemgo** — main HTTP server (port 8080 internal, 9090 Prometheus metrics)
-- **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis (ports 80, 443, 9300 Prometheus metrics) — *skipped on VMs deployed with `deploy_nginx: false`*
+- **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis +  + serves the React SPA. The Vite SPA is built by `frontend/Dockerfile` as its own image; `nginx/Dockerfile` accepts a `FRONTEND_IMAGE` build arg and pulls the built `dist/` via `COPY --from=${FRONTEND_IMAGE}`. CI builds frontend + app in parallel, then nginx sequentially after (so the frontend image exists in the registry to be referenced). SPA fallback (`try_files ... /index.html`) handles client-side deep links. (Ports 80, 443, 9300 Prometheus metrics) — *skipped on VMs deployed with `deploy_nginx: false`*
 - **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
 - **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
 - **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume) — *lifecycle tied to nginx; skipped when `deploy_nginx: false`*

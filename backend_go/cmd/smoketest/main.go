@@ -83,25 +83,24 @@ func main() {
 			URL:          baseURL + "/api/config",
 			ExpectStatus: 200,
 		},
-		// --- Static assets ---
+		// --- SPA served by nginx ---
+		// nginx bakes the React build into its image and serves it on /.
+		// Vite hashes asset filenames so we can't pin a specific JS/CSS
+		// path; instead we verify the SPA shell on / and the deep-link
+		// fallback (try_files ... /index.html) on a non-root route.
 		{
-			Name:               "index-html",
+			Name:               "spa-shell",
 			Method:             "GET",
-			URL:                baseURL + "/",
+			URL:                nginxURL + "/",
 			ExpectStatus:       200,
-			ExpectBodyContains: "DogGO",
+			ExpectBodyContains: `<div id="root"`,
 		},
 		{
-			Name:         "app-js",
-			Method:       "GET",
-			URL:          baseURL + "/static/app.js",
-			ExpectStatus: 200,
-		},
-		{
-			Name:         "style-css",
-			Method:       "GET",
-			URL:          baseURL + "/static/style.css",
-			ExpectStatus: 200,
+			Name:               "spa-fallback",
+			Method:             "GET",
+			URL:                nginxURL + "/dashboard",
+			ExpectStatus:       200,
+			ExpectBodyContains: `<div id="root"`,
 		},
 		// --- OAuth routing (all 3 providers should redirect) ---
 		{

@@ -1,0 +1,12 @@
+.logo {
+  font-weight: 700;
+  color: var(--white);
+}
+
+.sm {
+  font-size: 24px;
+}
+
+.lg {
+  font-size: 40px;
+}

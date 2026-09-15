@@ -1,0 +1,138 @@
+// Types mirror the JSON shapes returned by the Go backend (backend_go/handlers/*.go)
+// Field names are snake_case to match the json tags exactly. Do not introduce a
+// translation layer — keep types and wire format in lockstep.
+
+export type MonitorStatus = 'active' | 'down' | 'pending' | 'paused'
+
+export type MonitorEventType = 'first_ping' | 'down' | 'recovery'
+
+export type Provider = 'google' | 'github' | 'discord'
+
+// GET /api/servers/{id}/events — handlers.EventsHandler.List response.
+// Cursor pagination: when next_before / next_before_id are non-null, supply
+// both as ?before=&before_id= on the next request.
+export type MonitorEvent = {
+  id: string
+  monitor_id: string
+  event_type: MonitorEventType
+  occurred_at: string
+}
+
+export type ListMonitorEventsResponse = {
+  events: MonitorEvent[]
+  next_before: string | null
+  next_before_id: string | null
+}
+
+// Monitor returned by GET /api/servers (list rows), GET /api/servers/{id},
+// PUT /api/servers/{id}. api_key is NOT included on these responses.
+export type Monitor = {
+  id: string
+  user_id: string
+  name: string
+  interval_sec: number
+  grace_period: number
+  status: MonitorStatus
+  last_ping_at: string | null
+  created_at: string
+  notify_email: boolean
+  notify_discord: boolean
+  discord_channel_id: string | null
+  notify_slack: boolean
+  slack_channel_id: string | null
+  slack_workspace_id: string | null
+  slack_workspace_name?: string | null
+}
+
+// POST /api/servers returns the raw sqlc.Monitor which includes api_key.
+export type MonitorWithKey = Monitor & { api_key: string }
+
+// GET /api/servers wraps the list with pagination + usage metadata.
+export type ListServersResponse = {
+  servers: Monitor[]
+  total: number
+  page: number
+  per_page: number
+  monitor_count: number
+  monitor_limit: number | null
+}
+
+// Body shape accepted by POST /api/servers and PUT /api/servers/{id}.
+export type ServerRequest = {
+  name: string
+  interval_sec: number
+  grace_period: number
+  notify_channels: string[]
+  discord_channel_id?: string | null
+  slack_channel_id?: string | null
+  slack_workspace_id?: string | null
+}
+
+// POST /api/servers/{id}/rotate
+export type RotateKeyResponse = { api_key: string }
+
+// GET /api/me — auth.SessionUser
+export type SessionUser = {
+  user_id: string
+  email: string
+  name: string
+  avatar_url: string
+  provider: string
+}
+
+// GET /api/config — keys are only present if the corresponding env var is set.
+export type AppConfig = {
+  discord_client_id?: string
+  slack_client_id?: string
+}
+
+// GET /api/user, PUT /api/user
+export type UserProfile = {
+  name: string
+  email: string
+}
+
+// GET /api/user/providers — sqlc.GetProvidersByUserIDRow[]
+export type LinkedProvider = {
+  provider: Provider
+  provider_id: string
+}
+
+// GET /api/discord/channels — notify.GuildChannels[].
+// 403 returns { error: "discord_reauth_required" } instead.
+export type DiscordGuild = {
+  id: string
+  name: string
+  icon: string
+}
+
+export type DiscordChannel = {
+  id: string
+  name: string
+  type: number
+  position: number
+}
+
+export type DiscordGuildChannels = {
+  guild: DiscordGuild
+  channels: DiscordChannel[]
+}
+
+// GET /api/slack/workspaces
+export type SlackWorkspace = {
+  id: string
+  team_id: string
+  team_name: string
+  created_at: string
+}
+
+// GET /api/slack/channels?workspace_id=...
+export type SlackChannel = {
+  id: string
+  name: string
+}
+
+export type SlackChannelsResponse = {
+  installed: boolean
+  channels: SlackChannel[]
+}
