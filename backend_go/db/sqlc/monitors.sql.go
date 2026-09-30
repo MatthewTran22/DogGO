@@ -212,6 +212,18 @@ func (q *Queries) GetMonitorByID(ctx context.Context, id uuid.UUID) (Monitor, er
 	return i, err
 }
 
+const getMonitorStatusByAPIKey = `-- name: GetMonitorStatusByAPIKey :one
+SELECT status FROM monitors
+WHERE api_key = $1
+`
+
+func (q *Queries) GetMonitorStatusByAPIKey(ctx context.Context, apiKey uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getMonitorStatusByAPIKey, apiKey)
+	var status string
+	err := row.Scan(&status)
+	return status, err
+}
+
 const getMonitorUsage = `-- name: GetMonitorUsage :one
 SELECT u.monitor_limit,
        (SELECT count(*) FROM monitors WHERE user_id = u.id)::int AS monitor_count
@@ -527,14 +539,46 @@ func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMoni
 }
 
 const recordHeartbeat = `-- name: RecordHeartbeat :one
-UPDATE monitors m
-SET last_ping_at = now(),
-    status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END,
-    trigger_at = now() + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600))
-FROM (SELECT id, status AS previous_status FROM monitors WHERE api_key = $1 FOR UPDATE) prev
-WHERE m.api_key = $1 AND m.id = prev.id
-RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, prev.previous_status
+WITH previous AS (
+    SELECT locked.id, locked.status AS previous_status
+    FROM monitors AS locked
+    WHERE locked.api_key = $1
+    FOR UPDATE
+),
+updated AS (
+    UPDATE monitors m
+    SET last_ping_at = $2::timestamptz,
+        status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END,
+        trigger_at = $2::timestamptz + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600))
+    FROM previous
+    WHERE m.id = previous.id
+    RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period,
+              m.status, m.last_ping_at, m.created_at, m.notify_email,
+              m.notify_discord, m.discord_channel_id, m.notify_slack,
+              m.slack_channel_id, m.slack_workspace_id, m.trigger_at,
+              previous.previous_status
+),
+enqueued AS (
+    INSERT INTO alert_queue (monitor_id, alert_type)
+    SELECT id, 'recovery'
+    FROM updated
+    WHERE previous_status = 'down'
+    RETURNING monitor_id
+)
+SELECT updated.id, updated.api_key, updated.user_id, updated.name,
+       updated.interval_sec, updated.grace_period, updated.status,
+       updated.last_ping_at, updated.created_at, updated.notify_email,
+       updated.notify_discord, updated.discord_channel_id, updated.notify_slack,
+       updated.slack_channel_id, updated.slack_workspace_id, updated.trigger_at,
+       updated.previous_status
+FROM updated
+LEFT JOIN enqueued ON enqueued.monitor_id = updated.id
 `
+
+type RecordHeartbeatParams struct {
+	ApiKey      uuid.UUID `json:"api_key"`
+	HeartbeatAt time.Time `json:"heartbeat_at"`
+}
 
 type RecordHeartbeatRow struct {
 	ID               uuid.UUID          `json:"id"`
@@ -556,8 +600,8 @@ type RecordHeartbeatRow struct {
 	PreviousStatus   string             `json:"previous_status"`
 }
 
-func (q *Queries) RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (RecordHeartbeatRow, error) {
-	row := q.db.QueryRow(ctx, recordHeartbeat, apiKey)
+func (q *Queries) RecordHeartbeat(ctx context.Context, arg RecordHeartbeatParams) (RecordHeartbeatRow, error) {
+	row := q.db.QueryRow(ctx, recordHeartbeat, arg.ApiKey, arg.HeartbeatAt)
 	var i RecordHeartbeatRow
 	err := row.Scan(
 		&i.ID,

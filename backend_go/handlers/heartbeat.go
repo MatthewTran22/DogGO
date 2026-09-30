@@ -16,11 +16,16 @@ import (
 	"watchemgo/metrics"
 )
 
+const (
+	recoveryHeartbeatRetryLimit     = 5
+	recoveryHeartbeatRetryBaseDelay = 25 * time.Millisecond
+)
+
 // HeartbeatQuerier defines the database methods used by HeartbeatHandler.
 // *sqlc.Queries satisfies this interface.
 type HeartbeatQuerier interface {
-	RecordHeartbeat(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
-	EnqueueAlert(ctx context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error)
+	GetMonitorStatusByAPIKey(ctx context.Context, apiKey uuid.UUID) (string, error)
+	RecordHeartbeat(ctx context.Context, arg sqlc.RecordHeartbeatParams) (sqlc.RecordHeartbeatRow, error)
 	InsertMonitorEvent(ctx context.Context, arg sqlc.InsertMonitorEventParams) error
 }
 
@@ -34,6 +39,8 @@ type HeartbeatHandler struct {
 // Authorization header. The header value must be "Bearer <uuid>".
 // This endpoint is unauthenticated — the API key itself is the credential.
 func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
+	heartbeatAt := time.Now().UTC()
+
 	apiKey, ok := parseBearer(w, r)
 	if !ok {
 		return
@@ -50,7 +57,7 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	row, err := h.Queries.RecordHeartbeat(r.Context(), apiKey)
+	row, err := h.recordHeartbeatWithRecoveryRetry(r.Context(), apiKey, heartbeatAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "monitor not found", http.StatusNotFound)
 		return
@@ -77,22 +84,63 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		log.Printf("heartbeat: unexpected previous_status %q for monitor %s — no event logged", row.PreviousStatus, row.ID)
 	}
 
-	if row.PreviousStatus == sqlc.MonitorStatusDown {
-		enqCtx, enqCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer enqCancel()
-		if _, err := h.Queries.EnqueueAlert(enqCtx, sqlc.EnqueueAlertParams{
-			MonitorID: row.ID,
-			AlertType: sqlc.AlertTypeRecovery,
-		}); err != nil {
-			log.Printf("ERROR heartbeat: failed to enqueue recovery alert for monitor %s — alert lost: %v", row.ID, err)
-			metrics.AlertsEnqueueFailedTotal.WithLabelValues(sqlc.AlertTypeRecovery).Inc()
-		}
-	}
-
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status":     row.Status,
 		"monitor_id": row.ID.String(),
 	})
+}
+
+// recordHeartbeatWithRecoveryRetry retries failed down-to-active heartbeats
+// five times. All attempts reuse heartbeatAt to prevent timestamp drift.
+func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context, apiKey uuid.UUID, heartbeatAt time.Time) (sqlc.RecordHeartbeatRow, error) {
+	params := sqlc.RecordHeartbeatParams{
+		ApiKey:      apiKey,
+		HeartbeatAt: heartbeatAt,
+	}
+	row, err := h.Queries.RecordHeartbeat(ctx, params)
+	if err == nil || errors.Is(err, pgx.ErrNoRows) {
+		return row, err
+	}
+	if ctx.Err() != nil {
+		return sqlc.RecordHeartbeatRow{}, ctx.Err()
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return sqlc.RecordHeartbeatRow{}, err
+	}
+
+	status, statusErr := h.Queries.GetMonitorStatusByAPIKey(ctx, apiKey)
+	if statusErr != nil || status != sqlc.MonitorStatusDown {
+		return sqlc.RecordHeartbeatRow{}, err
+	}
+
+	for retry := 1; retry <= recoveryHeartbeatRetryLimit; retry++ {
+		delay := recoveryHeartbeatRetryBaseDelay << (retry - 1)
+		log.Printf(
+			"recovery heartbeat failed; retrying %d/%d in %s: %v",
+			retry,
+			recoveryHeartbeatRetryLimit,
+			delay,
+			err,
+		)
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return sqlc.RecordHeartbeatRow{}, ctx.Err()
+		}
+
+		row, err = h.Queries.RecordHeartbeat(ctx, params)
+		if err == nil || errors.Is(err, pgx.ErrNoRows) {
+			return row, err
+		}
+		if ctx.Err() != nil {
+			return sqlc.RecordHeartbeatRow{}, ctx.Err()
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return sqlc.RecordHeartbeatRow{}, err
+		}
+	}
+
+	return sqlc.RecordHeartbeatRow{}, err
 }
 
 // logMonitorEvent inserts a state-transition row into monitor_events with a
@@ -134,4 +182,3 @@ func parseBearer(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 
 	return apiKey, true
 }
-

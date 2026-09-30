@@ -30,13 +30,6 @@ var AlertsProcessedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help:      "Total alerts successfully processed.",
 }, []string{"alert_type"})
 
-// AlertsEnqueueFailedTotal counts alerts that failed to enqueue (alert silently lost).
-var AlertsEnqueueFailedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
-	Namespace: "watchemgo",
-	Name:      "alerts_enqueue_failed_total",
-	Help:      "Total alerts that failed to enqueue (monitor marked down but alert lost).",
-}, []string{"alert_type"})
-
 // AlertsFailedTotal counts alerts that exhausted retries.
 var AlertsFailedTotal = promauto.NewCounter(prometheus.CounterOpts{
 	Namespace: "watchemgo",

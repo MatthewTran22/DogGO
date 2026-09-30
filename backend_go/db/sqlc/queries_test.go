@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,6 +84,13 @@ func createTestMonitor(t *testing.T, q *sqlc.Queries, userID uuid.UUID, name str
 	})
 	require.NoError(t, err)
 	return m
+}
+
+func recordHeartbeatNow(ctx context.Context, q *sqlc.Queries, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+	return q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{
+		ApiKey:      apiKey,
+		HeartbeatAt: time.Now().UTC(),
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -318,11 +326,11 @@ func TestListMonitorsByUserIDByStatus(t *testing.T) {
 	down := createTestMonitor(t, q, user.ID, "down-svc")
 
 	// Activate the "active" monitor via heartbeat.
-	_, err := q.RecordHeartbeat(ctx, active.ApiKey)
+	_, err := recordHeartbeatNow(ctx, q, active.ApiKey)
 	require.NoError(t, err)
 
 	// Activate and then force "down" status on down-svc.
-	_, err = q.RecordHeartbeat(ctx, down.ApiKey)
+	_, err = recordHeartbeatNow(ctx, q, down.ApiKey)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", down.ID)
 	require.NoError(t, err)
@@ -552,12 +560,16 @@ func TestRecordHeartbeat(t *testing.T) {
 		assert.Equal(t, "pending", m.Status)
 		assert.False(t, m.LastPingAt.Valid)
 
-		row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		heartbeatAt := time.Now().UTC().Truncate(time.Microsecond)
+		row, err := q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{
+			ApiKey:      m.ApiKey,
+			HeartbeatAt: heartbeatAt,
+		})
 		require.NoError(t, err)
 
 		assert.Equal(t, "active", row.Status)
 		assert.True(t, row.LastPingAt.Valid)
-		assert.WithinDuration(t, time.Now(), row.LastPingAt.Time, 5*time.Second)
+		assert.True(t, heartbeatAt.Equal(row.LastPingAt.Time), "database must preserve the server receive time")
 		assert.Equal(t, "pending", row.PreviousStatus, "previous_status should capture the pre-update status")
 	})
 
@@ -565,32 +577,150 @@ func TestRecordHeartbeat(t *testing.T) {
 		m := createTestMonitor(t, q, user.ID, "hb-down")
 
 		// Activate via heartbeat, then force status to "down".
-		_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		_, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 		require.NoError(t, err)
 		_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", m.ID)
 		require.NoError(t, err)
 
-		row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		row, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 		require.NoError(t, err)
 
 		assert.Equal(t, "active", row.Status, "down monitor should transition to active")
 		assert.Equal(t, "down", row.PreviousStatus, "previous_status should be 'down' for recovery detection")
+
+		var recoveryAlerts int
+		require.NoError(t, pool.QueryRow(ctx,
+			"SELECT count(*) FROM alert_queue WHERE monitor_id = $1 AND alert_type = 'recovery'",
+			m.ID,
+		).Scan(&recoveryAlerts))
+		assert.Equal(t, 1, recoveryAlerts, "down -> active must enqueue exactly one recovery alert")
 	})
 
 	t.Run("active to active", func(t *testing.T) {
 		m := createTestMonitor(t, q, user.ID, "hb-active")
 
 		// First heartbeat: pending → active.
-		_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		_, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 		require.NoError(t, err)
 
 		// Second heartbeat: active → active.
-		row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		row, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 		require.NoError(t, err)
 
 		assert.Equal(t, "active", row.Status, "status should remain active")
 		assert.Equal(t, "active", row.PreviousStatus, "previous_status should be 'active' (no recovery alert)")
 	})
+}
+
+// A failed recovery enqueue must roll back the heartbeat for a later retry.
+func TestRecordHeartbeat_RecoveryEnqueueIsAtomic(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "recovery-atomic@example.com")
+	monitor := createTestMonitor(t, q, user.ID, "recovery-atomic")
+
+	_, err := recordHeartbeatNow(ctx, q, monitor.ApiKey)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", monitor.ID)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `
+		CREATE FUNCTION reject_recovery_alert_for_test() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.alert_type = 'recovery' THEN
+				RAISE EXCEPTION 'simulated recovery queue failure';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+
+		CREATE TRIGGER reject_recovery_alert_for_test
+		BEFORE INSERT ON alert_queue
+		FOR EACH ROW EXECUTE FUNCTION reject_recovery_alert_for_test();
+	`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DROP TRIGGER IF EXISTS reject_recovery_alert_for_test ON alert_queue")
+		_, _ = pool.Exec(context.Background(), "DROP FUNCTION IF EXISTS reject_recovery_alert_for_test()")
+	})
+
+	recoveryAt := time.Now().UTC().Truncate(time.Microsecond)
+	recoveryParams := sqlc.RecordHeartbeatParams{
+		ApiKey:      monitor.ApiKey,
+		HeartbeatAt: recoveryAt,
+	}
+	_, err = q.RecordHeartbeat(ctx, recoveryParams)
+	require.Error(t, err, "recovery enqueue failure must fail the heartbeat transaction")
+
+	var status string
+	require.NoError(t, pool.QueryRow(ctx, "SELECT status FROM monitors WHERE id = $1", monitor.ID).Scan(&status))
+	assert.Equal(t, "down", status, "failed recovery enqueue must roll back the status transition")
+
+	status, err = q.GetMonitorStatusByAPIKey(ctx, monitor.ApiKey)
+	require.NoError(t, err)
+	assert.Equal(t, sqlc.MonitorStatusDown, status, "the handler must be able to identify the rolled-back recovery path")
+
+	var recoveryAlerts int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM alert_queue WHERE monitor_id = $1 AND alert_type = 'recovery'",
+		monitor.ID,
+	).Scan(&recoveryAlerts))
+	assert.Zero(t, recoveryAlerts)
+
+	_, err = pool.Exec(ctx, "DROP TRIGGER reject_recovery_alert_for_test ON alert_queue")
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "DROP FUNCTION reject_recovery_alert_for_test()")
+	require.NoError(t, err)
+
+	row, err := q.RecordHeartbeat(ctx, recoveryParams)
+	require.NoError(t, err)
+	assert.Equal(t, "down", row.PreviousStatus)
+	assert.Equal(t, "active", row.Status)
+	assert.True(t, recoveryAt.Equal(row.LastPingAt.Time), "a successful retry must preserve the original heartbeat time")
+
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM alert_queue WHERE monitor_id = $1 AND alert_type = 'recovery'",
+		monitor.ID,
+	).Scan(&recoveryAlerts))
+	assert.Equal(t, 1, recoveryAlerts, "a later heartbeat must retry and durably enqueue recovery")
+}
+
+func TestRecordHeartbeat_ConcurrentRecoveryEnqueuesOnce(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "recovery-concurrent@example.com")
+	monitor := createTestMonitor(t, q, user.ID, "recovery-concurrent")
+	_, err := recordHeartbeatNow(ctx, q, monitor.ApiKey)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", monitor.ID)
+	require.NoError(t, err)
+
+	const heartbeats = 10
+	errs := make(chan error, heartbeats)
+	var wg sync.WaitGroup
+	wg.Add(heartbeats)
+	for range heartbeats {
+		go func() {
+			defer wg.Done()
+			_, heartbeatErr := recordHeartbeatNow(context.Background(), q, monitor.ApiKey)
+			errs <- heartbeatErr
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	for heartbeatErr := range errs {
+		require.NoError(t, heartbeatErr)
+	}
+
+	var recoveryAlerts int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM alert_queue WHERE monitor_id = $1 AND alert_type = 'recovery'",
+		monitor.ID,
+	).Scan(&recoveryAlerts))
+	assert.Equal(t, 1, recoveryAlerts, "concurrent heartbeats must enqueue one recovery alert")
 }
 
 // TestRecordHeartbeat_TriggerAt verifies the trigger_at formula:
@@ -627,14 +757,18 @@ func TestRecordHeartbeat_TriggerAt(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+			heartbeatAt := time.Now().UTC().Truncate(time.Microsecond)
+			row, err := q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{
+				ApiKey:      m.ApiKey,
+				HeartbeatAt: heartbeatAt,
+			})
 			require.NoError(t, err)
 			require.True(t, row.TriggerAt.Valid)
 			require.True(t, row.LastPingAt.Valid)
+			assert.True(t, heartbeatAt.Equal(row.LastPingAt.Time))
 
 			actualWait := row.TriggerAt.Time.Sub(row.LastPingAt.Time)
-			// Allow ~1s slop because trigger_at uses now() and last_ping_at uses now() in the same UPDATE.
-			assert.InDelta(t, tc.expectedWait.Seconds(), actualWait.Seconds(), 1.0,
+			assert.Equal(t, tc.expectedWait, actualWait,
 				"interval=%ds grace=%d expected wait=%s, got %s",
 				tc.intervalSec, tc.gracePeriod, tc.expectedWait, actualWait)
 		})
@@ -662,7 +796,7 @@ func TestUpdateMonitor_TriggerAt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := createTestMonitor(t, q, user.ID, tc.name)
 			// Activate via heartbeat so last_ping_at is set and the CASE branch fires.
-			_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+			_, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 			require.NoError(t, err)
 
 			updated, err := q.UpdateMonitor(ctx, sqlc.UpdateMonitorParams{
@@ -1086,7 +1220,7 @@ func TestFindMarkStaleAndEnqueueAlerts(t *testing.T) {
 	m := createTestMonitor(t, q, user.ID, "stale-mark-svc")
 
 	// Activate the monitor via heartbeat so status='active' and trigger_at is set.
-	_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+	_, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 	require.NoError(t, err)
 
 	// Set trigger_at to the past so the stale check picks it up.
@@ -1370,9 +1504,9 @@ func TestFindMarkStaleAndEnqueueAlerts_SkipLocked(t *testing.T) {
 	m1 := createTestMonitor(t, q, user.ID, "skip-locked-1")
 	m2 := createTestMonitor(t, q, user.ID, "skip-locked-2")
 
-	_, err := q.RecordHeartbeat(ctx, m1.ApiKey)
+	_, err := recordHeartbeatNow(ctx, q, m1.ApiKey)
 	require.NoError(t, err)
-	_, err = q.RecordHeartbeat(ctx, m2.ApiKey)
+	_, err = recordHeartbeatNow(ctx, q, m2.ApiKey)
 	require.NoError(t, err)
 
 	_, err = pool.Exec(ctx, "UPDATE monitors SET trigger_at = now() - interval '1 minute' WHERE id IN ($1, $2)", m1.ID, m2.ID)

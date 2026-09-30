@@ -22,8 +22,9 @@
 - `POST /api/heartbeat` — unauthenticated, API key via `Authorization: Bearer <uuid>` header (not in URL path — keeps keys out of logs).
 - **Rate limiting handled by OpenResty Lua** (see below) — not in the heartbeat handler itself. OpenResty checks a Redis-backed counter before forwarding to watchemgo.
 - `api_key` only returned on Create and Rotate. List/Get/Update use `monitorResponse` which omits `api_key`.
-- `RecordHeartbeat` uses `UPDATE ... FROM (subquery)` to capture `previous_status` before update. (see gotchas.md for CTE-in-RETURNING caveat)
-- Recovery alert enqueued when `previous_status == "down"`.
+- `RecordHeartbeat` atomically locks the monitor, updates the heartbeat, and enqueues recovery when `previous_status == "down"`.
+- Every attempt reuses the request timestamp, preventing jitter and retry drift. Failed recoveries retry five times; other heartbeat errors do not retry.
+- Enqueue failure rolls back the heartbeat. Row locking ensures concurrent recoveries enqueue once.
 
 ## Event Log (`monitor_events`)
 - One row per state transition: `first_ping` (pending→active), `down` (active→down), `recovery` (down→active). No row for active→active heartbeats — the table tracks transitions, not pings, so storage scales with incidents not with traffic. Retention/cleanup is a future concern (tracked separately) — a flapping monitor still grows the table unboundedly.
