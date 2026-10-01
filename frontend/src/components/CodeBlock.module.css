@@ -22,12 +22,22 @@
   border: 1px solid var(--card-border);
   border-radius: var(--radius-lg);
   padding: var(--space-lg) 18px;
-  padding-right: 70px;
 }
 
 .pre {
   margin: 0;
   overflow-x: auto;
+}
+
+.scrollable {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.scrollable .pre {
+  height: 100%;
+  overflow: auto;
 }
 
 .multiline .code {

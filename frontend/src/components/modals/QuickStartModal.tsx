@@ -3,7 +3,13 @@ import Modal, { ModalActions } from '../Modal'
 import Button from '../Button'
 import CodeBlock from '../CodeBlock'
 import styles from './QuickStartModal.module.css'
-import { SAMPLES, type Lang, type Token } from './quickStartSamples'
+import {
+  CURL_CRON_SAMPLE,
+  CURL_CRON_TOKENS,
+  SAMPLES,
+  type Lang,
+  type Token,
+} from './quickStartSamples'
 
 type Props = {
   open: boolean
@@ -38,12 +44,28 @@ function QuickStartModal({ open, onClose }: Props) {
   const [lang, setLang] = useState<Lang>('curl')
   const tokens = SAMPLES[lang]
 
+  function handleClose() {
+    setLang('curl')
+    onClose()
+  }
+
   return (
-    <Modal open={open} onClose={onClose} title="Quick Start" size="lg">
+    <Modal open={open} onClose={handleClose} title="Quick Start" size="lg">
       <p className={styles.intro}>
-        Send a heartbeat from your service using any HTTP client. Replace{' '}
-        <code className={styles.inlineCode}>YOUR_API_KEY</code> with the key
-        shown after creating a service.
+        {lang === 'curl' ? (
+          <>
+            Send a heartbeat from your service using any HTTP client. Replace{' '}
+            <code className={styles.inlineCode}>YOUR_API_KEY</code> with the key
+            shown after creating a service.
+          </>
+        ) : (
+          <>
+            This example sends a heartbeat immediately, then repeats every 60
+            seconds. Replace{' '}
+            <code className={styles.inlineCode}>YOUR_API_KEY</code> with the key
+            shown after creating a service, and adjust the interval as needed.
+          </>
+        )}
       </p>
       <div className={styles.tabs}>
         {TABS.map((tab) => (
@@ -58,22 +80,31 @@ function QuickStartModal({ open, onClose }: Props) {
         ))}
       </div>
       <div className={styles.panel}>
-        <CodeBlock multiline value={tokensToString(tokens)}>
+        <h3 className={styles.sectionTitle}>
+          {lang === 'curl' ? 'Heartbeat request' : 'Automated heartbeat'}
+        </h3>
+        <CodeBlock
+          multiline
+          scrollable={lang !== 'curl'}
+          value={tokensToString(tokens)}
+        >
           {renderTokens(tokens)}
         </CodeBlock>
         {lang === 'curl' ? (
-          <p className={styles.hint}>
-            Tip: automate with cron —{' '}
-            <code className={styles.hintCode}>
-              {
-                '*/1 * * * * curl -sX POST https://doggo.ink/api/heartbeat -H "Authorization: Bearer YOUR_API_KEY"'
-              }
-            </code>
-          </p>
+          <div className={styles.cronSection}>
+            <h3 className={styles.sectionTitle}>Schedule with cron</h3>
+            <p className={styles.scheduleHelp}>
+              Run <code className={styles.inlineCode}>crontab -e</code> and
+              paste this entry.
+            </p>
+            <CodeBlock multiline value={CURL_CRON_SAMPLE}>
+              {renderTokens(CURL_CRON_TOKENS)}
+            </CodeBlock>
+          </div>
         ) : null}
       </div>
       <ModalActions>
-        <Button variant="primary" onClick={onClose}>
+        <Button variant="primary" onClick={handleClose}>
           Done
         </Button>
       </ModalActions>

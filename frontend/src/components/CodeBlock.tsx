@@ -7,9 +7,15 @@ type Props = {
   value?: string
   children?: ReactNode
   multiline?: boolean
+  scrollable?: boolean
 }
 
-function CodeBlock({ value, children, multiline = false }: Props) {
+function CodeBlock({
+  value,
+  children,
+  multiline = false,
+  scrollable = false,
+}: Props) {
   const [copied, setCopied] = useState(false)
   const text = value ?? (typeof children === 'string' ? children : '')
 
@@ -23,7 +29,11 @@ function CodeBlock({ value, children, multiline = false }: Props) {
     }
   }
 
-  const wrapperClass = multiline ? styles.multiline : styles.inline
+  const wrapperClass = multiline
+    ? [styles.multiline, scrollable && styles.scrollable]
+        .filter(Boolean)
+        .join(' ')
+    : styles.inline
   return (
     <div className={wrapperClass}>
       {multiline ? (
