@@ -1,5 +1,6 @@
 export * from './useSession'
 export * from './useUser'
+export * from './useMonitorPage'
 export * from './useProviders'
 export * from './useServers'
 export * from './useMonitorEvents'

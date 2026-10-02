@@ -8,14 +8,15 @@ const CSRF_HEADER = 'X-CSRF-Token'
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH'])
 
 export class ApiError extends Error {
-  readonly status: number                                                                                                                                             
-    readonly code?: string                                                                                                                                              
-    constructor(status: number, message: string, code?: string) {
-      super(message)                                                                                                                                                    
-      this.status = status
-      this.code = code
-      this.name = 'ApiError'
-    }
+  readonly status: number
+  readonly code?: string
+
+  constructor(status: number, message: string, code?: string) {
+    super(message)
+    this.status = status
+    this.code = code
+    this.name = 'ApiError'
+  }
 }
 
 // Custom event the router listens for to redirect on 401.

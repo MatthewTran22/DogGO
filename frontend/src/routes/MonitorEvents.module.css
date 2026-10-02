@@ -4,14 +4,12 @@
   padding: var(--space-2xl) var(--space-xl);
 }
 
-.header {
+.monitorHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-lg);
-  margin-bottom: var(--space-2xl);
-  padding-bottom: var(--space-xl);
-  border-bottom: 1px solid var(--card-border);
+  margin-bottom: var(--space-xl);
 }
 
 .title {
@@ -22,54 +20,197 @@
 }
 
 .title h1 {
+  color: var(--white);
   font-size: 22px;
   font-weight: 600;
-  color: var(--white);
 }
 
-.backLink {
+.backLink,
+.notFound a {
   color: var(--text-muted);
-  text-decoration: none;
   font-size: 13px;
+  text-decoration: none;
 }
-.backLink:hover {
+
+.backLink:hover,
+.notFound a:hover {
   color: var(--text);
 }
 
-.section {
-  background: var(--card);
+.summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-bottom: var(--space-xl);
+  overflow: hidden;
   border: 1px solid var(--card-border);
   border-radius: 12px;
-  padding: 20px;
+  background: var(--card);
+}
+
+.summaryItem {
+  padding: var(--space-lg) var(--space-xl);
+}
+
+.summaryItem + .summaryItem {
+  border-left: 1px solid var(--card-border);
+}
+
+.summaryItem dt {
+  margin-bottom: var(--space-xs);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.summaryItem dd {
+  color: var(--text);
+  font-size: 14px;
+}
+
+.section {
   margin-bottom: 20px;
+  padding: 20px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--card);
 }
 
 .sectionHeading {
+  margin-bottom: 16px;
+  color: var(--white);
   font-size: 15px;
   font-weight: 600;
+}
+
+.muted {
+  margin-bottom: var(--space-lg);
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.urlRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 10px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+
+.urlRow a {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--accent-blue);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-decoration: underline;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inlineActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+  margin-top: var(--space-lg);
+}
+
+.confirmBox {
+  margin-top: var(--space-xl);
+  padding: var(--space-lg);
+  border: 1px solid color-mix(in srgb, var(--accent-red) 45%, transparent);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--accent-red) 6%, transparent);
+}
+
+.confirmBox p {
+  margin-bottom: var(--space-lg);
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.confirmBox strong {
   color: var(--white);
-  margin-bottom: 16px;
+}
+
+.inlineError {
+  color: var(--accent-red);
+  font-size: 14px;
+}
+
+.inlineError button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
 }
 
 .chartPlaceholder {
-  min-height: 220px;
   display: flex;
+  min-height: 220px;
   align-items: center;
   justify-content: center;
-  color: var(--text-dim);
-  font-size: 13px;
   border: 1px dashed var(--card-border);
   border-radius: 8px;
+  color: var(--text-dim);
+  font-size: 13px;
 }
 
 .statusMessage {
-  text-align: center;
   padding: var(--space-xl);
   color: var(--text-muted);
+  text-align: center;
+}
+
+.notFound {
+  padding: clamp(28px, 7vw, 52px);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-xl);
+  background: var(--card);
+  text-align: center;
+}
+
+.notFound h1 {
+  margin-bottom: var(--space-md);
+  font-size: 24px;
+}
+
+.notFound p {
+  margin-bottom: var(--space-xl);
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.6;
 }
 
 @media (max-width: 640px) {
   .page {
     padding: var(--space-lg) var(--space-md);
+  }
+
+  .monitorHeader {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .summary {
+    grid-template-columns: 1fr;
+  }
+
+  .summaryItem + .summaryItem {
+    border-top: 1px solid var(--card-border);
+    border-left: 0;
+  }
+
+  .urlRow {
+    align-items: stretch;
+    flex-direction: column;
   }
 }

@@ -134,31 +134,34 @@ describe('ServiceCard', () => {
     expect(getByText('Acme')).toBeInTheDocument()
   })
 
-  it('opens the analytics page in a new tab from the kebab menu', () => {
-    const openSpy = vi
-      .spyOn(window, 'open')
-      .mockImplementation(() => null)
-    const { getByText, getByRole } = render(
+  it('opens the monitor in the same-tab flow when clicked or keyboard activated', () => {
+    const onOpen = vi.fn()
+    const { getByRole } = render(
       <ServiceCard
         service={baseMonitor}
+        onOpen={onOpen}
         onEdit={() => {}}
         onRotate={() => {}}
         onDelete={() => {}}
       />,
     )
 
-    fireEvent.click(getByRole('button', { name: '⋮' }))
-    fireEvent.click(getByText('Analytics'))
-    expect(openSpy).toHaveBeenCalledWith('/monitor/m1', '_blank', 'noopener')
+    const card = getByRole('link', { name: 'View web monitor' })
+    fireEvent.click(card)
+    fireEvent.keyDown(card, { key: 'Enter' })
+    expect(onOpen).toHaveBeenCalledTimes(2)
+    expect(onOpen).toHaveBeenLastCalledWith(baseMonitor)
   })
 
   it('opens the dropdown menu and dispatches edit/rotate/delete', () => {
     const onEdit = vi.fn()
+    const onOpen = vi.fn()
     const onRotate = vi.fn()
     const onDelete = vi.fn()
     const { getByText, getByRole } = render(
       <ServiceCard
         service={baseMonitor}
+        onOpen={onOpen}
         onEdit={onEdit}
         onRotate={onRotate}
         onDelete={onDelete}
@@ -176,5 +179,8 @@ describe('ServiceCard', () => {
     fireEvent.click(getByRole('button', { name: '⋮' }))
     fireEvent.click(getByText('Delete'))
     expect(onDelete).toHaveBeenCalledWith(baseMonitor)
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(() => getByText('Analytics')).toThrow()
+    expect(() => getByText('Public status')).toThrow()
   })
 })

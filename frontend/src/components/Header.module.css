@@ -7,6 +7,18 @@
   border-bottom: 1px solid var(--card-border);
 }
 
+.brandLink {
+  display: inline-flex;
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+
+.brandLink:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 4px;
+}
+
 .pillWrapper {
   position: relative;
 }

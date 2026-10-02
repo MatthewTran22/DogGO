@@ -8,12 +8,11 @@ export type MonitorEventType = 'first_ping' | 'down' | 'recovery'
 
 export type Provider = 'google' | 'github' | 'discord'
 
-// GET /api/servers/{id}/events — handlers.EventsHandler.List response.
+// GET /api/monitors/{id}/events — public/owner-safe event response.
 // Cursor pagination: when next_before / next_before_id are non-null, supply
 // both as ?before=&before_id= on the next request.
 export type MonitorEvent = {
   id: string
-  monitor_id: string
   event_type: MonitorEventType
   occurred_at: string
 }
@@ -70,6 +69,22 @@ export type ServerRequest = {
 
 // POST /api/servers/{id}/rotate
 export type RotateKeyResponse = { api_key: string }
+
+// GET /api/monitors/{id} — safe for owners and anonymous public viewers.
+export type MonitorPage = {
+  id: string
+  name: string
+  status: MonitorStatus
+  last_heartbeat_at: string | null
+  observed_at: string
+  is_owner: boolean
+}
+
+// Owner-only configuration returned by /api/monitors/{id}/public-access.
+export type PublicAccessSettings = {
+  enabled: boolean
+  public_url: string | null
+}
 
 // GET /api/me — auth.SessionUser
 export type SessionUser = {
