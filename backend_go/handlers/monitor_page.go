@@ -1,0 +1,196 @@
+package handlers
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"watchemgo/auth"
+	"watchemgo/db/sqlc"
+)
+
+const monitorNotFoundMessage = "monitor not found"
+
+// MonitorPageQuerier is the database surface for the unified owner/public
+// monitor page and its owner-only sharing setting.
+type MonitorPageQuerier interface {
+	GetMonitorPage(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error)
+	GetPublicAccessSettings(context.Context, sqlc.GetPublicAccessSettingsParams) (bool, error)
+	SetPublicAccess(context.Context, sqlc.SetPublicAccessParams) (bool, error)
+}
+
+// MonitorPageHandler serves the stable /monitor/{id} page data. Page reads
+// allow owners or public monitors; sharing settings remain owner-only.
+type MonitorPageHandler struct {
+	Queries MonitorPageQuerier
+}
+
+type monitorPageResponse struct {
+	ID              uuid.UUID  `json:"id"`
+	Name            string     `json:"name"`
+	Status          string     `json:"status"`
+	LastHeartbeatAt *time.Time `json:"last_heartbeat_at"`
+	ObservedAt      time.Time  `json:"observed_at"`
+	IsOwner         bool       `json:"is_owner"`
+}
+
+type publicAccessResponse struct {
+	Enabled   bool    `json:"enabled"`
+	PublicURL *string `json:"public_url"`
+}
+
+type setPublicAccessRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
+func optionalUserID(r *http.Request) pgtype.UUID {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		return pgtype.UUID{}
+	}
+	id, err := uuid.Parse(user.UserID)
+	if err != nil {
+		return pgtype.UUID{}
+	}
+	return pgtype.UUID{Bytes: id, Valid: true}
+}
+
+// publicMonitorID deliberately maps malformed UUIDs to the same generic 404
+// used by private and nonexistent monitors.
+func publicMonitorID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		http.Error(w, monitorNotFoundMessage, http.StatusNotFound)
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+func publicAccessSettingsResponse(id uuid.UUID, enabled bool) publicAccessResponse {
+	if !enabled {
+		return publicAccessResponse{}
+	}
+	publicURL := "/monitor/" + id.String()
+	return publicAccessResponse{Enabled: true, PublicURL: &publicURL}
+}
+
+// Show returns the minimal data shared by the owner and public versions of a
+// monitor page. It never exposes the heartbeat key, owner ID, notification
+// configuration, or the public-access flag itself.
+func (h *MonitorPageHandler) Show(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+
+	mid, ok := publicMonitorID(w, r)
+	if !ok {
+		return
+	}
+	monitor, err := h.Queries.GetMonitorPage(r.Context(), sqlc.GetMonitorPageParams{
+		ViewerUserID: optionalUserID(r),
+		ID:           mid,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, monitorNotFoundMessage, http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to get monitor", http.StatusInternalServerError)
+		return
+	}
+
+	var lastHeartbeat *time.Time
+	if monitor.LastPingAt.Valid {
+		lastHeartbeat = &monitor.LastPingAt.Time
+	}
+	writeJSON(w, http.StatusOK, monitorPageResponse{
+		ID:              monitor.ID,
+		Name:            monitor.Name,
+		Status:          monitor.Status,
+		LastHeartbeatAt: lastHeartbeat,
+		ObservedAt:      monitor.ObservedAt,
+		IsOwner:         monitor.IsOwner.Valid && monitor.IsOwner.Bool,
+	})
+}
+
+// GetPublicAccess returns the owner-only sharing setting for a monitor.
+func (h *MonitorPageHandler) GetPublicAccess(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	uid, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	mid, ok := publicMonitorID(w, r)
+	if !ok {
+		return
+	}
+
+	enabled, err := h.Queries.GetPublicAccessSettings(r.Context(), sqlc.GetPublicAccessSettingsParams{
+		ID: mid, UserID: uid,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, monitorNotFoundMessage, http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to get public access", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, publicAccessSettingsResponse(mid, enabled))
+}
+
+// SetPublicAccess enables or disables public reads while keeping the monitor's
+// stable primary-key URL unchanged. SQL scopes the mutation to the owner.
+func (h *MonitorPageHandler) SetPublicAccess(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+
+	uid, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	mid, ok := publicMonitorID(w, r)
+	if !ok {
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodySize)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var request setPublicAccessRequest
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if request.Enabled == nil {
+		http.Error(w, "enabled is required", http.StatusBadRequest)
+		return
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		http.Error(w, "request body must contain one JSON object", http.StatusBadRequest)
+		return
+	}
+
+	enabled, err := h.Queries.SetPublicAccess(r.Context(), sqlc.SetPublicAccessParams{
+		IsPublic: *request.Enabled,
+		ID:       mid,
+		UserID:   uid,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, monitorNotFoundMessage, http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, "failed to set public access", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, publicAccessSettingsResponse(mid, enabled))
+}
+
+var _ MonitorPageQuerier = (*sqlc.Queries)(nil)

@@ -54,6 +54,7 @@ type Monitor struct {
 	SlackChannelID   pgtype.Text        `json:"slack_channel_id"`
 	SlackWorkspaceID pgtype.Text        `json:"slack_workspace_id"`
 	TriggerAt        pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic         bool               `json:"is_public"`
 }
 
 type MonitorEvent struct {

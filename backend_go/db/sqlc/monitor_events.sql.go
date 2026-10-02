@@ -47,21 +47,24 @@ SELECT e.id, e.event_type, e.occurred_at
 FROM monitor_events e
 JOIN monitors m ON m.id = e.monitor_id
 WHERE e.monitor_id = $1
-  AND m.user_id = $2
   AND (
-    $4::timestamptz IS NULL
-    OR (e.occurred_at, e.id) < ($4::timestamptz, $5::uuid)
+    m.is_public
+    OR m.user_id = $2::uuid
+  )
+  AND (
+    $3::timestamptz IS NULL
+    OR (e.occurred_at, e.id) < ($3::timestamptz, $4::uuid)
   )
 ORDER BY e.occurred_at DESC, e.id DESC
-LIMIT $3
+LIMIT $5
 `
 
 type ListMonitorEventsParams struct {
-	MonitorID uuid.UUID          `json:"monitor_id"`
-	UserID    uuid.UUID          `json:"user_id"`
-	Limit     int32              `json:"limit"`
-	Before    pgtype.Timestamptz `json:"before"`
-	BeforeID  pgtype.UUID        `json:"before_id"`
+	MonitorID    uuid.UUID          `json:"monitor_id"`
+	ViewerUserID pgtype.UUID        `json:"viewer_user_id"`
+	Before       pgtype.Timestamptz `json:"before"`
+	BeforeID     pgtype.UUID        `json:"before_id"`
+	LimitCount   int32              `json:"limit_count"`
 }
 
 type ListMonitorEventsRow struct {
@@ -70,19 +73,20 @@ type ListMonitorEventsRow struct {
 	OccurredAt time.Time `json:"occurred_at"`
 }
 
-// Returns events for a monitor newest-first, with optional cursor pagination.
-// Joins monitors to enforce ownership at the query level (defense-in-depth):
-// the row only returns if the monitor exists AND belongs to the requesting user.
+// Returns events for an accessible monitor newest-first, with optional cursor
+// pagination. The join repeats the owner-or-public rule at the query layer as
+// defense in depth. Handlers first call GetMonitorPage so an inaccessible or
+// nonexistent monitor returns a generic 404 even when it has no events.
 // Cursor is the tuple (occurred_at, id): when two events share the same
 // occurred_at, id breaks the tie. A bare timestamp cursor would silently drop
 // rows whose occurred_at equals the page boundary.
 func (q *Queries) ListMonitorEvents(ctx context.Context, arg ListMonitorEventsParams) ([]ListMonitorEventsRow, error) {
 	rows, err := q.db.Query(ctx, listMonitorEvents,
 		arg.MonitorID,
-		arg.UserID,
-		arg.Limit,
+		arg.ViewerUserID,
 		arg.Before,
 		arg.BeforeID,
+		arg.LimitCount,
 	)
 	if err != nil {
 		return nil, err

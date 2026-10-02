@@ -26,16 +26,16 @@ import (
 // --- mock ---
 
 type mockQuerier struct {
-	checkMonitorLimitFn      func(ctx context.Context, userID uuid.UUID) (sqlc.CheckMonitorLimitRow, error)
-	getMonitorUsageFn        func(ctx context.Context, userID uuid.UUID) (sqlc.GetMonitorUsageRow, error)
-	createMonitorFn          func(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
-	listByCreatedFn          func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error)
-	listByNameFn             func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error)
-	listByStatusFn           func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByStatusParams) ([]sqlc.ListMonitorsByUserIDByStatusRow, error)
-	getMonitorFn             func(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error)
-	updateMonitorFn          func(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
-	deleteMonitorFn          func(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
-	rotateAPIKeyFn           func(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
+	checkMonitorLimitFn func(ctx context.Context, userID uuid.UUID) (sqlc.CheckMonitorLimitRow, error)
+	getMonitorUsageFn   func(ctx context.Context, userID uuid.UUID) (sqlc.GetMonitorUsageRow, error)
+	createMonitorFn     func(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
+	listByCreatedFn     func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error)
+	listByNameFn        func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error)
+	listByStatusFn      func(ctx context.Context, arg sqlc.ListMonitorsByUserIDByStatusParams) ([]sqlc.ListMonitorsByUserIDByStatusRow, error)
+	getMonitorFn        func(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error)
+	updateMonitorFn     func(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
+	deleteMonitorFn     func(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
+	rotateAPIKeyFn      func(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
 }
 
 func (m *mockQuerier) CheckMonitorLimit(ctx context.Context, userID uuid.UUID) (sqlc.CheckMonitorLimitRow, error) {
@@ -198,6 +198,7 @@ func TestCreate_Success(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	assert.Equal(t, want.Name, got["name"])
 	assert.Equal(t, want.ApiKey.String(), got["api_key"], "Create should return api_key (one-time view)")
+	assert.Nil(t, got["is_public"], "Create should not expose database-only public access fields")
 }
 
 func TestCreate_InvalidJSON(t *testing.T) {
@@ -316,21 +317,21 @@ func limitCheckRow(limit int32, limitValid bool, count int32) *mockRow {
 // createMonitorRow returns a mockRow that scans CreateMonitor results.
 func createMonitorRow() *mockRow {
 	return &mockRow{scanFn: func(dest ...any) error {
-		*dest[0].(*uuid.UUID) = uuid.New()  // id
-		*dest[1].(*uuid.UUID) = uuid.New()  // api_key
-		*dest[2].(*uuid.UUID) = testUserID  // user_id
-		*dest[3].(*string) = "prod-api"     // name
-		*dest[4].(*int32) = 60              // interval_sec
-		*dest[5].(*int32) = 3               // grace_period
-		*dest[6].(*string) = "pending"      // status
+		*dest[0].(*uuid.UUID) = uuid.New()                    // id
+		*dest[1].(*uuid.UUID) = uuid.New()                    // api_key
+		*dest[2].(*uuid.UUID) = testUserID                    // user_id
+		*dest[3].(*string) = "prod-api"                       // name
+		*dest[4].(*int32) = 60                                // interval_sec
+		*dest[5].(*int32) = 3                                 // grace_period
+		*dest[6].(*string) = "pending"                        // status
 		*dest[7].(*pgtype.Timestamptz) = pgtype.Timestamptz{} // last_ping_at
-		*dest[8].(*time.Time) = time.Now()  // created_at
-		*dest[9].(*bool) = true             // notify_email
-		*dest[10].(*bool) = false           // notify_discord
-		*dest[11].(*pgtype.Text) = pgtype.Text{} // discord_channel_id
-		*dest[12].(*bool) = false           // notify_slack
-		*dest[13].(*pgtype.Text) = pgtype.Text{} // slack_channel_id
-		*dest[14].(*pgtype.Text) = pgtype.Text{} // slack_workspace_id
+		*dest[8].(*time.Time) = time.Now()                    // created_at
+		*dest[9].(*bool) = true                               // notify_email
+		*dest[10].(*bool) = false                             // notify_discord
+		*dest[11].(*pgtype.Text) = pgtype.Text{}              // discord_channel_id
+		*dest[12].(*bool) = false                             // notify_slack
+		*dest[13].(*pgtype.Text) = pgtype.Text{}              // slack_channel_id
+		*dest[14].(*pgtype.Text) = pgtype.Text{}              // slack_workspace_id
 		return nil
 	}}
 }
@@ -338,7 +339,7 @@ func createMonitorRow() *mockRow {
 // mockTx satisfies pgx.Tx for test purposes. Only Commit, Rollback, and
 // QueryRow are implemented; other promoted methods panic if called (test bug).
 type mockTx struct {
-	pgx.Tx // embed to satisfy interface; unused methods panic
+	pgx.Tx     // embed to satisfy interface; unused methods panic
 	calls      int
 	queryRowFn func(call int) pgx.Row
 	commitFn   func() error // nil = success
@@ -1355,7 +1356,6 @@ func TestDelete_CrossUser(t *testing.T) {
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
-
 
 func TestRotateKey_CrossUser(t *testing.T) {
 	ownerID := uuid.New()
