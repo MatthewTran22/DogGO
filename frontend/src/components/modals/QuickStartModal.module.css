@@ -3,6 +3,7 @@
   color: var(--text-muted);
   margin-bottom: var(--space-2xl);
   line-height: 1.6;
+  min-height: 4.8em;
 }
 
 .inlineCode {
@@ -49,29 +50,33 @@
 }
 
 .panel {
-  min-height: 230px;
+  height: 320px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
-.hint {
-  font-size: 12px;
-  color: var(--text-dim);
+.sectionTitle {
+  flex: 0 0 auto;
+  margin: 0 0 var(--space-sm);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.cronSection {
+  flex: 0 0 auto;
+}
+
+.cronSection .sectionTitle {
   margin-top: var(--space-lg);
-  line-height: 1.6;
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius-md);
-  padding: 10px 14px;
 }
 
-.hintCode {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  background: var(--bg);
-  padding: 2px 6px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--card-border);
+.scheduleHelp {
+  margin: 0 0 var(--space-sm);
   color: var(--text-dim);
-  word-break: break-all;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .kw   { color: #c792ea; }
