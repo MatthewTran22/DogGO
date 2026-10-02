@@ -6,7 +6,7 @@
 //
 //	SMOKE_BASE_URL=http://watchemgo:8080 SMOKE_METRICS_URL=http://watchemgo:9090 \
 //	SMOKE_STALECHECKER_URL=http://stalechecker:9100 SMOKE_ALERTWORKER_URL=http://alertworker:9200 \
-//	SMOKE_NGINX_METRICS_URL=http://nginx:9300 ./smoketest
+//	SMOKE_NGINX_URL=https://nginx SMOKE_NGINX_METRICS_URL=http://nginx:9300 ./smoketest
 //
 // SMOKE_NGINX_URL and SMOKE_NGINX_METRICS_URL are optional. When both are
 // empty (e.g., on app-only VMs that do not deploy nginx), the nginx-related
@@ -83,25 +83,6 @@ func main() {
 			URL:          baseURL + "/api/config",
 			ExpectStatus: 200,
 		},
-		// --- SPA served by nginx ---
-		// nginx bakes the React build into its image and serves it on /.
-		// Vite hashes asset filenames so we can't pin a specific JS/CSS
-		// path; instead we verify the SPA shell on / and the deep-link
-		// fallback (try_files ... /index.html) on a non-root route.
-		{
-			Name:               "spa-shell",
-			Method:             "GET",
-			URL:                nginxURL + "/",
-			ExpectStatus:       200,
-			ExpectBodyContains: `<div id="root"`,
-		},
-		{
-			Name:               "spa-fallback",
-			Method:             "GET",
-			URL:                nginxURL + "/dashboard",
-			ExpectStatus:       200,
-			ExpectBodyContains: `<div id="root"`,
-		},
 		// --- OAuth routing (all 3 providers should redirect) ---
 		{
 			Name:             "oauth-google",
@@ -169,12 +150,28 @@ func main() {
 		},
 	}
 
-	// Heartbeat through nginx exercises the Lua rate limiter so the
-	// watchemgo_ratelimit_checks_total counter is non-zero before the
-	// metrics scrape — lua-resty-prometheus omits never-touched counters.
-	// Skipped on app-only VMs (no nginx deployed).
+	// nginx bakes the React build into its image. These checks are only
+	// applicable on hosts that run nginx; app-only canaries leave both nginx
+	// environment variables empty and skip this entire group.
 	if nginxURL != "" {
 		tests = append(tests,
+			smokeTest{
+				Name:               "spa-shell",
+				Method:             "GET",
+				URL:                nginxURL + "/",
+				ExpectStatus:       200,
+				ExpectBodyContains: `<div id="root"`,
+			},
+			smokeTest{
+				Name:               "spa-fallback",
+				Method:             "GET",
+				URL:                nginxURL + "/dashboard",
+				ExpectStatus:       200,
+				ExpectBodyContains: `<div id="root"`,
+			},
+			// Heartbeat through nginx exercises the Lua rate limiter so the
+			// watchemgo_ratelimit_checks_total counter is non-zero before the
+			// metrics scrape — lua-resty-prometheus omits untouched counters.
 			smokeTest{
 				Name:         "heartbeat-through-nginx",
 				Method:       "POST",
