@@ -53,10 +53,12 @@ function RotateKeyModal({ open, onClose, service }: Props) {
       {phase === 'confirm' ? (
         <>
           <p className={styles.warning}>
-            This will generate a new API key for{' '}
+            Rotating this API key is irreversible. This will generate a new API
+            key for{' '}
             <strong>{service?.name ?? 'this service'}</strong>. The current key
             will stop working immediately and any heartbeat agents using it will
             fail.
+            {' '}Any public monitor URL will remain active and is not affected.
           </p>
           <Field label=" ">
             <FormError message={submitError} />
@@ -74,7 +76,7 @@ function RotateKeyModal({ open, onClose, service }: Props) {
               onClick={handleRotate}
               disabled={rotate.isPending || !service}
             >
-              {rotate.isPending ? 'Rotating…' : 'Rotate Key'}
+              {rotate.isPending ? 'Rotating…' : 'Rotate'}
             </Button>
           </ModalActions>
         </>

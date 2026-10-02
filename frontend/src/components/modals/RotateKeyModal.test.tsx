@@ -43,7 +43,7 @@ describe('RotateKeyModal', () => {
       </Wrapper>,
     )
     expect(getByText('web')).toBeInTheDocument()
-    expect(getByRole('button', { name: /Rotate Key/i })).toBeInTheDocument()
+    expect(getByRole('button', { name: 'Rotate' })).toBeInTheDocument()
     expect(getByRole('button', { name: /Cancel/i })).toBeInTheDocument()
   })
 
@@ -71,7 +71,7 @@ describe('RotateKeyModal', () => {
       </Wrapper>,
     )
 
-    fireEvent.click(getByRole('button', { name: /Rotate Key/i }))
+    fireEvent.click(getByRole('button', { name: 'Rotate' }))
 
     expect(await findByText('new-secret-key-123')).toBeInTheDocument()
     expect(await findByText(/New API Key/i)).toBeInTheDocument()
@@ -89,18 +89,18 @@ describe('RotateKeyModal', () => {
       </Wrapper>,
     )
 
-    fireEvent.click(getByRole('button', { name: /Rotate Key/i }))
+    fireEvent.click(getByRole('button', { name: 'Rotate' }))
     expect(await findByText('forbidden')).toBeInTheDocument()
   })
 
-  it('disables Rotate Key when service is null', () => {
+  it('disables Rotate when service is null', () => {
     const { wrapper: Wrapper } = createQueryWrapper()
     const { getByRole } = render(
       <Wrapper>
         <RotateKeyModal open onClose={() => {}} service={null} />
       </Wrapper>,
     )
-    expect(getByRole('button', { name: /Rotate Key/i })).toBeDisabled()
+    expect(getByRole('button', { name: 'Rotate' })).toBeDisabled()
   })
 
   it('passes the monitor id to the rotate endpoint', async () => {
@@ -115,7 +115,20 @@ describe('RotateKeyModal', () => {
       </Wrapper>,
     )
 
-    fireEvent.click(getByRole('button', { name: /Rotate Key/i }))
+    fireEvent.click(getByRole('button', { name: 'Rotate' }))
     await waitFor(() => expect(spy).toHaveBeenCalledWith('m1'))
+  })
+
+  it('clarifies that a public URL remains active', () => {
+    const { wrapper: Wrapper } = createQueryWrapper()
+    const { getByText } = render(
+      <Wrapper>
+        <RotateKeyModal open onClose={() => {}} service={monitor} />
+      </Wrapper>,
+    )
+
+    expect(
+      getByText(/public monitor URL will remain active/i),
+    ).toBeInTheDocument()
   })
 })
