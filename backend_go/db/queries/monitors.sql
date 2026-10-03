@@ -11,6 +11,22 @@ WHERE id = $1;
 SELECT * FROM monitors
 WHERE id = $1 AND user_id = $2;
 
+-- name: GetMonitorPage :one
+-- Resolves the unified monitor page for an optional viewer. Owners can always
+-- read their monitor; anonymous and non-owner viewers can read it only when
+-- public access is enabled. The same no-row result is used for private and
+-- nonexistent UUIDs so callers do not leak monitor existence.
+SELECT m.id, m.name, m.status, m.last_ping_at,
+       now()::timestamptz AS observed_at,
+       (sqlc.narg('viewer_user_id')::uuid IS NOT NULL
+        AND m.user_id = sqlc.narg('viewer_user_id')::uuid) AS is_owner
+FROM monitors m
+WHERE m.id = @id
+  AND (
+    m.is_public
+    OR m.user_id = sqlc.narg('viewer_user_id')::uuid
+  );
+
 -- name: ListMonitorsByUserIDByCreated :many
 SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
 FROM monitors m
@@ -58,6 +74,20 @@ UPDATE monitors
 SET api_key = gen_random_uuid()
 WHERE id = $1 AND user_id = $2
 RETURNING api_key;
+
+-- name: GetPublicAccessSettings :one
+-- Owner-only lookup for the sharing control shown on the monitor page.
+SELECT is_public
+FROM monitors
+WHERE id = $1 AND user_id = $2;
+
+-- name: SetPublicAccess :one
+-- Owner-only mutation. The stable public URL uses the monitor primary key;
+-- disabling access does not change any identifier or heartbeat credential.
+UPDATE monitors
+SET is_public = @is_public
+WHERE id = @id AND user_id = @user_id
+RETURNING is_public;
 
 -- name: GetMonitorStatusByAPIKey :one
 SELECT status FROM monitors

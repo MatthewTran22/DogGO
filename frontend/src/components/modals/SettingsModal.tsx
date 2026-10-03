@@ -297,7 +297,7 @@ function SettingsModal({
                 onClick={() => setTab('profile')}
                 disabled={deleteAccount.isPending}
               >
-                Go back
+                Cancel
               </Button>
               <Button
                 variant="danger"
@@ -305,7 +305,7 @@ function SettingsModal({
                 disabled={!canDelete || deleteAccount.isPending}
                 onClick={handleDeleteAccount}
               >
-                {deleteAccount.isPending ? 'Deleting…' : 'Delete my account'}
+                {deleteAccount.isPending ? 'Deleting…' : 'Delete'}
               </Button>
             </div>
           </div>

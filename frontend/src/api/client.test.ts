@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError, UNAUTHORIZED_EVENT, apiFetch } from './client'
+import { getMonitorPage } from './endpoints'
 import { jsonResponse, noContent } from '../test/setup'
 
 describe('apiFetch', () => {
@@ -75,5 +76,29 @@ describe('apiFetch', () => {
     globalThis.fetch = vi.fn(async () => noContent()) as typeof fetch
     const result = await apiFetch<void>('/api/user', { method: 'DELETE' })
     expect(result).toBeUndefined()
+  })
+})
+
+describe('unified monitor endpoint', () => {
+  it('keeps optional session credentials without triggering a login redirect', async () => {
+    const onUnauthorized = vi.fn()
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+    const fetchMock = vi.mocked(globalThis.fetch)
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'unauthorized' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+
+    await expect(getMonitorPage('a monitor')).rejects.toMatchObject({
+      status: 401,
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/monitors/a%20monitor',
+      expect.objectContaining({ credentials: 'include' }),
+    )
+    expect(onUnauthorized).not.toHaveBeenCalled()
+    window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
   })
 })

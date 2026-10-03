@@ -60,6 +60,22 @@ func RequireUser(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// OptionalUser injects the session user when a valid session is present and
+// otherwise continues anonymously. It is intended only for endpoints whose
+// handlers perform their own owner-or-public authorization.
+func OptionalUser(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, ok := ParseSession(r)
+		if !ok {
+			next(w, r)
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), userContextKey, user)
+		next(w, r.WithContext(ctx))
+	}
+}
+
 // UserFromContext retrieves the SessionUser injected by RequireUser.
 // Returns the user and true if present, or a zero value and false if not.
 func UserFromContext(ctx context.Context) (SessionUser, bool) {

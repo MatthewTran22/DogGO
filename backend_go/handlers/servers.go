@@ -24,7 +24,6 @@ import (
 // discordSnowflakeRe matches a valid Discord snowflake ID (17-21 digits).
 var discordSnowflakeRe = regexp.MustCompile(`^\d{17,21}$`)
 
-
 // TxBeginner abstracts transaction creation. *pgxpool.Pool satisfies this.
 type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
@@ -54,21 +53,29 @@ type ServerHandler struct {
 // monitorResponse is the public representation of a monitor.
 // api_key is deliberately omitted — it's only returned on Create and Rotate.
 type monitorResponse struct {
-	ID               uuid.UUID  `json:"id"`
-	UserID           uuid.UUID  `json:"user_id"`
-	Name             string     `json:"name"`
-	IntervalSec      int32      `json:"interval_sec"`
-	GracePeriod      int32      `json:"grace_period"`
-	Status           string     `json:"status"`
-	LastPingAt       *time.Time `json:"last_ping_at"`
-	CreatedAt        time.Time  `json:"created_at"`
-	NotifyEmail      bool       `json:"notify_email"`
-	NotifyDiscord    bool       `json:"notify_discord"`
-	DiscordChannelID *string    `json:"discord_channel_id"`
-	NotifySlack        bool    `json:"notify_slack"`
-	SlackChannelID     *string `json:"slack_channel_id"`
-	SlackWorkspaceID   *string `json:"slack_workspace_id"`
-	SlackWorkspaceName *string `json:"slack_workspace_name,omitempty"`
+	ID                 uuid.UUID  `json:"id"`
+	UserID             uuid.UUID  `json:"user_id"`
+	Name               string     `json:"name"`
+	IntervalSec        int32      `json:"interval_sec"`
+	GracePeriod        int32      `json:"grace_period"`
+	Status             string     `json:"status"`
+	LastPingAt         *time.Time `json:"last_ping_at"`
+	CreatedAt          time.Time  `json:"created_at"`
+	NotifyEmail        bool       `json:"notify_email"`
+	NotifyDiscord      bool       `json:"notify_discord"`
+	DiscordChannelID   *string    `json:"discord_channel_id"`
+	NotifySlack        bool       `json:"notify_slack"`
+	SlackChannelID     *string    `json:"slack_channel_id"`
+	SlackWorkspaceID   *string    `json:"slack_workspace_id"`
+	SlackWorkspaceName *string    `json:"slack_workspace_name,omitempty"`
+}
+
+// monitorWithKeyResponse is returned only when a monitor is created, when the
+// heartbeat key is shown once. Keeping this separate from sqlc.Monitor prevents
+// newly added database-only fields from accidentally becoming API fields.
+type monitorWithKeyResponse struct {
+	monitorResponse
+	APIKey string `json:"api_key"`
 }
 
 // pgtextPtr converts a pgtype.Text to *string, returning nil if not valid.
@@ -123,6 +130,7 @@ type listRowLike interface {
 		SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
 		SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
 		TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
+		IsPublic           bool               `json:"is_public"`
 		SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
 		TotalCount         int64              `json:"total_count"`
 	}
@@ -170,6 +178,7 @@ func toListRow[T listRowLike](r T) listRow {
 		SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
 		SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
 		TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
+		IsPublic           bool               `json:"is_public"`
 		SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
 		TotalCount         int64              `json:"total_count"`
 	}
@@ -469,7 +478,10 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, monitor)
+	writeJSON(w, http.StatusCreated, monitorWithKeyResponse{
+		monitorResponse: toMonitorResponse(monitor),
+		APIKey:          monitor.ApiKey.String(),
+	})
 }
 
 // createInTx wraps the limit check and monitor insert in a single transaction.

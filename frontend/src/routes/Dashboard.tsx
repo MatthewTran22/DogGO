@@ -192,6 +192,7 @@ function Dashboard() {
             <ServiceCard
               key={service.id}
               service={service}
+              onOpen={(selected) => navigate(`/monitor/${selected.id}`)}
               onEdit={setEditTarget}
               onRotate={setRotateTarget}
               onDelete={setDeleteTarget}

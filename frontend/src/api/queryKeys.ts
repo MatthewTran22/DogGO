@@ -20,6 +20,10 @@ export const queryKeys = {
   monitorEvents: {
     list: (id: string) => ['monitor-events', id] as const,
   },
+  monitorPage: {
+    detail: (id: string) => ['monitor-page', id] as const,
+    publicAccess: (id: string) => ['monitor-page', id, 'public-access'] as const,
+  },
   discord: {
     channels: ['discord', 'channels'] as const,
   },

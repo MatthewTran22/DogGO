@@ -5,7 +5,7 @@
 - Go 1.22+ enhanced `http.ServeMux` with `r.PathValue()` — no manual string parsing or third-party router.
 - `withProvider()` in main.go clones the request before injecting the `provider` query param for gothic. Never mutate `r.URL` directly.
 - Auth routes: `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`.
-- `auth.RequireUser` middleware wraps all `/api/` handlers. Session stores the **DB UUID** as `user_id`, not the OAuth provider's ID.
+- `auth.RequireUser` wraps owner-only APIs; `auth.OptionalUser` wraps unified monitor-page reads whose handlers enforce owner-or-public access in SQL. Sessions store the **DB UUID** as `user_id`, not the OAuth provider's ID.
 
 ## Handler Pattern
 - Handler structs hold interface dependencies (e.g., `Querier`, `HeartbeatQuerier`, `DiscordQuerier`) — enables unit testing with mocks, no database or third-party mock library needed. Same pattern in workers: `AlertQuerier`, `StaleQuerier`, `Notifier` interfaces in alertworker/stalechecker.
@@ -26,12 +26,20 @@
 - Every attempt reuses the request timestamp, preventing jitter and retry drift. Failed recoveries retry five times; other heartbeat errors do not retry.
 - Enqueue failure rolls back the heartbeat. Row locking ensures concurrent recoveries enqueue once.
 
+## Unified Monitor Pages
+- `/monitor/{id}` uses the stable `monitors.id` primary UUID for both owner analytics and optional public viewing; there is no separate public token.
+- `monitors.is_public` defaults to `false`. Owners always have read access; anonymous and signed-in non-owners only have access while it is true. Private, malformed, and nonexistent IDs share a generic 404.
+- `GET /api/monitors/{id}` returns only the safe page projection. `GET /api/monitors/{id}/events` repeats the same owner-or-public predicate in SQL. Neither exposes heartbeat credentials, owner IDs, or notification configuration.
+- `GET` and `PUT /api/monitors/{id}/public-access` require the owner session and ownership-scoped SQL. Public viewers never receive the setting or mutation controls.
+- Disabling access does not change the URL; it immediately makes non-owner reads return 404. Heartbeat-key rotation does not change either the URL or `is_public`.
+- Dashboard cards navigate in the same tab to the unified page; owner-only sharing controls live on that page. Nginx limits page-data/event reads to 30 requests/minute per IP (burst 10). Responses are `no-store`, and `/monitor/` HTML/JSON are `noindex`.
+
 ## Event Log (`monitor_events`)
 - One row per state transition: `first_ping` (pending→active), `down` (active→down), `recovery` (down→active). No row for active→active heartbeats — the table tracks transitions, not pings, so storage scales with incidents not with traffic. Retention/cleanup is a future concern (tracked separately) — a flapping monitor still grows the table unboundedly.
 - `ON DELETE CASCADE` from `monitors` — events disappear with their monitor. Different policy than `alert_history` (which survives) because event logs are user-facing per-monitor data, not system-internal debugging.
 - **Non-transactional writes:** event inserts happen *after* the heartbeat / stale-check completes. A failed insert is logged but never rolls back the status change. Heartbeat handler calls `InsertMonitorEvent`; stalechecker batch-inserts via `BatchInsertDownEvents` after `FindMarkStaleAndEnqueueAlerts`. Both paths increment `watchemgo_monitor_event_insert_failed_total{event_type=...}` on failure (heartbeat by 1, stalechecker by `len(ids)`) so silent row loss is observable.
-- API: `GET /api/servers/{id}/events?limit=N&before=T&before_id=U` — keyset pagination via the tuple cursor `(before, before_id)`, default 50, max 200. Both cursor fields must be supplied together; a bare timestamp would silently drop rows when two events share the same `occurred_at` (the SQL orders by `occurred_at DESC, id DESC` and uses `(occurred_at, id) < (before, before_id)`). Ownership enforced at the query layer via `JOIN monitors ON user_id`.
-- Frontend: the per-monitor analytics page (event log table v1) lives in the React SPA under `frontend/`. Opened from the dashboard kebab menu; reserves space for an uptime visualization follow-up.
+- API: `GET /api/monitors/{id}/events?limit=N&before=T&before_id=U` — keyset pagination via the tuple cursor `(before, before_id)`, default 50, max 200. Both cursor fields must be supplied together; a bare timestamp would silently drop rows when two events share the same `occurred_at`. Owner-or-public access is repeated in SQL.
+- Frontend: the per-monitor analytics page is opened by clicking the dashboard card in the same tab and includes a back link, event log, uptime placeholder, and owner-only public-access controls.
 - **Backfill on migration 000012:** Only seeds `first_ping` rows for monitors with `last_ping_at`. No synthetic `down` row for currently-down monitors — `trigger_at` is the stale-check deadline and `last_ping_at + interval` is approximate, so seeding either would mislead the analytics page. Pre-existing down monitors get their first event row at the next real recovery or re-down.
 
 ## Status & Event Constants

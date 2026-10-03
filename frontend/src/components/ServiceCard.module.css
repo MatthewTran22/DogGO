@@ -3,6 +3,18 @@
   border: 1px solid var(--card-border);
   border-radius: var(--radius-xl);
   padding: var(--space-lg) var(--space-xl);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.card:hover {
+  border-color: var(--border-muted);
+  transform: translateY(-1px);
+}
+
+.card:focus-visible {
+  outline: 2px solid var(--accent-green);
+  outline-offset: 3px;
 }
 
 .row {

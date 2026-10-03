@@ -36,13 +36,11 @@ const TWO_PAGE_FIRST: ListMonitorEventsResponse = {
   events: [
     {
       id: 'e2',
-      monitor_id: 'm1',
       event_type: 'recovery',
       occurred_at: '2026-05-10T11:00:00Z', // 1h ago
     },
     {
       id: 'e1',
-      monitor_id: 'm1',
       event_type: 'down',
       occurred_at: '2026-05-10T10:00:00Z', // 2h ago
     },
@@ -55,7 +53,6 @@ const SINGLE_PAGE: ListMonitorEventsResponse = {
   events: [
     {
       id: 'e0',
-      monitor_id: 'm1',
       event_type: 'first_ping',
       occurred_at: '2026-05-09T09:00:00Z',
     },

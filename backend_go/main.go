@@ -107,8 +107,9 @@ func main() {
 	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
 	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
 
+	monitorPage := &handlers.MonitorPageHandler{Queries: queries}
 	events := &handlers.EventsHandler{Queries: queries}
-	mux.HandleFunc("GET /api/servers/{id}/events", auth.RequireUser(events.List))
+	registerMonitorRoutes(mux, auth.RequireUser, auth.OptionalUser, monitorPage, events)
 
 	discord := &handlers.DiscordHandler{
 		Client:       discordClient,
@@ -193,6 +194,21 @@ func main() {
 	log.Println("Server stopped")
 }
 
+func registerMonitorRoutes(
+	mux *http.ServeMux,
+	requireUser func(http.HandlerFunc) http.HandlerFunc,
+	optionalUser func(http.HandlerFunc) http.HandlerFunc,
+	monitorPage *handlers.MonitorPageHandler,
+	events *handlers.EventsHandler,
+) {
+	// The monitor page and analytics data are read-only. Only the owner-scoped
+	// public-access setting has a mutation route.
+	mux.HandleFunc("GET /api/monitors/{id}", optionalUser(monitorPage.Show))
+	mux.HandleFunc("GET /api/monitors/{id}/events", optionalUser(events.List))
+	mux.HandleFunc("GET /api/monitors/{id}/public-access", requireUser(monitorPage.GetPublicAccess))
+	mux.HandleFunc("PUT /api/monitors/{id}/public-access", requireUser(monitorPage.SetPublicAccess))
+}
+
 func healthHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(map[string]string{
@@ -257,8 +273,6 @@ func logoutHandler(w http.ResponseWriter, r *http.Request) {
 
 	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 }
-
-
 
 // pgUserStore implements auth.UserStore by wrapping a *pgxpool.Pool.
 type pgUserStore struct {
@@ -383,11 +397,11 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 		// Provider is already linked to someone.
 		if existing.ID == userID {
 			// Already linked to this user — no-op, just redirect.
-			http.Redirect(w, r, handlers.LinkRedirectURL(w, r,"/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
+			http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
 			return
 		}
 		// Linked to a different user — conflict.
-		http.Redirect(w, r, handlers.LinkRedirectURL(w, r,"/?link_error=provider_taken"), http.StatusTemporaryRedirect)
+		http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?link_error=provider_taken"), http.StatusTemporaryRedirect)
 		return
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -409,7 +423,7 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 
 	storeOAuthTokens(ctx, pool, discord, userID, gothUser)
 
-	http.Redirect(w, r, handlers.LinkRedirectURL(w, r,"/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
+	http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
 }
 
 // storeOAuthTokens encrypts and persists OAuth tokens for providers that need

@@ -10,7 +10,9 @@ import type {
   ListMonitorEventsResponse,
   ListServersResponse,
   Monitor,
+  MonitorPage,
   MonitorWithKey,
+  PublicAccessSettings,
   Provider,
   RotateKeyResponse,
   ServerRequest,
@@ -70,6 +72,24 @@ export const deleteServer = (id: string) =>
 export const rotateApiKey = (id: string) =>
   apiFetch<RotateKeyResponse>(`/api/servers/${id}/rotate`, { method: 'POST' })
 
+// ── Unified monitor page / public access ──────────────────────────────────
+
+export const getMonitorPage = (id: string) =>
+  apiFetch<MonitorPage>(`/api/monitors/${encodeURIComponent(id)}`, {
+    skipUnauthorizedRedirect: true,
+  })
+
+export const getPublicAccess = (id: string) =>
+  apiFetch<PublicAccessSettings>(
+    `/api/monitors/${encodeURIComponent(id)}/public-access`,
+  )
+
+export const setPublicAccess = (id: string, enabled: boolean) =>
+  apiFetch<PublicAccessSettings>(
+    `/api/monitors/${encodeURIComponent(id)}/public-access`,
+    { method: 'PUT', body: { enabled } },
+  )
+
 // ── Monitor events ──────────────────────────────────────────────────────────
 
 export type MonitorEventsCursor = { before: string; before_id: string }
@@ -84,7 +104,8 @@ export const listMonitorEvents = (
     params.set('before_id', cursor.before_id)
   }
   return apiFetch<ListMonitorEventsResponse>(
-    `/api/servers/${encodeURIComponent(id)}/events?${params.toString()}`,
+    `/api/monitors/${encodeURIComponent(id)}/events?${params.toString()}`,
+    { skipUnauthorizedRedirect: true },
   )
 }
 

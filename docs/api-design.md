@@ -108,6 +108,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 |---|---|---|
 | `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
 | `api_key` | `UUID` (UNIQUE, auto-generated) | Bearer token for heartbeat auth (rotatable) |
+| `is_public` | `BOOLEAN NOT NULL DEFAULT FALSE` | Controls whether non-owners may read the monitor analytics page and event log. |
 | `user_id` | `UUID` (FK → `users.id`, CASCADE) | Owner |
 | `name` | `TEXT NOT NULL` | Human label (e.g. "prod-api", "db-replica-2") |
 | `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds |
@@ -125,7 +126,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 
 Indexes: `idx_monitors_user_id` on `monitors(user_id)` for per-user lookups, `idx_monitors_api_key` on `monitors(api_key)` for heartbeat lookups, partial index on `trigger_at` for efficient stale-check polling by the stale checker process.
 
-Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rotate` just regenerates the API key without changing the monitor's identity.
+Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/servers/{id}/rotate` regenerates the heartbeat credential without changing the monitor's analytics URL or public/private setting.
 
 ### `alert_queue` — in-flight alert notifications (pending/processing only)
 
@@ -276,17 +277,37 @@ DELETE    /api/servers/{id}          Unregister a server
 POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ```
 
-### Monitor Events (Authenticated — requires OAuth session)
+### Unified Monitor Page and Public Access
+
+The stable SPA URL is `/monitor/{id}`, where `id` is the monitor primary key.
+Reads use optional authentication: owners always have access; anonymous and
+signed-in non-owners have access only when `is_public=true`. New monitors are
+private because `is_public` is `NOT NULL DEFAULT FALSE`; sharing requires an
+explicit owner action.
 
 ```
-GET       /api/servers/{id}/events?limit=N&before=T&before_id=U    List state-transition events for a monitor (newest first)
+GET       /api/monitors/{id}                       Read the safe monitor-page projection
+GET       /api/monitors/{id}/events?limit=N&before=T&before_id=U
+GET       /api/monitors/{id}/public-access         Read sharing state (owner only)
+PUT       /api/monitors/{id}/public-access         Set {"enabled": boolean} (owner only)
 ```
+
+- Monitor-page responses contain only `id`, `name`, `status`, `last_heartbeat_at`, `observed_at`, and `is_owner`; they never expose heartbeat keys, owner IDs, or notification configuration.
+- The monitor-page and event-history APIs are GET-only. The only write in this route family is the authenticated, owner-scoped `PUT .../public-access` setting.
+- Public-access responses are `{"enabled", "public_url"}`. The URL is `/monitor/{id}` when enabled and `null` when disabled.
+- Missing, malformed, and inaccessible private monitor IDs all return the same generic 404.
+- Only the owner may read or change public-access settings. Public viewers receive 401 without a session or 404 when authenticated as a non-owner.
+- Disabling public access leaves the stable URL unchanged but immediately makes non-owner reads return 404; re-enabling restores access at the same URL.
+- Monitor page HTML and JSON are `noindex`; API responses are `no-store`.
+- Monitor names and other user-controlled strings are rendered as text by React, never inserted as HTML. Production also applies a restrictive Content Security Policy.
+
+### Monitor Events (Owner or public access)
 
 - `limit` defaults to 50 when omitted; otherwise must be between 1 and 200 inclusive — out-of-range or non-numeric values return 400.
 - The cursor is the tuple `(before, before_id)`: `before` is an RFC3339 timestamp, `before_id` is the row's UUID. Both must be supplied together — pass the previous response's `next_before` and `next_before_id` to fetch the next page. The tuple cursor avoids dropping rows when two events share the same `occurred_at`.
 - Response shape: `{"events": [{"id", "event_type", "occurred_at"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
 - `event_type` is one of `first_ping`, `down`, `recovery`.
-- Ownership enforced at the query layer via `JOIN monitors ON user_id` — non-owners receive an empty page rather than 404 to avoid leaking monitor existence.
+- Access is enforced at the query layer via `m.user_id = viewer_user_id OR m.is_public`. Inaccessible and nonexistent monitors return the same 404.
 - `next_before` and `next_before_id` are both `null` when fewer than `limit` rows are returned (end of stream).
 
 ### Account Providers (Authenticated — requires OAuth session)
@@ -544,5 +565,5 @@ Notes:
 Each server card has a kebab menu (three-dot icon) with three actions:
 
 - **Edit:** Opens a modal to update the server name, interval, grace period, and notification channels. Calls `PUT /api/servers/{id}` and refreshes the server list on success. Email checkbox maps to `notify_email`, Discord checkbox maps to `notify_discord` + `discord_channel_id` (with server/channel dropdown picker), Slack checkbox maps to `notify_slack` + `slack_channel_id` (with channel dropdown picker after OAuth installation).
-- **Rotate Key:** Opens a confirmation modal warning that the current key will be invalidated. On confirm, calls `POST /api/servers/{id}/rotate` and shows the new API key in a one-time-view modal with a copy button.
-- **Delete:** Opens a GitHub-style confirmation modal — the user must type the exact server name to enable the Delete button. Calls `DELETE /api/servers/{id}` and refreshes the server list on success.
+- **Rotate Key:** Opens a warning that the current key will be invalidated, with `Cancel` and `Rotate` actions. Rotation calls `POST /api/servers/{id}/rotate` and shows the new API key in a one-time-view modal with a copy button.
+- **Delete:** Opens a GitHub-style verification modal — the user must type the exact server name to enable the `Delete` action. The other action is `Cancel`. Deletion calls `DELETE /api/servers/{id}` and refreshes the server list on success.

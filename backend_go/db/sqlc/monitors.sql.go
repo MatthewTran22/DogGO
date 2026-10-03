@@ -37,7 +37,7 @@ func (q *Queries) CheckMonitorLimit(ctx context.Context, id uuid.UUID) (CheckMon
 const createMonitor = `-- name: CreateMonitor :one
 INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at
+RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at, is_public
 `
 
 type CreateMonitorParams struct {
@@ -84,6 +84,7 @@ func (q *Queries) CreateMonitor(ctx context.Context, arg CreateMonitorParams) (M
 		&i.SlackChannelID,
 		&i.SlackWorkspaceID,
 		&i.TriggerAt,
+		&i.IsPublic,
 	)
 	return i, err
 }
@@ -150,7 +151,7 @@ func (q *Queries) FindMarkStaleAndEnqueueAlerts(ctx context.Context, batchSize i
 }
 
 const getMonitor = `-- name: GetMonitor :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at, is_public FROM monitors
 WHERE id = $1 AND user_id = $2
 `
 
@@ -179,12 +180,13 @@ func (q *Queries) GetMonitor(ctx context.Context, arg GetMonitorParams) (Monitor
 		&i.SlackChannelID,
 		&i.SlackWorkspaceID,
 		&i.TriggerAt,
+		&i.IsPublic,
 	)
 	return i, err
 }
 
 const getMonitorByID = `-- name: GetMonitorByID :one
-SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at FROM monitors
+SELECT id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at, is_public FROM monitors
 WHERE id = $1
 `
 
@@ -208,6 +210,52 @@ func (q *Queries) GetMonitorByID(ctx context.Context, id uuid.UUID) (Monitor, er
 		&i.SlackChannelID,
 		&i.SlackWorkspaceID,
 		&i.TriggerAt,
+		&i.IsPublic,
+	)
+	return i, err
+}
+
+const getMonitorPage = `-- name: GetMonitorPage :one
+SELECT m.id, m.name, m.status, m.last_ping_at,
+       now()::timestamptz AS observed_at,
+       ($1::uuid IS NOT NULL
+        AND m.user_id = $1::uuid) AS is_owner
+FROM monitors m
+WHERE m.id = $2
+  AND (
+    m.is_public
+    OR m.user_id = $1::uuid
+  )
+`
+
+type GetMonitorPageParams struct {
+	ViewerUserID pgtype.UUID `json:"viewer_user_id"`
+	ID           uuid.UUID   `json:"id"`
+}
+
+type GetMonitorPageRow struct {
+	ID         uuid.UUID          `json:"id"`
+	Name       string             `json:"name"`
+	Status     string             `json:"status"`
+	LastPingAt pgtype.Timestamptz `json:"last_ping_at"`
+	ObservedAt time.Time          `json:"observed_at"`
+	IsOwner    pgtype.Bool        `json:"is_owner"`
+}
+
+// Resolves the unified monitor page for an optional viewer. Owners can always
+// read their monitor; anonymous and non-owner viewers can read it only when
+// public access is enabled. The same no-row result is used for private and
+// nonexistent UUIDs so callers do not leak monitor existence.
+func (q *Queries) GetMonitorPage(ctx context.Context, arg GetMonitorPageParams) (GetMonitorPageRow, error) {
+	row := q.db.QueryRow(ctx, getMonitorPage, arg.ViewerUserID, arg.ID)
+	var i GetMonitorPageRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Status,
+		&i.LastPingAt,
+		&i.ObservedAt,
+		&i.IsOwner,
 	)
 	return i, err
 }
@@ -241,6 +289,25 @@ func (q *Queries) GetMonitorUsage(ctx context.Context, id uuid.UUID) (GetMonitor
 	var i GetMonitorUsageRow
 	err := row.Scan(&i.MonitorLimit, &i.MonitorCount)
 	return i, err
+}
+
+const getPublicAccessSettings = `-- name: GetPublicAccessSettings :one
+SELECT is_public
+FROM monitors
+WHERE id = $1 AND user_id = $2
+`
+
+type GetPublicAccessSettingsParams struct {
+	ID     uuid.UUID `json:"id"`
+	UserID uuid.UUID `json:"user_id"`
+}
+
+// Owner-only lookup for the sharing control shown on the monitor page.
+func (q *Queries) GetPublicAccessSettings(ctx context.Context, arg GetPublicAccessSettingsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, getPublicAccessSettings, arg.ID, arg.UserID)
+	var is_public bool
+	err := row.Scan(&is_public)
+	return is_public, err
 }
 
 const getUserNotificationInfo = `-- name: GetUserNotificationInfo :one
@@ -293,7 +360,7 @@ func (q *Queries) GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (Ge
 }
 
 const listMonitorsByUserIDByCreated = `-- name: ListMonitorsByUserIDByCreated :many
-SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, m.is_public, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
 FROM monitors m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
 WHERE m.user_id = $1
@@ -326,6 +393,7 @@ type ListMonitorsByUserIDByCreatedRow struct {
 	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
 	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
 	TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic           bool               `json:"is_public"`
 	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
 	TotalCount         int64              `json:"total_count"`
 }
@@ -361,6 +429,7 @@ func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMon
 			&i.SlackChannelID,
 			&i.SlackWorkspaceID,
 			&i.TriggerAt,
+			&i.IsPublic,
 			&i.SlackWorkspaceName,
 			&i.TotalCount,
 		); err != nil {
@@ -375,7 +444,7 @@ func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMon
 }
 
 const listMonitorsByUserIDByName = `-- name: ListMonitorsByUserIDByName :many
-SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, m.is_public, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
 FROM monitors m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
 WHERE m.user_id = $1
@@ -408,6 +477,7 @@ type ListMonitorsByUserIDByNameRow struct {
 	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
 	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
 	TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic           bool               `json:"is_public"`
 	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
 	TotalCount         int64              `json:"total_count"`
 }
@@ -443,6 +513,7 @@ func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonito
 			&i.SlackChannelID,
 			&i.SlackWorkspaceID,
 			&i.TriggerAt,
+			&i.IsPublic,
 			&i.SlackWorkspaceName,
 			&i.TotalCount,
 		); err != nil {
@@ -457,7 +528,7 @@ func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonito
 }
 
 const listMonitorsByUserIDByStatus = `-- name: ListMonitorsByUserIDByStatus :many
-SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, m.is_public, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
 FROM monitors m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
 WHERE m.user_id = $1
@@ -490,6 +561,7 @@ type ListMonitorsByUserIDByStatusRow struct {
 	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
 	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
 	TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic           bool               `json:"is_public"`
 	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
 	TotalCount         int64              `json:"total_count"`
 }
@@ -525,6 +597,7 @@ func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMoni
 			&i.SlackChannelID,
 			&i.SlackWorkspaceID,
 			&i.TriggerAt,
+			&i.IsPublic,
 			&i.SlackWorkspaceName,
 			&i.TotalCount,
 		); err != nil {
@@ -644,6 +717,28 @@ func (q *Queries) RotateAPIKey(ctx context.Context, arg RotateAPIKeyParams) (uui
 	return api_key, err
 }
 
+const setPublicAccess = `-- name: SetPublicAccess :one
+UPDATE monitors
+SET is_public = $1
+WHERE id = $2 AND user_id = $3
+RETURNING is_public
+`
+
+type SetPublicAccessParams struct {
+	IsPublic bool      `json:"is_public"`
+	ID       uuid.UUID `json:"id"`
+	UserID   uuid.UUID `json:"user_id"`
+}
+
+// Owner-only mutation. The stable public URL uses the monitor primary key;
+// disabling access does not change any identifier or heartbeat credential.
+func (q *Queries) SetPublicAccess(ctx context.Context, arg SetPublicAccessParams) (bool, error) {
+	row := q.db.QueryRow(ctx, setPublicAccess, arg.IsPublic, arg.ID, arg.UserID)
+	var is_public bool
+	err := row.Scan(&is_public)
+	return is_public, err
+}
+
 const updateMonitor = `-- name: UpdateMonitor :one
 UPDATE monitors
 SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
@@ -653,7 +748,7 @@ SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_d
         ELSE trigger_at
     END
 WHERE id = $1 AND user_id = $11
-RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at
+RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at, is_public
 `
 
 type UpdateMonitorParams struct {
@@ -702,6 +797,7 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (M
 		&i.SlackChannelID,
 		&i.SlackWorkspaceID,
 		&i.TriggerAt,
+		&i.IsPublic,
 	)
 	return i, err
 }

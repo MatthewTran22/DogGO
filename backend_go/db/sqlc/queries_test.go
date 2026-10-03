@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -84,6 +85,10 @@ func createTestMonitor(t *testing.T, q *sqlc.Queries, userID uuid.UUID, name str
 	})
 	require.NoError(t, err)
 	return m
+}
+
+func viewerID(id uuid.UUID) pgtype.UUID {
+	return pgtype.UUID{Bytes: id, Valid: true}
 }
 
 func recordHeartbeatNow(ctx context.Context, q *sqlc.Queries, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
@@ -247,6 +252,7 @@ func TestCreateMonitor(t *testing.T) {
 	assert.Equal(t, int32(2), m.GracePeriod)
 	assert.Equal(t, "pending", m.Status)
 	assert.False(t, m.LastPingAt.Valid)
+	assert.False(t, m.IsPublic, "new monitors must be private by default")
 	assert.WithinDuration(t, time.Now(), m.CreatedAt, 5*time.Second)
 }
 
@@ -1276,9 +1282,9 @@ func TestInsertAndListMonitorEvents(t *testing.T) {
 	}
 
 	rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    user.ID,
-		Limit:     10,
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   10,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
@@ -1303,12 +1309,29 @@ func TestListMonitorEvents_OwnershipScoping(t *testing.T) {
 
 	// Other user trying to list should get zero rows — JOIN filters them out.
 	rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    other.ID,
-		Limit:     10,
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(other.ID),
+		LimitCount:   10,
 	})
 	require.NoError(t, err)
 	assert.Empty(t, rows, "non-owner should see no events")
+
+	_, err = q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{
+		ID: m.ID, UserID: owner.ID, IsPublic: true,
+	})
+	require.NoError(t, err)
+
+	rows, err = q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m.ID, ViewerUserID: viewerID(other.ID), LimitCount: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "non-owner should see events after public access is enabled")
+
+	rows, err = q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m.ID, LimitCount: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "anonymous viewer should see events after public access is enabled")
 }
 
 func TestListMonitorEvents_BeforeCursor(t *testing.T) {
@@ -1335,9 +1358,9 @@ func TestListMonitorEvents_BeforeCursor(t *testing.T) {
 
 	// Page 1: limit=2 returns the two newest (tC, tB).
 	page1, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    user.ID,
-		Limit:     2,
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   2,
 	})
 	require.NoError(t, err)
 	require.Len(t, page1, 2)
@@ -1346,11 +1369,11 @@ func TestListMonitorEvents_BeforeCursor(t *testing.T) {
 
 	// Page 2: cursor at the page-1 boundary returns the older one (tA).
 	page2, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    user.ID,
-		Limit:     2,
-		Before:    pgtype.Timestamptz{Time: page1[1].OccurredAt, Valid: true},
-		BeforeID:  pgtype.UUID{Bytes: page1[1].ID, Valid: true},
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   2,
+		Before:       pgtype.Timestamptz{Time: page1[1].OccurredAt, Valid: true},
+		BeforeID:     pgtype.UUID{Bytes: page1[1].ID, Valid: true},
 	})
 	require.NoError(t, err)
 	require.Len(t, page2, 1)
@@ -1385,9 +1408,9 @@ func TestListMonitorEvents_BeforeCursor_SameOccurredAt(t *testing.T) {
 	// Page 1 (limit=2) must return both tShared rows (the two newest), ordered
 	// by id DESC for the tiebreak.
 	page1, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    user.ID,
-		Limit:     2,
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   2,
 	})
 	require.NoError(t, err)
 	require.Len(t, page1, 2)
@@ -1400,11 +1423,11 @@ func TestListMonitorEvents_BeforeCursor_SameOccurredAt(t *testing.T) {
 	// (timestamp), the second tShared row would be dropped — pre-fix bug.
 	// With `(before, before_id)` we correctly get tA next.
 	page2, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    user.ID,
-		Limit:     2,
-		Before:    pgtype.Timestamptz{Time: page1[1].OccurredAt, Valid: true},
-		BeforeID:  pgtype.UUID{Bytes: page1[1].ID, Valid: true},
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   2,
+		Before:       pgtype.Timestamptz{Time: page1[1].OccurredAt, Valid: true},
+		BeforeID:     pgtype.UUID{Bytes: page1[1].ID, Valid: true},
 	})
 	require.NoError(t, err)
 	require.Len(t, page2, 1, "the older single row must surface; tied tShared rows must not be skipped")
@@ -1416,11 +1439,11 @@ func TestListMonitorEvents_BeforeCursor_SameOccurredAt(t *testing.T) {
 	var beforeID pgtype.UUID
 	for i := 0; i < 4; i++ { // hard cap to avoid infinite loop on a regression
 		page, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-			MonitorID: m.ID,
-			UserID:    user.ID,
-			Limit:     1,
-			Before:    beforeTS,
-			BeforeID:  beforeID,
+			MonitorID:    m.ID,
+			ViewerUserID: viewerID(user.ID),
+			LimitCount:   1,
+			Before:       beforeTS,
+			BeforeID:     beforeID,
 		})
 		require.NoError(t, err)
 		if len(page) == 0 {
@@ -1471,14 +1494,14 @@ func TestBatchInsertDownEvents(t *testing.T) {
 	require.NoError(t, q.BatchInsertDownEvents(ctx, []uuid.UUID{m1.ID, m2.ID}))
 
 	rows1, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m1.ID, UserID: user.ID, Limit: 10,
+		MonitorID: m1.ID, ViewerUserID: viewerID(user.ID), LimitCount: 10,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows1, 1)
 	assert.Equal(t, "down", rows1[0].EventType)
 
 	rows2, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m2.ID, UserID: user.ID, Limit: 10,
+		MonitorID: m2.ID, ViewerUserID: viewerID(user.ID), LimitCount: 10,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows2, 1)
@@ -1530,4 +1553,91 @@ func TestFindMarkStaleAndEnqueueAlerts_SkipLocked(t *testing.T) {
 	fetched, err := q.GetMonitorByID(ctx, m1.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "active", fetched.Status, "locked monitor should remain active")
+}
+
+func TestMonitorPublicAccessLifecycleAndOwnership(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "public-access-owner@example.com")
+	otherUser := createTestUser(t, q, "public-access-other@example.com")
+	monitor := createTestMonitor(t, q, owner.ID, "public-service")
+	originalAPIKey := monitor.ApiKey
+
+	settings, err := q.GetPublicAccessSettings(ctx, sqlc.GetPublicAccessSettingsParams{
+		ID: monitor.ID, UserID: owner.ID,
+	})
+	require.NoError(t, err)
+	assert.False(t, settings, "new monitors must be private by default")
+
+	_, err = q.GetPublicAccessSettings(ctx, sqlc.GetPublicAccessSettingsParams{
+		ID: monitor.ID, UserID: otherUser.ID,
+	})
+	assert.ErrorIs(t, err, pgx.ErrNoRows, "another user must not read public-access settings")
+
+	ownerPage, err := q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{
+		ID: monitor.ID, ViewerUserID: viewerID(owner.ID),
+	})
+	require.NoError(t, err)
+	assert.True(t, ownerPage.IsOwner.Valid && ownerPage.IsOwner.Bool)
+	assert.Equal(t, monitor.Name, ownerPage.Name)
+
+	_, err = q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: monitor.ID})
+	assert.ErrorIs(t, err, pgx.ErrNoRows, "anonymous viewers must not read a private monitor")
+	_, err = q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{
+		ID: monitor.ID, ViewerUserID: viewerID(otherUser.ID),
+	})
+	assert.ErrorIs(t, err, pgx.ErrNoRows, "non-owners must not read a private monitor")
+
+	enabled, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{
+		ID: monitor.ID, UserID: owner.ID, IsPublic: true,
+	})
+	require.NoError(t, err)
+	assert.True(t, enabled)
+
+	publicMonitor, err := q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: monitor.ID})
+	require.NoError(t, err)
+	assert.Equal(t, monitor.ID, publicMonitor.ID)
+	assert.Equal(t, monitor.Name, publicMonitor.Name)
+	assert.Equal(t, sqlc.MonitorStatusPending, publicMonitor.Status)
+	assert.False(t, publicMonitor.LastPingAt.Valid)
+	assert.False(t, publicMonitor.IsOwner.Valid && publicMonitor.IsOwner.Bool)
+	assert.WithinDuration(t, time.Now().UTC(), publicMonitor.ObservedAt, 5*time.Second)
+
+	nonOwnerPage, err := q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{
+		ID: monitor.ID, ViewerUserID: viewerID(otherUser.ID),
+	})
+	require.NoError(t, err)
+	assert.False(t, nonOwnerPage.IsOwner.Valid && nonOwnerPage.IsOwner.Bool)
+
+	newAPIKey, err := q.RotateAPIKey(ctx, sqlc.RotateAPIKeyParams{ID: monitor.ID, UserID: owner.ID})
+	require.NoError(t, err)
+	assert.NotEqual(t, originalAPIKey, newAPIKey)
+	settingsAfterAPIKeyRotation, err := q.GetPublicAccessSettings(ctx, sqlc.GetPublicAccessSettingsParams{
+		ID: monitor.ID, UserID: owner.ID,
+	})
+	require.NoError(t, err)
+	assert.True(t, settingsAfterAPIKeyRotation, "heartbeat-key rotation must preserve public access")
+
+	disabled, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{
+		ID: monitor.ID, UserID: owner.ID, IsPublic: false,
+	})
+	require.NoError(t, err)
+	assert.False(t, disabled)
+	_, err = q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: monitor.ID})
+	assert.ErrorIs(t, err, pgx.ErrNoRows)
+
+	reenabled, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{
+		ID: monitor.ID, UserID: owner.ID, IsPublic: true,
+	})
+	require.NoError(t, err)
+	assert.True(t, reenabled, "re-enabling restores the same primary-key URL")
+	reenabledPage, err := q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: monitor.ID})
+	require.NoError(t, err)
+	assert.Equal(t, monitor.ID, reenabledPage.ID)
+
+	_, err = q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{
+		ID: monitor.ID, UserID: otherUser.ID, IsPublic: false,
+	})
+	assert.ErrorIs(t, err, pgx.ErrNoRows, "non-owner must not mutate public access")
 }

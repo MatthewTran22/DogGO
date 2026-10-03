@@ -8,6 +8,7 @@ import styles from './ServiceCard.module.css'
 
 type Props = {
   service: Monitor
+  onOpen?: (service: Monitor) => void
   onEdit: (service: Monitor) => void
   onRotate: (service: Monitor) => void
   onDelete: (service: Monitor) => void
@@ -41,28 +42,42 @@ function formatDate(iso: string) {
   return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`
 }
 
-function ServiceCard({ service, onEdit, onRotate, onDelete }: Props) {
+function ServiceCard({
+  service,
+  onOpen,
+  onEdit,
+  onRotate,
+  onDelete,
+}: Props) {
   const [menuOpen, setMenuOpen] = useState(false)
 
   return (
-    <div className={styles.card}>
+    <div
+      className={styles.card}
+      role="link"
+      tabIndex={0}
+      aria-label={`View ${service.name} monitor`}
+      onClick={() => onOpen?.(service)}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          onOpen?.(service)
+        }
+      }}
+    >
       <div className={styles.row}>
         <StatusDot status={service.status} />
         <span className={styles.name}>{service.name}</span>
         <StatusBadge status={service.status} />
-        <div className={styles.kebabWrap}>
+        <div
+          className={styles.kebabWrap}
+          onClick={(event) => event.stopPropagation()}
+        >
           <Button variant="kebab" onClick={() => setMenuOpen((v) => !v)}>
             ⋮
           </Button>
           <DropdownMenu open={menuOpen} onClose={() => setMenuOpen(false)}>
-            <MenuItem
-              onClick={() => {
-                setMenuOpen(false)
-                window.open(`/monitor/${service.id}`, '_blank', 'noopener')
-              }}
-            >
-              Analytics
-            </MenuItem>
             <MenuItem
               onClick={() => {
                 setMenuOpen(false)

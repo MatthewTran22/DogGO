@@ -22,6 +22,7 @@ DogGO is a web-based service designed to monitor public and private services and
 - **Heartbeat monitoring:** Servers register with DogGo and send periodic pings via an authenticated API endpoint. If a ping is missed beyond the configured grace period, the monitor is marked "down."
 - **OAuth login:** Users authenticate via Google, GitHub, or Discord using the `goth` library.
 - **Dashboard:** A web-based UI for creating, editing, deleting, and viewing monitors with real-time status, search, sort, and pagination.
+- **Unified monitor pages:** Each monitor has a stable analytics URL based on its primary UUID. Owners can keep it private or grant read-only public access while retaining exclusive control of its settings.
 - **Multi-channel alerts:** Notifications on monitor down and recovery events are dispatched via Email (SMTP), Discord (bot DMs and channel messages), and Slack (per-workspace bot tokens).
 - **DB-driven stale checking:** A dedicated `stalechecker` process polls Postgres for monitors whose grace period has expired, marking them "down" and enqueueing alerts atomically. Supports multiple concurrent instances via `FOR UPDATE SKIP LOCKED`.
 - **API key security:** Keys are shown only once on creation or rotation and never returned on read operations.

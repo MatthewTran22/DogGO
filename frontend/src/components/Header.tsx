@@ -1,13 +1,14 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import Logo from './Logo'
 import { DropdownMenu, MenuItem } from './DropdownMenu'
 import type { SessionUser } from '../types'
 import styles from './Header.module.css'
 
 type Props = {
-  user: SessionUser
-  onOpenSettings: () => void
-  onSignOut: () => void
+  user?: SessionUser
+  onOpenSettings?: () => void
+  onSignOut?: () => void
 }
 
 function Header({ user, onOpenSettings, onSignOut }: Props) {
@@ -15,8 +16,10 @@ function Header({ user, onOpenSettings, onSignOut }: Props) {
 
   return (
     <header className={styles.header}>
-      <Logo />
-      <div className={styles.pillWrapper}>
+      <Link to="/dashboard" className={styles.brandLink}>
+        <Logo />
+      </Link>
+      {user ? <div className={styles.pillWrapper}>
         <button
           type="button"
           className={styles.pill}
@@ -31,7 +34,7 @@ function Header({ user, onOpenSettings, onSignOut }: Props) {
           <MenuItem
             onClick={() => {
               setMenuOpen(false)
-              onOpenSettings()
+              onOpenSettings?.()
             }}
           >
             Settings
@@ -40,13 +43,13 @@ function Header({ user, onOpenSettings, onSignOut }: Props) {
             danger
             onClick={() => {
               setMenuOpen(false)
-              onSignOut()
+              onSignOut?.()
             }}
           >
             Sign out
           </MenuItem>
         </DropdownMenu>
-      </div>
+      </div> : null}
     </header>
   )
 }
