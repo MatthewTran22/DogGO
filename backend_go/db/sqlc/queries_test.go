@@ -119,6 +119,8 @@ func TestCreateUser(t *testing.T) {
 	assert.True(t, user.Name.Valid)
 	assert.Equal(t, "https://example.com/alice.png", user.AvatarUrl.String)
 	assert.True(t, user.AvatarUrl.Valid)
+	assert.True(t, user.MonitorLimit.Valid)
+	assert.Equal(t, int32(100), user.MonitorLimit.Int32)
 	assert.WithinDuration(t, time.Now(), user.CreatedAt, 5*time.Second)
 }
 

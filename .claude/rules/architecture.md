@@ -101,7 +101,7 @@
 - `DeleteMonitor` uses `:execresult` for `RowsAffected()` to distinguish "not found" from "deleted".
 
 ## Per-User Monitor Limit
-- `users.monitor_limit` column (nullable INTEGER, default 5). NULL = unlimited (grandfathered users).
+- `users.monitor_limit` column (nullable INTEGER, default 100). NULL = unlimited (grandfathered users).
 - `CheckMonitorLimit` uses `FOR UPDATE OF u` to lock user row, serializing concurrent creates.
 
 ## Migrations
