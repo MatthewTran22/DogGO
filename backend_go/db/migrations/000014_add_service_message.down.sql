@@ -1,4 +1,4 @@
--- Reverses 000013. The 'custom' rows are deleted before the CHECK constraints
+-- Reverses 000014. The 'custom' rows are deleted before the CHECK constraints
 -- are narrowed back — re-adding a constraint that existing rows violate would
 -- abort the migration, and a 'custom' row is meaningless once the service_*
 -- columns it carried are gone.

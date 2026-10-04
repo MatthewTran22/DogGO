@@ -22,8 +22,6 @@ const monitor: Monitor = {
   slack_channel_id: null,
   slack_workspace_id: null,
   slack_workspace_name: null,
-  error_message_last_pinged: null,
-  error_message_suppressed_count: 0,
 }
 
 describe('DeleteServiceModal', () => {

@@ -4,12 +4,6 @@ import styles from './MonitorEventLog.module.css'
 
 type Props = {
   monitorId: string
-  // Reports the 5-minute cooldown withheld since the most recent logged
-  // 'custom' event. Rendered inline on that event's row rather than as a
-  // page-level banner — without it a service reporting on every heartbeat
-  // would look like it had gone quiet after its one logged row.
-  suppressedCount?: number
-  suppressedSince?: string | null
 }
 
 const EVENT_LABELS: Record<MonitorEventType, string> = {
@@ -63,27 +57,10 @@ function sinceText(event: MonitorEvent, older: MonitorEvent | undefined): string
 // Renders whatever the monitored service reported alongside its heartbeat.
 // Both fields are optional and independent, so each is rendered only when
 // present; older event types have both null and render nothing.
-// suppressedCount/suppressedSince are only ever passed for the most recent
-// 'custom' event — earlier ones can't have withheld anything after them.
-function ReportedDetail({
-  event,
-  suppressedCount,
-  suppressedSince,
-}: {
-  event: MonitorEvent
-  suppressedCount?: number
-  suppressedSince?: string | null
-}) {
+function ReportedDetail({ event }: { event: MonitorEvent }) {
   if (event.service_status === null && event.service_message === null) {
     return null
   }
-  const since =
-    suppressedCount && suppressedSince
-      ? new Date(suppressedSince).toLocaleTimeString([], {
-          hour: 'numeric',
-          minute: '2-digit',
-        })
-      : null
   return (
     <div className={styles.reported}>
       {event.service_status !== null ? (
@@ -96,17 +73,11 @@ function ReportedDetail({
           {`Service message: ${event.service_message}`}
         </p>
       ) : null}
-      {suppressedCount ? (
-        <p className={styles.suppressedNote}>
-          Received {suppressedCount} similar {suppressedCount === 1 ? 'report' : 'reports'}
-          {since ? ` since ${since}` : ''}
-        </p>
-      ) : null}
     </div>
   )
 }
 
-function MonitorEventLog({ monitorId, suppressedCount = 0, suppressedSince = null }: Props) {
+function MonitorEventLog({ monitorId }: Props) {
   const query = useMonitorEvents(monitorId)
 
   if (query.isLoading) {
@@ -126,10 +97,6 @@ function MonitorEventLog({ monitorId, suppressedCount = 0, suppressedSince = nul
   if (events.length === 0) {
     return <div className={styles.empty}>No events recorded yet.</div>
   }
-
-  // Events are newest-first, so the first 'custom' row hit is the most recent
-  // one — the only one that can have suppressions accumulated after it.
-  const latestCustomIndex = events.findIndex((e) => e.event_type === 'custom')
 
   return (
     <>
@@ -153,11 +120,7 @@ function MonitorEventLog({ monitorId, suppressedCount = 0, suppressedSince = nul
                 <span className={`${styles.pill} ${styles[e.event_type]}`}>
                   {EVENT_LABELS[e.event_type]}
                 </span>
-                <ReportedDetail
-                  event={e}
-                  suppressedCount={i === latestCustomIndex ? suppressedCount : 0}
-                  suppressedSince={i === latestCustomIndex ? suppressedSince : null}
-                />
+                <ReportedDetail event={e} />
               </td>
               <td className={styles.colSince}>
                 {sinceText(e, events[i + 1])}

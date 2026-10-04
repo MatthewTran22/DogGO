@@ -58,7 +58,6 @@ type HeartbeatQuerier interface {
 	RecordHeartbeat(ctx context.Context, arg sqlc.RecordHeartbeatParams) (sqlc.RecordHeartbeatRow, error)
 	InsertMonitorEvent(ctx context.Context, arg sqlc.InsertMonitorEventParams) error
 	EnqueueAlert(ctx context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error)
-	TryClaimErrorMessageSlot(ctx context.Context, monitorID uuid.UUID) (sqlc.TryClaimErrorMessageSlotRow, error)
 }
 
 // HeartbeatHandler holds dependencies for the heartbeat endpoint.
@@ -124,13 +123,9 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 	// A service-reported message is independent of the transition switch above:
 	// it fires on any heartbeat carrying one, active→active included, since a
 	// still-healthy monitor is exactly the case where a service needs to report
-	// a problem it can see but the dead-man's-switch cannot.
-	//
-	// Rate limited to one logged report per monitor per 5-minute window, so a
-	// service that reports on every heartbeat doesn't flood the event log and
-	// every notification channel. Suppressed reports are counted, not dropped —
-	// the monitor's page shows "N similar reports since <window start>".
-	if svcMsg.reported() && h.claimErrorMessageSlot(row.ID) {
+	// a problem it can see but the dead-man's-switch cannot. Flooding is bounded
+	// by the heartbeat rate limit at the proxy, not here.
+	if svcMsg.reported() {
 		h.logMonitorEvent(row.ID, sqlc.MonitorEventCustom, svcMsg)
 		h.enqueueAlert(row.ID, sqlc.AlertTypeCustom, svcMsg)
 	}
@@ -230,30 +225,6 @@ func (h *HeartbeatHandler) enqueueAlert(monitorID uuid.UUID, alertType string, s
 		log.Printf("ERROR heartbeat: failed to enqueue %s alert for monitor %s — alert lost: %v", alertType, monitorID, err)
 		metrics.AlertsEnqueueFailedTotal.WithLabelValues(alertType).Inc()
 	}
-}
-
-// claimErrorMessageSlot enforces the 5-minute per-monitor cooldown on
-// service-reported 'custom' events/alerts, using the same detached, best-effort
-// context as logMonitorEvent and enqueueAlert. It reports whether this heartbeat
-// won the current window and should therefore log + alert.
-//
-// A false return is the normal throttled case, not an error: the query counted
-// the suppressed report on the monitor row, and the monitor's page surfaces that
-// count, so nothing is silently swallowed.
-//
-// Fail-closed on a query error: if the cooldown can't be evaluated (DB timeout,
-// pool exhaustion), the report is skipped rather than logged. The alternative
-// would let a struggling database turn every heartbeat into an alert, which is
-// exactly the flood this rate limit exists to prevent.
-func (h *HeartbeatHandler) claimErrorMessageSlot(monitorID uuid.UUID) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	claim, err := h.Queries.TryClaimErrorMessageSlot(ctx, monitorID)
-	if err != nil {
-		log.Printf("heartbeat: failed to claim error-message window for monitor %s — report skipped: %v", monitorID, err)
-		return false
-	}
-	return claim.Claimed.Bool
 }
 
 // decodeServiceMessage reads the optional ServiceMonitorMSG body. The body is

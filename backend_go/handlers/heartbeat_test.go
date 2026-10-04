@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -29,7 +28,6 @@ type mockHeartbeatQuerier struct {
 	recordHeartbeatFn          func(ctx context.Context, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error)
 	enqueueAlertFn             func(ctx context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error)
 	insertMonitorEventFn       func(ctx context.Context, arg sqlc.InsertMonitorEventParams) error
-	tryClaimFn                 func(ctx context.Context, monitorID uuid.UUID) (sqlc.TryClaimErrorMessageSlotRow, error)
 
 	// mu guards the recorder slices below: concurrency tests fire many Pings at
 	// one handler, and the injected *Fn hooks run outside it.
@@ -37,7 +35,6 @@ type mockHeartbeatQuerier struct {
 	recordedHeartbeats []sqlc.RecordHeartbeatParams
 	insertedEvents     []sqlc.InsertMonitorEventParams
 	enqueuedAlerts     []sqlc.EnqueueAlertParams
-	claimCalls         []uuid.UUID
 }
 
 func (m *mockHeartbeatQuerier) GetMonitorStatusByAPIKey(ctx context.Context, apiKey uuid.UUID) (string, error) {
@@ -73,27 +70,6 @@ func (m *mockHeartbeatQuerier) InsertMonitorEvent(ctx context.Context, arg sqlc.
 	}
 	return nil
 }
-
-// TryClaimErrorMessageSlot defaults to granting the window, so tests that
-// aren't about rate limiting behave as if every report were the first in its
-// 5-minute window. Rate-limit tests override tryClaimFn.
-func (m *mockHeartbeatQuerier) TryClaimErrorMessageSlot(ctx context.Context, monitorID uuid.UUID) (sqlc.TryClaimErrorMessageSlotRow, error) {
-	m.mu.Lock()
-	m.claimCalls = append(m.claimCalls, monitorID)
-	m.mu.Unlock()
-	if m.tryClaimFn != nil {
-		return m.tryClaimFn(ctx, monitorID)
-	}
-	return claimGranted, nil
-}
-
-// claimGranted / claimThrottled are the two normal (non-error) outcomes of
-// TryClaimErrorMessageSlot: the window was free, or the report fell inside a
-// cooldown that has now counted it.
-var (
-	claimGranted   = sqlc.TryClaimErrorMessageSlotRow{Claimed: pgtype.Bool{Bool: true, Valid: true}}
-	claimThrottled = sqlc.TryClaimErrorMessageSlotRow{Claimed: pgtype.Bool{Bool: false, Valid: true}, SuppressedCount: 1}
-)
 
 // Compile-time check that *sqlc.Queries satisfies HeartbeatQuerier.
 var _ HeartbeatQuerier = (*sqlc.Queries)(nil)
@@ -963,180 +939,6 @@ func TestPing_ServiceMessage_OversizedBodyRejected(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Empty(t, mock.insertedEvents)
 	assert.Empty(t, mock.enqueuedAlerts)
-}
-
-// --- Service-reported message rate limiting (5-minute cooldown) tests ---
-
-// TestPing_ServiceMessage_RateLimitOutcomes covers the three outcomes of the
-// cooldown claim. Only a granted window writes anything; a throttled window and
-// a broken claim query both skip the report, and none of them may affect the
-// heartbeat's own 200.
-func TestPing_ServiceMessage_RateLimitOutcomes(t *testing.T) {
-	tests := []struct {
-		name      string
-		claim     sqlc.TryClaimErrorMessageSlotRow
-		claimErr  error
-		wantWrite bool
-	}{
-		{
-			name:      "window granted logs and alerts",
-			claim:     claimGranted,
-			wantWrite: true,
-		},
-		{
-			name:      "inside cooldown skips both",
-			claim:     claimThrottled,
-			wantWrite: false,
-		},
-		{
-			// Fail-closed: an unevaluable cooldown must not become an open door,
-			// or a struggling DB turns every heartbeat into an alert.
-			name:      "claim query error fails closed",
-			claimErr:  fmt.Errorf("connection refused"),
-			wantWrite: false,
-		},
-		{
-			// Defensive: a NULL 'claimed' should read as "not granted" rather
-			// than panic or silently pass.
-			name:      "invalid claimed value fails closed",
-			claim:     sqlc.TryClaimErrorMessageSlotRow{},
-			wantWrite: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			apiKey := uuid.New()
-			monitor := activeHeartbeatRow(apiKey, "active")
-			mock := &mockHeartbeatQuerier{
-				recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-					return monitor, nil
-				},
-				tryClaimFn: func(_ context.Context, _ uuid.UUID) (sqlc.TryClaimErrorMessageSlotRow, error) {
-					return tt.claim, tt.claimErr
-				},
-			}
-			hb := &HeartbeatHandler{Queries: mock}
-
-			w := httptest.NewRecorder()
-			hb.Ping(w, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(),
-				`{"message":"db pool exhausted","status":"error"}`))
-
-			require.Equal(t, http.StatusOK, w.Code, "heartbeat itself must succeed regardless")
-			require.Equal(t, []uuid.UUID{monitor.ID}, mock.claimCalls, "claim runs once, for the pinging monitor")
-
-			wantCount := 0
-			if tt.wantWrite {
-				wantCount = 1
-			}
-			assert.Len(t, eventsOfType(mock.insertedEvents, sqlc.MonitorEventCustom), wantCount)
-			assert.Len(t, alertsOfType(mock.enqueuedAlerts, sqlc.AlertTypeCustom), wantCount)
-		})
-	}
-}
-
-// TestPing_ServiceMessage_RateLimitSkippedWithoutReport keeps ordinary
-// heartbeats free of the extra query: the cooldown is only consulted when a
-// heartbeat actually carries something to report.
-func TestPing_ServiceMessage_RateLimitSkippedWithoutReport(t *testing.T) {
-	tests := []struct {
-		name string
-		body string
-	}{
-		{"no body", ""},
-		{"empty object", `{}`},
-		{"explicitly empty fields", `{"message":"","status":""}`},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			apiKey := uuid.New()
-			mock := &mockHeartbeatQuerier{
-				recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-					return activeHeartbeatRow(apiKey, "active"), nil
-				},
-			}
-			hb := &HeartbeatHandler{Queries: mock}
-
-			w := httptest.NewRecorder()
-			hb.Ping(w, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(), tt.body))
-
-			require.Equal(t, http.StatusOK, w.Code)
-			assert.Empty(t, mock.claimCalls, "cooldown must not be consulted when nothing was reported")
-		})
-	}
-}
-
-// TestPing_ServiceMessage_RateLimitDoesNotGateTransitions pins the boundary of
-// the rate limit: it throttles service-reported reports only. A state change is
-// a distinct, far rarer event and must still be logged and alerted while a
-// monitor's custom reports are in cooldown.
-func TestPing_ServiceMessage_RateLimitDoesNotGateTransitions(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, sqlc.MonitorStatusDown)
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
-		tryClaimFn: func(_ context.Context, _ uuid.UUID) (sqlc.TryClaimErrorMessageSlotRow, error) {
-			return claimThrottled, nil
-		},
-	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(),
-		`{"message":"still degraded","status":"warning"}`))
-
-	require.Equal(t, http.StatusOK, w.Code)
-	assert.Len(t, eventsOfType(mock.insertedEvents, sqlc.MonitorEventRecovery), 1, "recovery event is not rate limited")
-	assert.Empty(t, eventsOfType(mock.insertedEvents, sqlc.MonitorEventCustom))
-	// The recovery alert is enqueued atomically inside RecordHeartbeat, so it
-	// never passes through the handler or the claim: the handler enqueues nothing
-	// while the custom report is throttled.
-	assert.Empty(t, mock.enqueuedAlerts)
-}
-
-// TestPing_ServiceMessage_RateLimitUnderConcurrency models the real contention
-// case: a burst of reporting heartbeats for one monitor where the DB grants the
-// window exactly once. Only that heartbeat may write, no matter the interleaving.
-func TestPing_ServiceMessage_RateLimitUnderConcurrency(t *testing.T) {
-	const heartbeats = 20
-
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "active")
-	var claims atomic.Int32
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
-		// Stands in for the UPDATE ... FOR UPDATE window claim, which Postgres
-		// serializes per monitor row: the first caller wins, the rest are counted.
-		tryClaimFn: func(_ context.Context, _ uuid.UUID) (sqlc.TryClaimErrorMessageSlotRow, error) {
-			if claims.Add(1) == 1 {
-				return claimGranted, nil
-			}
-			return claimThrottled, nil
-		},
-	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	var wg sync.WaitGroup
-	for range heartbeats {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			w := httptest.NewRecorder()
-			hb.Ping(w, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(),
-				`{"message":"queue depth 4000","status":"error"}`))
-			assert.Equal(t, http.StatusOK, w.Code)
-		}()
-	}
-	wg.Wait()
-
-	assert.Len(t, mock.claimCalls, heartbeats, "every reporting heartbeat consults the cooldown")
-	assert.Len(t, eventsOfType(mock.insertedEvents, sqlc.MonitorEventCustom), 1)
-	assert.Len(t, alertsOfType(mock.enqueuedAlerts, sqlc.AlertTypeCustom), 1)
 }
 
 // TestTruncateUTF8 exercises the helper directly at its boundaries, including

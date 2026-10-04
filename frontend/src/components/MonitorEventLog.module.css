@@ -73,10 +73,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.suppressedNote {
-  margin: 6px 0 0;
-  color: var(--text-dim);
-}
 
 .empty {
   text-align: center;
