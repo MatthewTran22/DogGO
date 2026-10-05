@@ -176,6 +176,7 @@ describe('MonitorEvents unified page', () => {
 })
 
 it('shows lost coverage on the unified public monitor page', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-30T19:00:00Z'))
   vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'not authenticated'))
   vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue({
     ...page,

@@ -130,6 +130,7 @@ describe('Dashboard', () => {
 })
 
 it('shows one shared gap notice above the cards while preserving their statuses', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-05-10T13:00:00Z'))
   vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
   vi.spyOn(endpoints, 'listServers').mockResolvedValue({
     ...emptyList(),
