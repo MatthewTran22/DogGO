@@ -1,7 +1,18 @@
 import type { Monitor } from '../types'
 import styles from './CoverageGapNotice.module.css'
 
-export default function CoverageGapNotice({ monitor }: { monitor: Pick<Monitor, 'monitoring_gap_started_at' | 'monitoring_gap_ended_at'> }) {
+type CoverageGap = Pick<Monitor, 'monitoring_gap_started_at' | 'monitoring_gap_ended_at'>
+
+export function DashboardCoverageGapNotice({ monitors }: { monitors: Monitor[] }) {
+  const gaps = monitors.filter((monitor) => monitor.monitoring_gap_started_at && monitor.monitoring_gap_ended_at)
+  if (gaps.length === 0) return null
+
+  const start = Math.min(...gaps.map((monitor) => Date.parse(monitor.monitoring_gap_started_at!)))
+  const end = Math.max(...gaps.map((monitor) => Date.parse(monitor.monitoring_gap_ended_at!)))
+  return <CoverageGapNotice monitor={{ monitoring_gap_started_at: new Date(start).toISOString(), monitoring_gap_ended_at: new Date(end).toISOString() }} multiple />
+}
+
+export default function CoverageGapNotice({ monitor, multiple = false }: { monitor: CoverageGap; multiple?: boolean }) {
   if (!monitor.monitoring_gap_started_at || !monitor.monitoring_gap_ended_at) return null
   return (
     <div className={styles.notice} role="status">
@@ -9,7 +20,9 @@ export default function CoverageGapNotice({ monitor }: { monitor: Pick<Monitor, 
       <time dateTime={monitor.monitoring_gap_started_at}>{new Date(monitor.monitoring_gap_started_at).toLocaleString()}</time>
       {' '}and{' '}
       <time dateTime={monitor.monitoring_gap_ended_at}>{new Date(monitor.monitoring_gap_ended_at).toLocaleString()}</time>.
-      {' '}Pings may be missing. Waiting for a fresh ping; the original deadline is unchanged.
+      {' '}Pings may be missing. {multiple
+        ? 'Affected monitors are waiting for fresh pings; their original deadlines are unchanged.'
+        : 'Waiting for a fresh ping; the original deadline is unchanged.'}
     </div>
   )
 }

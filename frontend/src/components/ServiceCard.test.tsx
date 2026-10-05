@@ -190,21 +190,6 @@ it('shows an unresolved coverage gap without calling the service down', () => {
     <ServiceCard service={{ ...baseMonitor, status: 'unknown', monitoring_gap_started_at: '2026-05-10T11:30:00Z', monitoring_gap_ended_at: '2026-05-10T12:00:00Z' }} onEdit={() => {}} onRotate={() => {}} onDelete={() => {}} />,
   )
   expect(getByText('Unknown')).toBeInTheDocument()
-  expect(getByText(/DogGO had one or more monitoring gaps/)).toBeInTheDocument()
+  expect(queryByText(/DogGO had one or more monitoring gaps/)).not.toBeInTheDocument()
   expect(queryByText('Down')).not.toBeInTheDocument()
-})
-
-it('shows lost coverage even before the unchanged deadline expires', () => {
-  const { getByText } = render(
-    <ServiceCard service={{ ...baseMonitor, monitoring_gap_started_at: '2026-05-10T11:30:00Z', monitoring_gap_ended_at: '2026-05-10T12:00:00Z' }} onEdit={() => {}} onRotate={() => {}} onDelete={() => {}} />,
-  )
-  expect(getByText(/DogGO had one or more monitoring gaps/)).toBeInTheDocument()
-})
-
-it('describes repeated gaps without claiming a continuous outage', () => {
-  const { getByText, queryByText } = render(
-    <ServiceCard service={{ ...baseMonitor, monitoring_gap_started_at: '2026-05-10T08:00:00Z', monitoring_gap_ended_at: '2026-05-10T12:00:00Z' }} onEdit={() => {}} onRotate={() => {}} onDelete={() => {}} />,
-  )
-  expect(getByText(/one or more monitoring gaps/)).toBeInTheDocument()
-  expect(queryByText(/was unavailable from/)).not.toBeInTheDocument()
 })

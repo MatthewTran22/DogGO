@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import Button from './Button'
-import CoverageGapNotice from './CoverageGapNotice'
 import { StatusDot } from './StatusBadge'
 import StatusBadge from './StatusBadge'
 import { DropdownMenu, MenuItem } from './DropdownMenu'
@@ -107,7 +106,6 @@ function ServiceCard({
           </DropdownMenu>
         </div>
       </div>
-      <CoverageGapNotice monitor={service} />
       <div className={styles.details}>
         <span className={styles.detailItem}>
           <span className={styles.detailLabel}>Interval:</span>
