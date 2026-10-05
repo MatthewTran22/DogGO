@@ -1,0 +1,185 @@
+package sqlc_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"watchemgo/db/sqlc"
+	"watchemgo/recovery"
+)
+
+// Removing the startup barrier would turn a missed heartbeat into a false down.
+func TestRecoveryGateBlocksBeforeAPI(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+	user := createTestUser(t, q, "gap@example.com")
+	m := createTestMonitor(t, q, user.ID, "missed during outage")
+	_, err := q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: time.Now().Add(-time.Hour)})
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET ready = false")
+	require.NoError(t, err)
+	stale, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+	require.NoError(t, err)
+	require.Empty(t, stale, "workers must wait for API recovery")
+	_, err = q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{MonitorID: m.ID, AlertType: "down"})
+	require.NoError(t, err)
+	alerts, err := q.DequeueAlerts(ctx, 100)
+	require.NoError(t, err)
+	require.Empty(t, alerts, "queued notifications must wait too")
+}
+
+// A delayed concurrent request must never rewind a newer heartbeat deadline.
+func TestHeartbeatNeverRewinds(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+	user := createTestUser(t, q, "ordering@example.com")
+	m := createTestMonitor(t, q, user.ID, "ordered")
+	newest := time.Now().UTC().Truncate(time.Microsecond)
+	_, err := q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: newest})
+	require.NoError(t, err)
+	_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: newest.Add(-time.Minute)})
+	require.NoError(t, err)
+	got, err := q.GetMonitorByID(ctx, m.ID)
+	require.NoError(t, err)
+	require.True(t, newest.Equal(got.LastPingAt.Time), "old ping rewound last_ping_at")
+	require.True(t, newest.Add(240*time.Second).Equal(got.TriggerAt.Time), "old ping rewound deadline")
+}
+
+// Recovery changes coverage, not the monitor's last confirmed evidence.
+func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
+	q, pool := testDB(t)
+	ctx := context.Background()
+	first, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	user := createTestUser(t, q, "matrix@example.com")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	gapStart := now.Add(-30 * time.Minute)
+	cases := []struct {
+		name, status string
+		deadline     time.Time
+		gap          bool
+	}{
+		{"expired in gap", "active", now.Add(-10 * time.Minute), true},
+		{"six hours", "active", now.Add(3 * time.Hour), true},
+		{"confirmed down", "down", now.Add(-time.Hour), false},
+		{"overdue before gap", "active", now.Add(-time.Hour), false},
+		{"paused", "paused", now.Add(-time.Hour), false},
+		{"never pinged", "pending", time.Time{}, false},
+	}
+	ids := make([]sqlc.Monitor, len(cases))
+	for i, tc := range cases {
+		ids[i] = createTestMonitor(t, q, user.ID, tc.name)
+		if tc.status != "pending" {
+			_, err = pool.Exec(ctx, `UPDATE monitors SET status=$2,last_ping_at=$3,trigger_at=$4 WHERE id=$1`, ids[i].ID, tc.status, now.Add(-3*time.Hour), tc.deadline)
+			require.NoError(t, err)
+		}
+	}
+	_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET last_seen_at=$1", gapStart)
+	require.NoError(t, err)
+	first.Close()
+	stale, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+	require.NoError(t, err)
+	require.Empty(t, stale)
+	second, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	defer second.Close()
+	for i, tc := range cases {
+		got, err := q.GetMonitorByID(ctx, ids[i].ID)
+		require.NoError(t, err)
+		require.Equal(t, tc.status, got.Status, tc.name)
+		require.Equal(t, tc.gap, got.MonitoringGapStartedAt.Valid, tc.name)
+		if tc.status != "pending" {
+			require.True(t, now.Add(-3*time.Hour).Equal(got.LastPingAt.Time), tc.name)
+			require.True(t, tc.deadline.Equal(got.TriggerAt.Time), tc.name)
+		}
+	}
+	stale, err = q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+	require.NoError(t, err)
+	require.Len(t, stale, 1)
+	require.Equal(t, ids[3].ID, stale[0].ID)
+	for range 3 {
+		require.NoError(t, second.Checkpoint(ctx))
+	}
+	var count int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&count))
+	require.Equal(t, 1, count)
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE alert_type='monitoring_gap'").Scan(&count))
+	require.Equal(t, 2, count)
+	// A delayed in-flight request from before the gap end cannot clear it.
+	_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: ids[0].ApiKey, HeartbeatAt: gapStart})
+	require.NoError(t, err)
+	got, err := q.GetMonitorByID(ctx, ids[0].ID)
+	require.NoError(t, err)
+	require.True(t, got.MonitoringGapStartedAt.Valid)
+	fresh := time.Now().UTC().Truncate(time.Microsecond)
+	_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: ids[0].ApiKey, HeartbeatAt: fresh})
+	require.NoError(t, err)
+	got, err = q.GetMonitorByID(ctx, ids[0].ID)
+	require.NoError(t, err)
+	require.False(t, got.MonitoringGapStartedAt.Valid)
+	require.Equal(t, "active", got.Status)
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE alert_type='recovery'").Scan(&count))
+	require.Zero(t, count)
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1 AND event_type='monitoring_resumed'", got.ID).Scan(&count))
+	require.Equal(t, 1, count)
+}
+
+func TestRecoveryBootIdentityAndOwnership(t *testing.T) {
+	q, pool := testDB(t)
+	ctx := context.Background()
+	m, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	defer m.Close()
+	other, err := recovery.Start(ctx, pool)
+	require.Error(t, err)
+	require.Nil(t, other)
+	_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET database_started_at=database_started_at-interval '1 second'")
+	require.NoError(t, err)
+	var ready bool
+	require.NoError(t, pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready))
+	require.False(t, ready)
+	jobs, err := q.DequeueAlerts(ctx, 100)
+	require.NoError(t, err)
+	require.Empty(t, jobs)
+	require.NoError(t, m.Checkpoint(ctx))
+	require.NoError(t, pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready))
+	require.True(t, ready)
+	m.Close()
+	require.NoError(t, pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready))
+	require.False(t, ready)
+}
+
+// A second outage widens the unresolved uncertainty span, but each actual
+// conservative outage interval remains a separate durable record.
+func TestRepeatedRestartsPreserveSeparateGaps(t *testing.T) {
+	q, pool := testDB(t)
+	ctx := context.Background()
+	first, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	user := createTestUser(t, q, "repeated@example.com")
+	monitor := createTestMonitor(t, q, user.ID, "six-hour")
+	_, err = pool.Exec(ctx, "UPDATE monitors SET status='active',last_ping_at=now()-interval '3 hours',trigger_at=now()+interval '3 hours',interval_sec=21600,grace_period=0 WHERE id=$1", monitor.ID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET last_seen_at=now()-interval '30 minutes'")
+	require.NoError(t, err)
+	first.Close()
+	second, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	before, err := q.GetMonitorByID(ctx, monitor.ID)
+	require.NoError(t, err)
+	second.Close()
+	third, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	defer third.Close()
+	after, err := q.GetMonitorByID(ctx, monitor.ID)
+	require.NoError(t, err)
+	require.Equal(t, before.MonitoringGapStartedAt, after.MonitoringGapStartedAt)
+	require.True(t, after.MonitoringGapEndedAt.Time.After(before.MonitoringGapEndedAt.Time))
+	require.Equal(t, before.LastPingAt, after.LastPingAt)
+	require.Equal(t, before.TriggerAt, after.TriggerAt)
+	var separate bool
+	require.NoError(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM monitoring_gaps)=2 AND (SELECT started_at FROM monitoring_gaps ORDER BY id DESC LIMIT 1) > (SELECT ended_at FROM monitoring_gaps ORDER BY id LIMIT 1)").Scan(&separate))
+	require.True(t, separate)
+}

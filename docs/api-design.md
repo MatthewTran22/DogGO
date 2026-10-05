@@ -567,3 +567,13 @@ Each server card has a kebab menu (three-dot icon) with three actions:
 - **Edit:** Opens a modal to update the server name, interval, grace period, and notification channels. Calls `PUT /api/servers/{id}` and refreshes the server list on success. Email checkbox maps to `notify_email`, Discord checkbox maps to `notify_discord` + `discord_channel_id` (with server/channel dropdown picker), Slack checkbox maps to `notify_slack` + `slack_channel_id` (with channel dropdown picker after OAuth installation).
 - **Rotate Key:** Opens a warning that the current key will be invalidated, with `Cancel` and `Rotate` actions. Rotation calls `POST /api/servers/{id}/rotate` and shows the new API key in a one-time-view modal with a copy button.
 - **Delete:** Opens a GitHub-style verification modal — the user must type the exact server name to enable the `Delete` action. The other action is `Cancel`. Deletion calls `DELETE /api/servers/{id}` and refreshes the server list on success.
+
+## Recovery coverage (migration 000014)
+
+`GET /api/servers`, `GET /api/servers/{id}`, the unified `GET /api/monitors/{id}` page and monitor update responses add nullable `monitoring_gap_started_at` and `monitoring_gap_ended_at` timestamps. They bound an unresolved uncertainty span that may contain multiple distinct outages. They are not necessarily the start and end of one continuous outage.
+
+An active monitor with unresolved coverage reports `status: "unknown"` once its original deadline expires; before that it remains `active` with the same gap fields. Confirmed down, paused and pending states are preserved. Clients must accept `unknown`. No restart changes `last_ping_at` or grants a new interval. Fresh heartbeats clear unresolved coverage; historical events remain.
+
+The event API adds `monitoring_gap` and `monitoring_resumed`. These are coverage events, not service-down or service-recovery claims. The heartbeat endpoint keeps its existing Bearer-authenticated receipt-time contract and returns 503 while coverage recovery is unavailable. Delayed concurrent requests do not rewind newer stored timestamps.
+
+`GET /health/ready` now requires completed coverage recovery, a current checkpoint and a live API owner for the current database boot, rather than merely a successful database connection. `/health` remains process liveness. See [VM recovery](design/vm-recovery.md) for startup ordering, delivery semantics and deployment constraints.

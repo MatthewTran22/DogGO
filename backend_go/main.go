@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -26,6 +27,7 @@ import (
 	"watchemgo/handlers"
 	"watchemgo/metrics"
 	"watchemgo/notify"
+	"watchemgo/recovery"
 )
 
 func main() {
@@ -157,10 +159,26 @@ func main() {
 		MaxHeaderBytes: 1 << 20,
 	}
 
+	// Bind before declaring readiness; workers remain gated until recovery commits.
+	listener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		log.Printf("Listen: %v", err)
+		return
+	}
+	startupCtx, startupCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	coverage, err := recovery.Start(startupCtx, pool)
+	startupCancel()
+	if err != nil {
+		_ = listener.Close()
+		log.Printf("Recovery: %v", err)
+		return
+	}
+	defer coverage.Close()
+
 	// Start server in a goroutine so we can listen for shutdown signals.
 	go func() {
 		log.Printf("Server starting on port %s", port)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("Server error: %v", err)
 		}
 	}()
@@ -168,7 +186,26 @@ func main() {
 	// Wait for interrupt signal, then drain in-flight requests.
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-	<-sigChan
+	checkpoint := time.NewTicker(recovery.CheckpointInterval)
+	defer checkpoint.Stop()
+	running := true
+	for running {
+		select {
+		case <-sigChan:
+			running = false
+		case <-checkpoint.C:
+			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := coverage.Checkpoint(checkCtx)
+			checkCancel()
+			if err != nil {
+				// Losing the dedicated connection requires a process restart. Do not
+				// continue accepting traffic with an unowned coverage checkpoint.
+				log.Printf("Coverage checkpoint failed: %v", err)
+				running = false
+			}
+		}
+	}
+	coverage.Close()
 
 	log.Println("Shutting down gracefully...")
 
@@ -227,7 +264,8 @@ func readinessHandler(pool *pgxpool.Pool) http.HandlerFunc {
 		defer cancel()
 
 		w.Header().Set("Content-Type", "application/json")
-		if err := pool.Ping(ctx); err != nil {
+		var ready bool
+		if err := pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready); err != nil || !ready {
 			log.Printf("readiness check failed: %v", err)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			if encErr := json.NewEncoder(w).Encode(map[string]string{

@@ -8,6 +8,7 @@ type Props = {
 
 const LABELS: Record<MonitorStatus, string> = {
   active: 'Active',
+  unknown: 'Unknown',
   down: 'Down',
   pending: 'Pending',
   paused: 'Paused',

@@ -10,12 +10,15 @@ const (
 )
 
 const (
-	MonitorEventFirstPing = "first_ping"
-	MonitorEventDown      = "down"
-	MonitorEventRecovery  = "recovery"
+	MonitorEventMonitoringGap     = "monitoring_gap"
+	MonitorEventMonitoringResumed = "monitoring_resumed"
+	MonitorEventFirstPing         = "first_ping"
+	MonitorEventDown              = "down"
+	MonitorEventRecovery          = "recovery"
 )
 
 const (
-	AlertTypeDown     = "down"
-	AlertTypeRecovery = "recovery"
+	AlertTypeMonitoringGap = "monitoring_gap"
+	AlertTypeDown          = "down"
+	AlertTypeRecovery      = "recovery"
 )

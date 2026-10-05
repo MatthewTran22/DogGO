@@ -484,3 +484,5 @@ func TestNewAlertContext_SlackFields(t *testing.T) {
 	assert.Equal(t, "C01234ABCDE", ac.SlackChannelID)
 	assert.Equal(t, "encrypted-token", ac.SlackBotToken)
 }
+
+func (m *mockSMTPAlerter) SendMonitoringGapAlert(_ context.Context, _, _ string) error { return nil }

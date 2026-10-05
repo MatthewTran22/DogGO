@@ -54,6 +54,7 @@ func NewAlertContext(info NotificationInfoLike) AlertContext {
 
 // channelAlerter dispatches alerts via a specific notification channel.
 type channelAlerter interface {
+	SendMonitoringGap(ctx context.Context, ac AlertContext) error
 	SendDown(ctx context.Context, ac AlertContext) error
 	SendRecovery(ctx context.Context, ac AlertContext) error
 	Enabled(ac AlertContext) bool
@@ -151,4 +152,23 @@ func (s *NotificationService) SendDownAlert(ctx context.Context, ac AlertContext
 // skipping any in completed. Returns newly succeeded channel names and any errors.
 func (s *NotificationService) SendRecoveryAlert(ctx context.Context, ac AlertContext, completed map[string]bool) ([]string, error) {
 	return s.dispatch(ctx, ac, "recovery", channelAlerter.SendRecovery, completed)
+}
+
+// SendMonitoringGapAlert reports missing coverage without asserting failure or recovery.
+func (s *NotificationService) SendMonitoringGapAlert(ctx context.Context, ac AlertContext, completed map[string]bool) ([]string, error) {
+	return s.dispatch(ctx, ac, "monitoring_gap", channelAlerter.SendMonitoringGap, completed)
+}
+func (s smtpChannel) SendMonitoringGap(ctx context.Context, ac AlertContext) error {
+	return s.a.SendMonitoringGapAlert(ctx, ac.MonitorName, ac.Email)
+}
+func (d discordChannel) SendMonitoringGap(ctx context.Context, ac AlertContext) error {
+	return d.a.send(ctx, ac.DiscordUserID, ac.DiscordChannelID, gapMessage(ac.MonitorName))
+}
+func (s slackChannel) SendMonitoringGap(ctx context.Context, ac AlertContext) error {
+	return s.a.send(ctx, ac.SlackChannelID, ac.SlackBotToken, gapMessage(ac.MonitorName))
+}
+
+func gapMessage(name string) string {
+	return "DogGO monitoring gap: " + name + ". DogGO was unavailable and pings may have been missed. " +
+		"This does not mean your service failed. Check the dashboard for current status and coverage details."
 }

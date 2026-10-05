@@ -9,7 +9,7 @@ SET status = 'processing',
     processed_at = now()
 WHERE id IN (
     SELECT id FROM alert_queue
-    WHERE status = 'pending'
+    WHERE status = 'pending' AND monitoring_is_ready()
     ORDER BY created_at ASC
     LIMIT @batch_size
     FOR UPDATE SKIP LOCKED
@@ -68,7 +68,7 @@ SET status = 'pending',
     processed_at = NULL
 WHERE id IN (
     SELECT id FROM alert_queue
-    WHERE status = 'processing'
+    WHERE status = 'processing' AND monitoring_is_ready()
       AND processed_at < now() - interval '5 minutes'
       AND retry_count < max_retries
     FOR UPDATE SKIP LOCKED
@@ -83,7 +83,7 @@ WITH moved AS (
     DELETE FROM alert_queue
     WHERE id IN (
         SELECT id FROM alert_queue
-        WHERE status = 'processing'
+        WHERE status = 'processing' AND monitoring_is_ready()
           AND processed_at < now() - interval '5 minutes'
           AND retry_count >= max_retries
         FOR UPDATE SKIP LOCKED

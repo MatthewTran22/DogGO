@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"watchemgo/db/sqlc"
 	"watchemgo/metrics"
@@ -62,6 +63,11 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "monitor not found", http.StatusNotFound)
 		return
 	}
+	var databaseErr *pgconn.PgError
+	if errors.As(err, &databaseErr) && databaseErr.Code == "55000" {
+		http.Error(w, "monitoring recovery in progress", http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		log.Printf("heartbeat record failed: %v", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -74,7 +80,9 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 	case sqlc.MonitorStatusPending:
 		h.logMonitorEvent(row.ID, sqlc.MonitorEventFirstPing)
 	case sqlc.MonitorStatusDown:
-		h.logMonitorEvent(row.ID, sqlc.MonitorEventRecovery)
+		if row.Status == sqlc.MonitorStatusActive {
+			h.logMonitorEvent(row.ID, sqlc.MonitorEventRecovery)
+		}
 	case sqlc.MonitorStatusActive, sqlc.MonitorStatusPaused:
 		// No transition: active heartbeats keep status active; paused monitors
 		// stay paused (RecordHeartbeat preserves both). Nothing to log.

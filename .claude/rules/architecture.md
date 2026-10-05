@@ -129,3 +129,14 @@
 - **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
 - **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)
 - **grafana** — dashboards (port 3000 external, only on deploy_monitoring VMs)
+
+## VM Recovery and Coverage Gaps
+- Migration 000014 adds `monitoring_runtime`, `monitoring_gaps`, and nullable per-monitor coverage fields. See `docs/design/vm-recovery.md` for the full contract.
+- `recovery.Manager` owns a dedicated session advisory lock (one API per database), checkpoints every 5s, and reconciles on API restart or a missed 15s lease. The database boot timestamp invalidates old readiness immediately after PostgreSQL restart.
+- Heartbeat, stale and dequeue queries coordinate through a shared runtime row lock; recovery holds the exclusive lock. Workers cannot process before reconciliation commits.
+- Preserve stored status and actual ping/deadline timestamps. Public status becomes `unknown` when an active monitor has an expired original deadline and unresolved gap fields. Stale checks exclude such monitors. Fresh heartbeats clear coverage, never fabricate service recovery, and cannot rewind newer evidence.
+- Gap events, gap flags and gap notices commit together. `monitoring_resumed` is also atomic with the fresh heartbeat; existing first_ping/down/recovery event writes otherwise retain their best-effort pattern.
+- New constants/check constraints: event types `monitoring_gap`, `monitoring_resumed`; alert type `monitoring_gap`. Public `unknown` is derived, not a new stored monitor status.
+- Per-monitor gap bounds may span multiple distinct outages while awaiting a ping; UI must not describe the entire span as continuous downtime. Global gaps retain separate intervals.
+- Existing deployment restarts all three backend processes together; deploy frontend too for new status/events. Do not roll back to pre-000014 workers against the new schema. No new environment variables or services.
+- Automatic unresolved-gap escalation remains off pending product policy. Recovery assumes persistent PostgreSQL storage and does not capture requests during downtime.

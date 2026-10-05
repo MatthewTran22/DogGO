@@ -174,3 +174,18 @@ describe('MonitorEvents unified page', () => {
     await waitFor(() => expect(setAccess).toHaveBeenCalledWith('m1', false))
   })
 })
+
+it('shows lost coverage on the unified public monitor page', async () => {
+  vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'not authenticated'))
+  vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue({
+    ...page,
+    status: 'unknown',
+    monitoring_gap_started_at: '2026-09-30T18:00:00Z',
+    monitoring_gap_ended_at: '2026-09-30T18:30:00Z',
+  })
+  mockEmptyEvents()
+  const { findByText, queryByText } = renderPage()
+  expect(await findByText('Unknown')).toBeInTheDocument()
+  expect(await findByText(/one or more monitoring gaps/)).toBeInTheDocument()
+  expect(queryByText('Public access')).not.toBeInTheDocument()
+})
