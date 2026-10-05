@@ -53,6 +53,7 @@ func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
 	ctx := context.Background()
 	first, err := recovery.Start(ctx, pool)
 	require.NoError(t, err)
+	t.Cleanup(first.Close)
 	user := createTestUser(t, q, "matrix@example.com")
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	gapStart := now.Add(-30 * time.Minute)
@@ -84,6 +85,7 @@ func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
 	require.Empty(t, stale)
 	second, err := recovery.Start(ctx, pool)
 	require.NoError(t, err)
+	t.Cleanup(second.Close)
 	defer second.Close()
 	for i, tc := range cases {
 		got, err := q.GetMonitorByID(ctx, ids[i].ID)
@@ -158,6 +160,7 @@ func TestRepeatedRestartsPreserveSeparateGaps(t *testing.T) {
 	ctx := context.Background()
 	first, err := recovery.Start(ctx, pool)
 	require.NoError(t, err)
+	t.Cleanup(first.Close)
 	user := createTestUser(t, q, "repeated@example.com")
 	monitor := createTestMonitor(t, q, user.ID, "six-hour")
 	_, err = pool.Exec(ctx, "UPDATE monitors SET status='active',last_ping_at=now()-interval '3 hours',trigger_at=now()+interval '3 hours',interval_sec=21600,grace_period=0 WHERE id=$1", monitor.ID)
@@ -167,7 +170,10 @@ func TestRepeatedRestartsPreserveSeparateGaps(t *testing.T) {
 	first.Close()
 	second, err := recovery.Start(ctx, pool)
 	require.NoError(t, err)
+	t.Cleanup(second.Close)
 	before, err := q.GetMonitorByID(ctx, monitor.ID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "UPDATE monitors SET monitoring_gap_started_at=now()-interval '8 hours', monitoring_gap_ended_at=now()-interval '7 hours' WHERE id=$1", monitor.ID)
 	require.NoError(t, err)
 	second.Close()
 	third, err := recovery.Start(ctx, pool)
@@ -175,11 +181,72 @@ func TestRepeatedRestartsPreserveSeparateGaps(t *testing.T) {
 	defer third.Close()
 	after, err := q.GetMonitorByID(ctx, monitor.ID)
 	require.NoError(t, err)
-	require.Equal(t, before.MonitoringGapStartedAt, after.MonitoringGapStartedAt)
+	require.True(t, after.MonitoringGapStartedAt.Time.Before(before.MonitoringGapStartedAt.Time))
 	require.True(t, after.MonitoringGapEndedAt.Time.After(before.MonitoringGapEndedAt.Time))
 	require.Equal(t, before.LastPingAt, after.LastPingAt)
 	require.Equal(t, before.TriggerAt, after.TriggerAt)
+	stale, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+	require.NoError(t, err)
+	require.Empty(t, stale, "another deployment must restart the full observation window")
 	var separate bool
 	require.NoError(t, pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM monitoring_gaps)=2 AND (SELECT started_at FROM monitoring_gaps ORDER BY id DESC LIMIT 1) > (SELECT ended_at FROM monitoring_gaps ORDER BY id LIMIT 1)").Scan(&separate))
 	require.True(t, separate)
+}
+
+// Unknown must expire only after an entire observable heartbeat window, using
+// the same capped grace as normal monitoring. LastPingAt remains real evidence.
+func TestRecoveryWindowExpiresIntoOneDownAlert(t *testing.T) {
+	for _, tc := range []struct {
+		name                    string
+		interval, grace, window int
+	}{
+		{"ordinary grace", 60, 3, 240},
+		{"six hours with capped grace", 21600, 3, 25200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, pool := testSetup(t)
+			ctx := context.Background()
+			user := createTestUser(t, q, "bounded-gap@example.com")
+			m := createTestMonitor(t, q, user.ID, tc.name)
+			lastPing := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Microsecond)
+			_, err := pool.Exec(ctx, `UPDATE monitors SET status='active', interval_sec=$2, grace_period=$3,
+      last_ping_at=$4, trigger_at=now()-interval '12 hours',
+      monitoring_gap_started_at=now()-interval '13 hours',
+      monitoring_gap_ended_at=now()-make_interval(secs => $5::int)+interval '10 seconds' WHERE id=$1`, m.ID, tc.interval, tc.grace, lastPing, tc.window)
+			require.NoError(t, err)
+			stale, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+			require.NoError(t, err)
+			require.Empty(t, stale, "grace after recovery is still in progress")
+			_, err = pool.Exec(ctx, `UPDATE monitors SET monitoring_gap_ended_at=now()-make_interval(secs => $2::int)-interval '1 second' WHERE id=$1`, m.ID, tc.window)
+			require.NoError(t, err)
+			stale, err = q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+			require.NoError(t, err)
+			require.Len(t, stale, 1, "a full observed window without pings must become down")
+			got, err := q.GetMonitorByID(ctx, m.ID)
+			require.NoError(t, err)
+			require.Equal(t, "down", got.Status)
+			require.True(t, lastPing.Equal(got.LastPingAt.Time), "recovery timeout must not manufacture a ping")
+			stale, err = q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+			require.NoError(t, err)
+			require.Empty(t, stale)
+			var alerts int
+			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE monitor_id=$1 AND alert_type='down'", m.ID).Scan(&alerts))
+			require.Equal(t, 1, alerts)
+			// An old request received before recovery cannot undo the new down state.
+			_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: got.MonitoringGapEndedAt.Time.Add(-time.Second)})
+			require.NoError(t, err)
+			got, err = q.GetMonitorByID(ctx, m.ID)
+			require.NoError(t, err)
+			require.Equal(t, "down", got.Status)
+			// A real new ping resolves both the uncertainty and confirmed down state.
+			_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: time.Now()})
+			require.NoError(t, err)
+			got, err = q.GetMonitorByID(ctx, m.ID)
+			require.NoError(t, err)
+			require.Equal(t, "active", got.Status)
+			require.False(t, got.MonitoringGapStartedAt.Valid)
+			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE monitor_id=$1 AND alert_type='recovery'", m.ID).Scan(&alerts))
+			require.Equal(t, 1, alerts)
+		})
+	}
 }

@@ -21,8 +21,8 @@ export default function CoverageGapNotice({ monitor, multiple = false }: { monit
       {' '}and{' '}
       <time dateTime={monitor.monitoring_gap_ended_at}>{new Date(monitor.monitoring_gap_ended_at).toLocaleString()}</time>.
       {' '}Pings may be missing. {multiple
-        ? 'Affected monitors are waiting for fresh pings; their original deadlines are unchanged.'
-        : 'Waiting for a fresh ping; the original deadline is unchanged.'}
+        ? 'Affected monitors are waiting for fresh pings. A monitor becomes Down if no ping arrives within its interval plus grace after recovery.'
+        : 'Waiting for a fresh ping. This monitor becomes Down if no ping arrives within its interval plus grace after recovery.'}
     </div>
   )
 }

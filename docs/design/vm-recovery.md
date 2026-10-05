@@ -1,6 +1,6 @@
 # VM outage recovery
 
-DogGO now keeps its own coverage history separately from client heartbeat evidence. This implements the approved [visual design](vm-recovery.pdf). It assumes PostgreSQL's volume survives the restart; it cannot recover requests that never reached the VM or data from a lost disk.
+DogGO now keeps its own coverage history separately from client heartbeat evidence. This implements the approved [visual design](vm-recovery.pdf), with the subsequently approved bounded recovery timeout described below. It assumes PostgreSQL's volume survives the restart; it cannot recover requests that never reached the VM or data from a lost disk.
 
 ## Restart sequence
 
@@ -13,11 +13,11 @@ Heartbeats and worker queries acquire the runtime row's shared lock before chang
 
 ## Monitor behavior
 
-- Keep `last_ping_at`, `trigger_at`, and confirmed down/pending/paused states. No extra six-hour interval is granted after a blackout.
+- Keep `last_ping_at`, `trigger_at`, and confirmed down/pending/paused states. For affected monitors, use the latest recovery timestamp as the timeout baseline without fabricating a heartbeat.
 - Active monitors whose deadline is at or after the gap boundary receive separate coverage fields. A deadline before the gap remains eligible for ordinary stale detection.
-- Before an affected deadline expires, the API still reports `active` with a coverage notice. After expiry it reports `unknown`. Storage retains the previous confirmed status; stale checking excludes unresolved gaps.
+- Before an affected deadline expires, the API still reports `active` with a coverage notice. After expiry it reports `unknown`. Storage retains the previous confirmed status until a fresh ping or until one full observable interval plus configured grace elapses after recovery. At that point stale checking marks it down and queues the normal down alert.
 - A fresh accepted heartbeat clears unresolved coverage and records `monitoring_resumed`. It does not create a fake down/recovery pair. A previously confirmed down monitor still recovers normally on a newer heartbeat.
-- Older concurrent requests never rewind evidence. Requests received before the gap ends cannot clear that gap. The heartbeat protocol remains receipt-time based: it does not accept client-supplied event timestamps or promise to reconstruct missed cron runs.
+- Older concurrent requests never rewind evidence. Requests received before the gap ends cannot clear that gap or revive a monitor that timed out after recovery. The heartbeat protocol remains receipt-time based: it does not accept client-supplied event timestamps or promise to reconstruct missed cron runs.
 - Each restart has its own `monitoring_gaps` row. Monitor gap fields span unresolved uncertainty, potentially containing several separate outages. They do not assert continuous downtime. Historical gap/resumption events remain after current uncertainty clears.
 
 ## Notifications and unresolved policy
@@ -26,7 +26,9 @@ Send one `monitoring_gap` notice per affected monitor per detected gap using exi
 
 Delivery retains the existing retry and per-channel completion behavior. A process crash after sending but before recording completion can still produce duplicate external delivery; this is not an exactly-once delivery guarantee.
 
-An unresolved gap stays visible until fresh evidence arrives. Automatic reminders/escalation remain deliberately disabled pending a product policy. This can leave a monitor unknown indefinitely; the initial coverage notification and dashboard notice make the missing evidence explicit.
+An affected monitor has a bounded observation window: `monitoring_gap_ended_at + interval_sec + min(interval_sec * grace_period, 3600 seconds)`. The existing grace cap remains in force. A fresh ping before expiry clears coverage and returns to ordinary timing; no ping before expiry causes a normal down alert. Coverage history/fields remain until a fresh ping, even after the service is confirmed down. Editing the interval or grace applies those current settings to the same recovery timestamp.
+
+A normal deployment restart also records a conservative gap, including a short graceful restart. It does not instantly make every monitor unknown: original deadlines still determine active versus unknown before a worker confirms down. Every new gap restarts the observation window; repeated deployments can postpone down detection. This is the intentional conservative policy, not an exactly-once or zero-downtime deployment guarantee.
 
 ## Deployment and limits
 
@@ -40,6 +42,6 @@ Do not roll back to old worker/API images against this migrated schema: old work
 
 `tests/recovery/run.py` runs the real API, both workers, PostgreSQL 17, and a local SMTP capture service in an isolated Docker project. It really stops and restarts the application processes and database. A thirty-minute outage is modeled by aging saved fixture timestamps, rather than sleeping for thirty minutes.
 
-It verifies workers before the API, unchanged timestamps and six-hour deadline, unknown state, preserved down/paused/pending states and pre-gap alerts, honest notifications, fresh-ping resumption, subsequent genuine down/recovery, and concurrent pings across repeated restart. Go database tests also cover lease/owner/boot identity, timestamp ordering, and separate historical gap records. Frontend tests cover gap visibility and truthful wording for multiple outages.
+It verifies workers before the API, unchanged timestamps and six-hour deadline, unknown state, preserved down/paused/pending states and pre-gap alerts, honest notifications, fresh-ping resumption, subsequent genuine down/recovery, and concurrent pings across repeated restart. The E2E also recreates the API container against the existing database and observes a real 20-second post-recovery window expiring into down and recovery email. Go database tests also cover lease/owner/boot identity, timestamp ordering, capped grace, repeated-deployment windows, and separate historical gap records. Frontend tests cover gap visibility and truthful wording for multiple outages.
 
 Rebased on staging public monitor sharing: the unified owner/public monitor page reports the same coverage fields and unknown status. Sharing authorization and the explicit minimal public response remain intact. Recovery uses migration 000014 after staging's public-access migration 000013.

@@ -160,8 +160,8 @@ def main():
     # newer ping, keep the six-hour deadline, and retain earlier gap records.
     compose('stop','api')
     assert sql('SELECT monitoring_is_ready();') == 'f'
-    compose('up','-d','api')
-    eventually('second restart ready',lambda: request('/health/ready')['status']=='ok')
+    compose('up','-d','--force-recreate','api')
+    eventually('deployment container replacement ready',lambda: request('/health/ready')['status']=='ok')
     assert sql('SELECT count(*) FROM monitoring_gaps;') == '2'
     assert request('/api/servers/'+six['id'])['status']=='active'
     assert json.loads(sql(f"SELECT row_to_json(m) FROM monitors m WHERE id='{six['id']}';"))['trigger_at']==six['trigger_at']
@@ -172,6 +172,25 @@ def main():
     assert request('/api/servers/'+missed['id'])['monitoring_gap_started_at'] is None
     checks.append('repeated restart and concurrent fresh pings preserve deadlines and resolve coverage')
     print('PASS:',checks[-1],flush=True)
+    # Observe a real, bounded post-recovery window without changing its clock.
+    sql(f"UPDATE monitors SET interval_sec=10,grace_period=1 WHERE id='{missed['id']}';")
+    assert request('/api/heartbeat',key=missed['api_key'])['status']=='active'
+    actual_ping=request('/api/servers/'+missed['id'])['last_ping_at']
+    previous_downs=sum('missed is DOWN' in m for m in messages())
+    previous_recoveries=sum('Recovery: missed is back online' in m for m in messages())
+    compose('stop','api','stalechecker','alertworker')
+    time.sleep(21)
+    compose('up','-d','api','stalechecker','alertworker')
+    eventually('bounded recovery API ready',lambda: request('/health/ready')['status']=='ok')
+    got=request('/api/servers/'+missed['id'])
+    assert got['status']=='unknown'
+    assert got['last_ping_at']==actual_ping
+    eventually('full recovery interval plus grace without a ping becomes down',lambda: request('/api/servers/'+missed['id'])['status']=='down')
+    assert request('/api/servers/'+missed['id'])['last_ping_at']==actual_ping
+    eventually('recovery timeout sends a real down notice',lambda:sum('missed is DOWN' in m for m in messages())==previous_downs+1)
+    assert request('/api/heartbeat',key=missed['api_key'])['status']=='active'
+    eventually('fresh ping after recovery timeout sends a real recovery notice',lambda:sum('Recovery: missed is back online' in m for m in messages())==previous_recoveries+1)
+    assert request('/api/servers/'+missed['id'])['monitoring_gap_started_at'] is None
     print(json.dumps({'result':'PASS','checks':checks,'modeled_outage_minutes':30,'real_database_restart':True},indent=2),flush=True)
 
 if __name__=='__main__':

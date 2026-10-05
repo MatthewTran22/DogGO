@@ -87,4 +87,4 @@ Detailed project knowledge is split across rule files that Claude loads automati
 
 ## Recovery E2E tests
 
-Use only disposable local data: `docker compose -f tests/recovery/compose.yml build api`, then `python3 tests/recovery/run.py`. The test stops/restarts its own API/workers/PostgreSQL and captures email locally; `--keep` retains the stack for inspection. See `tests/recovery/README.md`. Explicit `DATABASE_URL` in Go system tests must identify an isolated test database; unavailable configured databases fail instead of silently skipping.
+Use only disposable local data: `docker compose -f tests/recovery/compose.yml build api`, then `python3 tests/recovery/run.py`. The test stops/restarts its own API/workers/PostgreSQL, recreates the API as a deployment, verifies the bounded recovery timeout, and captures email locally; `--keep` retains the stack for inspection. See `tests/recovery/README.md`. Explicit `DATABASE_URL` in Go system tests must identify an isolated test database; unavailable configured databases fail instead of silently skipping.

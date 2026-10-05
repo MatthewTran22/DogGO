@@ -11,7 +11,7 @@ python3 tests/recovery/run.py
 
 Build only `api`: all three application services use the same image. Concurrent exports of that image from three Compose build targets can conflict.
 
-The harness really restarts PostgreSQL and all application processes. It models 30 minutes elapsed using aged database fixtures; it does not wait 30 minutes. It verifies HTTP responses, durable state, event history and actual SMTP messages captured locally. It never sends mail externally.
+The harness really restarts PostgreSQL and all application processes. It models 30 minutes elapsed using aged database fixtures; it does not wait 30 minutes. It verifies HTTP responses, durable state, deployment container replacement, event history and actual SMTP messages captured locally. A final scenario waits through a real 20-second recovery observation window and checks Unknown → Down → Active plus down/recovery emails. It never sends mail externally.
 
 The default removes the test stack and its volume on exit. `--keep` retains them for debugging. Before rerunning against a retained stack, remove only these disposable resources:
 

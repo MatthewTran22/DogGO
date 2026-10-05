@@ -113,13 +113,14 @@ WITH marked AS (
         SELECT id FROM monitors
         WHERE status = 'active'
           AND monitoring_is_ready()
-          AND monitoring_gap_started_at IS NULL
-          AND trigger_at IS NOT NULL
-          AND trigger_at < now()
+          -- After a gap, require one full interval plus normal capped grace
+          -- of observable time. Preserve the real last ping and its deadline.
+          AND COALESCE(monitoring_gap_ended_at + make_interval(secs => interval_sec + LEAST(interval_sec * grace_period, 3600)), trigger_at) < now()
         FOR UPDATE SKIP LOCKED
         LIMIT $1
     ) stale
-    WHERE m.id = stale.id AND m.trigger_at < now() AND m.monitoring_gap_started_at IS NULL
+    WHERE m.id = stale.id AND m.status = 'active'
+      AND COALESCE(m.monitoring_gap_ended_at + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600)), m.trigger_at) < now()
     RETURNING m.id, m.name
 ),
 enqueued AS (
@@ -651,7 +652,8 @@ updated AS (
     SET last_ping_at = GREATEST(m.last_ping_at, $2::timestamptz),
         monitoring_gap_started_at = CASE WHEN $2::timestamptz >= m.monitoring_gap_ended_at THEN NULL ELSE m.monitoring_gap_started_at END,
         monitoring_gap_ended_at = CASE WHEN $2::timestamptz >= m.monitoring_gap_ended_at THEN NULL ELSE m.monitoring_gap_ended_at END,
-        status = CASE WHEN m.status IN ('pending', 'down') AND (m.last_ping_at IS NULL OR $2::timestamptz > m.last_ping_at) THEN 'active' ELSE m.status END,
+        status = CASE WHEN m.status IN ('pending', 'down') AND (m.last_ping_at IS NULL OR $2::timestamptz > m.last_ping_at)
+            AND (m.monitoring_gap_ended_at IS NULL OR $2::timestamptz >= m.monitoring_gap_ended_at) THEN 'active' ELSE m.status END,
         trigger_at = GREATEST(m.last_ping_at, $2::timestamptz) + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600))
     FROM previous
     WHERE m.id = previous.id
