@@ -244,15 +244,15 @@ type GetMonitorPageParams struct {
 }
 
 type GetMonitorPageRow struct {
-	ID                     uuid.UUID          `json:"id"`
-	Name                   string             `json:"name"`
-	Status                 string             `json:"status"`
-	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
+	ID         uuid.UUID          `json:"id"`
+	Name       string             `json:"name"`
+	Status     string             `json:"status"`
+	LastPingAt pgtype.Timestamptz `json:"last_ping_at"`
 	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
 	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
 	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
-	ObservedAt             time.Time          `json:"observed_at"`
-	IsOwner                pgtype.Bool        `json:"is_owner"`
+	ObservedAt time.Time          `json:"observed_at"`
+	IsOwner    pgtype.Bool        `json:"is_owner"`
 }
 
 // Resolves the unified monitor page for an optional viewer. Owners can always
@@ -393,27 +393,27 @@ type ListMonitorsByUserIDByCreatedParams struct {
 }
 
 type ListMonitorsByUserIDByCreatedRow struct {
-	ID                     uuid.UUID          `json:"id"`
-	ApiKey                 uuid.UUID          `json:"api_key"`
-	UserID                 uuid.UUID          `json:"user_id"`
-	Name                   string             `json:"name"`
-	IntervalSec            int32              `json:"interval_sec"`
-	GracePeriod            int32              `json:"grace_period"`
-	Status                 string             `json:"status"`
-	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt              time.Time          `json:"created_at"`
-	NotifyEmail            bool               `json:"notify_email"`
-	NotifyDiscord          bool               `json:"notify_discord"`
-	DiscordChannelID       pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack            bool               `json:"notify_slack"`
-	SlackChannelID         pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID       pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
-	IsPublic               bool               `json:"is_public"`
+	ID                 uuid.UUID          `json:"id"`
+	ApiKey             uuid.UUID          `json:"api_key"`
+	UserID             uuid.UUID          `json:"user_id"`
+	Name               string             `json:"name"`
+	IntervalSec        int32              `json:"interval_sec"`
+	GracePeriod        int32              `json:"grace_period"`
+	Status             string             `json:"status"`
+	LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt          time.Time          `json:"created_at"`
+	NotifyEmail        bool               `json:"notify_email"`
+	NotifyDiscord      bool               `json:"notify_discord"`
+	DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack        bool               `json:"notify_slack"`
+	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
+	TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic           bool               `json:"is_public"`
 	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
 	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
-	SlackWorkspaceName     pgtype.Text        `json:"slack_workspace_name"`
-	TotalCount             int64              `json:"total_count"`
+	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
+	TotalCount         int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMonitorsByUserIDByCreatedParams) ([]ListMonitorsByUserIDByCreatedRow, error) {
@@ -481,27 +481,27 @@ type ListMonitorsByUserIDByNameParams struct {
 }
 
 type ListMonitorsByUserIDByNameRow struct {
-	ID                     uuid.UUID          `json:"id"`
-	ApiKey                 uuid.UUID          `json:"api_key"`
-	UserID                 uuid.UUID          `json:"user_id"`
-	Name                   string             `json:"name"`
-	IntervalSec            int32              `json:"interval_sec"`
-	GracePeriod            int32              `json:"grace_period"`
-	Status                 string             `json:"status"`
-	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt              time.Time          `json:"created_at"`
-	NotifyEmail            bool               `json:"notify_email"`
-	NotifyDiscord          bool               `json:"notify_discord"`
-	DiscordChannelID       pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack            bool               `json:"notify_slack"`
-	SlackChannelID         pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID       pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
-	IsPublic               bool               `json:"is_public"`
+	ID                 uuid.UUID          `json:"id"`
+	ApiKey             uuid.UUID          `json:"api_key"`
+	UserID             uuid.UUID          `json:"user_id"`
+	Name               string             `json:"name"`
+	IntervalSec        int32              `json:"interval_sec"`
+	GracePeriod        int32              `json:"grace_period"`
+	Status             string             `json:"status"`
+	LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt          time.Time          `json:"created_at"`
+	NotifyEmail        bool               `json:"notify_email"`
+	NotifyDiscord      bool               `json:"notify_discord"`
+	DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack        bool               `json:"notify_slack"`
+	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
+	TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic           bool               `json:"is_public"`
 	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
 	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
-	SlackWorkspaceName     pgtype.Text        `json:"slack_workspace_name"`
-	TotalCount             int64              `json:"total_count"`
+	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
+	TotalCount         int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonitorsByUserIDByNameParams) ([]ListMonitorsByUserIDByNameRow, error) {
@@ -569,27 +569,27 @@ type ListMonitorsByUserIDByStatusParams struct {
 }
 
 type ListMonitorsByUserIDByStatusRow struct {
-	ID                     uuid.UUID          `json:"id"`
-	ApiKey                 uuid.UUID          `json:"api_key"`
-	UserID                 uuid.UUID          `json:"user_id"`
-	Name                   string             `json:"name"`
-	IntervalSec            int32              `json:"interval_sec"`
-	GracePeriod            int32              `json:"grace_period"`
-	Status                 string             `json:"status"`
-	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt              time.Time          `json:"created_at"`
-	NotifyEmail            bool               `json:"notify_email"`
-	NotifyDiscord          bool               `json:"notify_discord"`
-	DiscordChannelID       pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack            bool               `json:"notify_slack"`
-	SlackChannelID         pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID       pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
-	IsPublic               bool               `json:"is_public"`
+	ID                 uuid.UUID          `json:"id"`
+	ApiKey             uuid.UUID          `json:"api_key"`
+	UserID             uuid.UUID          `json:"user_id"`
+	Name               string             `json:"name"`
+	IntervalSec        int32              `json:"interval_sec"`
+	GracePeriod        int32              `json:"grace_period"`
+	Status             string             `json:"status"`
+	LastPingAt         pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt          time.Time          `json:"created_at"`
+	NotifyEmail        bool               `json:"notify_email"`
+	NotifyDiscord      bool               `json:"notify_discord"`
+	DiscordChannelID   pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack        bool               `json:"notify_slack"`
+	SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
+	TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic           bool               `json:"is_public"`
 	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
 	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
-	SlackWorkspaceName     pgtype.Text        `json:"slack_workspace_name"`
-	TotalCount             int64              `json:"total_count"`
+	SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
+	TotalCount         int64              `json:"total_count"`
 }
 
 func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMonitorsByUserIDByStatusParams) ([]ListMonitorsByUserIDByStatusRow, error) {

@@ -38,23 +38,23 @@ type AlertQueue struct {
 }
 
 type Monitor struct {
-	ID                     uuid.UUID          `json:"id"`
-	ApiKey                 uuid.UUID          `json:"api_key"`
-	UserID                 uuid.UUID          `json:"user_id"`
-	Name                   string             `json:"name"`
-	IntervalSec            int32              `json:"interval_sec"`
-	GracePeriod            int32              `json:"grace_period"`
-	Status                 string             `json:"status"`
-	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt              time.Time          `json:"created_at"`
-	NotifyEmail            bool               `json:"notify_email"`
-	NotifyDiscord          bool               `json:"notify_discord"`
-	DiscordChannelID       pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack            bool               `json:"notify_slack"`
-	SlackChannelID         pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID       pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
-	IsPublic               bool               `json:"is_public"`
+	ID               uuid.UUID          `json:"id"`
+	ApiKey           uuid.UUID          `json:"api_key"`
+	UserID           uuid.UUID          `json:"user_id"`
+	Name             string             `json:"name"`
+	IntervalSec      int32              `json:"interval_sec"`
+	GracePeriod      int32              `json:"grace_period"`
+	Status           string             `json:"status"`
+	LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt        time.Time          `json:"created_at"`
+	NotifyEmail      bool               `json:"notify_email"`
+	NotifyDiscord    bool               `json:"notify_discord"`
+	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack      bool               `json:"notify_slack"`
+	SlackChannelID   pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID pgtype.Text        `json:"slack_workspace_id"`
+	TriggerAt        pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic         bool               `json:"is_public"`
 	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
 	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
 }
