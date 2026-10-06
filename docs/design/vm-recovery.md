@@ -1,6 +1,6 @@
 # VM outage recovery
 
-DogGO now keeps its own coverage history separately from client heartbeat evidence. This implements the approved [visual design](vm-recovery.pdf), with the subsequently approved bounded recovery timeout described below. It assumes PostgreSQL's volume survives the restart; it cannot recover requests that never reached the VM or data from a lost disk.
+DogGO now keeps its own coverage history separately from client heartbeat evidence. It assumes PostgreSQL's volume survives the restart; it cannot recover requests that never reached the VM or data from a lost disk.
 
 ## Restart sequence
 

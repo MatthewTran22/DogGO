@@ -1,2 +1,0 @@
-# Generated design artifacts are binary, even when their PDF streams are ASCII.
-*.pdf binary
