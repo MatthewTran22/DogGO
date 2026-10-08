@@ -176,8 +176,8 @@ Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/
 
 - **Index:** `(monitor_id, occurred_at DESC)` — matches the per-monitor newest-first read pattern.
 - **Cascade on monitor delete:** events disappear with their monitor (unlike `alert_history`, which deliberately survives).
-- **Producers:** heartbeat handler inserts `first_ping` (on `pending → active`) and `recovery` (on `down → active`); stalechecker batch-inserts `down` rows after marking monitors stale.
-- **Write semantics:** non-transactional with the operation that produced them. If the event insert fails, the heartbeat / status flip is preserved and the failure is logged. Losing a log row is preferable to rolling back the user-visible state change.
+- **Producers:** `RecordHeartbeat` inserts `first_ping` (on `pending → active`) and `recovery` (on `down → active`); stalechecker batch-inserts `down` rows after marking monitors stale.
+- **Write semantics:** heartbeat transition events, the monitor update, and any recovery alert commit in the same `RecordHeartbeat` statement. An event insertion failure rolls everything back for a later retry. Events use the heartbeat receive timestamp. Down-event logging remains best-effort after the stale check commits.
 - **Backfill:** migration 000012 seeds `first_ping` for every existing monitor with `last_ping_at`. No synthetic `down` row for currently-down monitors — `trigger_at` is the stale-check deadline (not the actual transition moment) and `last_ping_at + interval` is also approximate, so seeding either would mislead the analytics page. Pre-existing down monitors get their first event row at the next real recovery or re-down.
 - **Retention:** Cleanup/retention of `monitor_events` is a future concern (tracked separately). Storage scales with state-transition incidents rather than traffic, but a flapping monitor (frequent down↔recovery cycles) will still grow the table over time.
 

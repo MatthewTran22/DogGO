@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"watchemgo/db/sqlc"
-	"watchemgo/metrics"
 )
 
 const (
@@ -27,7 +26,6 @@ const (
 type HeartbeatQuerier interface {
 	GetMonitorStatusByAPIKey(ctx context.Context, apiKey uuid.UUID) (string, error)
 	RecordHeartbeat(ctx context.Context, arg sqlc.RecordHeartbeatParams) (sqlc.RecordHeartbeatRow, error)
-	InsertMonitorEvent(ctx context.Context, arg sqlc.InsertMonitorEventParams) error
 }
 
 // HeartbeatHandler holds dependencies for the heartbeat endpoint.
@@ -74,24 +72,7 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Log the state transition to monitor_events. Best-effort: a failure here
-	// must not roll back the heartbeat. The user-visible status already changed.
-	switch row.PreviousStatus {
-	case sqlc.MonitorStatusPending:
-		h.logMonitorEvent(row.ID, sqlc.MonitorEventFirstPing)
-	case sqlc.MonitorStatusDown:
-		if row.Status == sqlc.MonitorStatusActive {
-			h.logMonitorEvent(row.ID, sqlc.MonitorEventRecovery)
-		}
-	case sqlc.MonitorStatusActive, sqlc.MonitorStatusPaused:
-		// No transition: active heartbeats keep status active; paused monitors
-		// stay paused (RecordHeartbeat preserves both). Nothing to log.
-	default:
-		// Surface unexpected statuses if a new one is added without updating
-		// this switch — silent miss would be worse than a noisy log line.
-		log.Printf("heartbeat: unexpected previous_status %q for monitor %s — no event logged", row.PreviousStatus, row.ID)
-	}
-
+	// RecordHeartbeat commits transition events and recovery alerts atomically.
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status":     row.Status,
 		"monitor_id": row.ID.String(),
@@ -149,22 +130,6 @@ func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context,
 	}
 
 	return sqlc.RecordHeartbeatRow{}, err
-}
-
-// logMonitorEvent inserts a state-transition row into monitor_events with a
-// short, detached timeout. Failures are logged but never propagated — the
-// heartbeat already succeeded and the user-visible status changed; losing a
-// log row is preferable to rolling back the heartbeat.
-func (h *HeartbeatHandler) logMonitorEvent(monitorID uuid.UUID, eventType string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := h.Queries.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
-		MonitorID: monitorID,
-		EventType: eventType,
-	}); err != nil {
-		log.Printf("heartbeat: failed to log %s event for monitor %s: %v", eventType, monitorID, err)
-		metrics.MonitorEventInsertFailedTotal.WithLabelValues(eventType).Inc()
-	}
 }
 
 // parseBearer extracts a UUID from the "Authorization: Bearer <uuid>" header.

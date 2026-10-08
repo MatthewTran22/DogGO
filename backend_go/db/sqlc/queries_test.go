@@ -741,6 +741,12 @@ func TestRecordHeartbeat_ConcurrentRecoveryEnqueuesOnce(t *testing.T) {
 		monitor.ID,
 	).Scan(&recoveryAlerts))
 	assert.Equal(t, 1, recoveryAlerts, "concurrent heartbeats must enqueue one recovery alert")
+	var recoveryEvents int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM monitor_events WHERE monitor_id = $1 AND event_type = 'recovery'",
+		monitor.ID,
+	).Scan(&recoveryEvents))
+	assert.Equal(t, 1, recoveryEvents, "concurrent heartbeats must record one recovery event")
 }
 
 // TestRecordHeartbeat_TriggerAt verifies the trigger_at formula:

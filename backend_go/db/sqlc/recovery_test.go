@@ -238,6 +238,9 @@ func TestRecoveryWindowExpiresIntoOneDownAlert(t *testing.T) {
 			got, err = q.GetMonitorByID(ctx, m.ID)
 			require.NoError(t, err)
 			require.Equal(t, "down", got.Status)
+			var recoveryEvents int
+			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1 AND event_type='recovery'", m.ID).Scan(&recoveryEvents))
+			require.Zero(t, recoveryEvents, "an ignored pre-gap ping must not record a recovery")
 			// A real new ping resolves both the uncertainty and confirmed down state.
 			_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: time.Now()})
 			require.NoError(t, err)
@@ -247,6 +250,65 @@ func TestRecoveryWindowExpiresIntoOneDownAlert(t *testing.T) {
 			require.False(t, got.MonitoringGapStartedAt.Valid)
 			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE monitor_id=$1 AND alert_type='recovery'", m.ID).Scan(&alerts))
 			require.Equal(t, 1, alerts)
+		})
+	}
+}
+
+// An event insertion failure must roll back both heartbeat evidence and alerts.
+func TestHeartbeatTransitionEventIsAtomic(t *testing.T) {
+	for _, previous := range []string{"pending", "down"} {
+		t.Run(previous, func(t *testing.T) {
+			q, pool := testSetup(t)
+			ctx := context.Background()
+			user := createTestUser(t, q, "atomic-event@example.com")
+			monitor := createTestMonitor(t, q, user.ID, "atomic-event")
+			_, err := pool.Exec(ctx, "UPDATE monitors SET status=$2 WHERE id=$1", monitor.ID, previous)
+			require.NoError(t, err)
+			before, err := q.GetMonitorByID(ctx, monitor.ID)
+			require.NoError(t, err)
+			_, err = pool.Exec(ctx, `CREATE FUNCTION reject_transition_event_for_test() RETURNS trigger AS $$
+			BEGIN
+				IF NEW.event_type IN ('first_ping', 'recovery') THEN
+					RAISE EXCEPTION 'simulated event insert failure';
+				END IF;
+				RETURN NEW;
+			END;
+			$$ LANGUAGE plpgsql;
+			CREATE TRIGGER reject_transition_event_for_test BEFORE INSERT ON monitor_events
+			FOR EACH ROW EXECUTE FUNCTION reject_transition_event_for_test();`)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, _ = pool.Exec(context.Background(), "DROP TRIGGER IF EXISTS reject_transition_event_for_test ON monitor_events; DROP FUNCTION IF EXISTS reject_transition_event_for_test()")
+			})
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			params := sqlc.RecordHeartbeatParams{ApiKey: monitor.ApiKey, HeartbeatAt: at}
+			_, err = q.RecordHeartbeat(ctx, params)
+			require.ErrorContains(t, err, "simulated event insert failure")
+			after, err := q.GetMonitorByID(ctx, monitor.ID)
+			require.NoError(t, err)
+			require.Equal(t, before, after, "failed event insert must preserve all monitor evidence")
+			var count int
+			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE monitor_id=$1", monitor.ID).Scan(&count))
+			require.Zero(t, count)
+			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1", monitor.ID).Scan(&count))
+			require.Zero(t, count)
+			_, err = pool.Exec(ctx, "DROP TRIGGER reject_transition_event_for_test ON monitor_events")
+			require.NoError(t, err)
+			_, err = q.RecordHeartbeat(ctx, params)
+			require.NoError(t, err)
+			_, err = q.RecordHeartbeat(ctx, params)
+			require.NoError(t, err, "retrying a committed heartbeat must not duplicate its transition")
+			var event string
+			var occurredAt time.Time
+			require.NoError(t, pool.QueryRow(ctx, "SELECT event_type, occurred_at FROM monitor_events WHERE monitor_id=$1", monitor.ID).Scan(&event, &occurredAt))
+			if previous == "pending" {
+				require.Equal(t, "first_ping", event)
+			} else {
+				require.Equal(t, "recovery", event)
+			}
+			require.True(t, at.Equal(occurredAt))
+			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1", monitor.ID).Scan(&count))
+			require.Equal(t, 1, count)
 		})
 	}
 }

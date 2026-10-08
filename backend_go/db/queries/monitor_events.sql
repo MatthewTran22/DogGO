@@ -22,8 +22,8 @@ ORDER BY e.occurred_at DESC, e.id DESC
 LIMIT @limit_count;
 
 -- name: InsertMonitorEvent :exec
--- Inserts a single event row. Called by the heartbeat handler after a
--- successful state transition (pending→active = first_ping; down→active = recovery).
+-- Inserts a standalone event row. Heartbeat transitions are inserted atomically
+-- inside RecordHeartbeat instead.
 INSERT INTO monitor_events (monitor_id, event_type)
 VALUES ($1, $2);
 

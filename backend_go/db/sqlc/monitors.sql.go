@@ -669,6 +669,13 @@ enqueued AS (
     FROM updated
     WHERE previous_status = 'down' AND status = 'active'
     RETURNING monitor_id
+), transition_events AS (
+    -- Commit state-transition history with the heartbeat and recovery alert.
+    INSERT INTO monitor_events(monitor_id, event_type, occurred_at)
+    SELECT id, CASE previous_status WHEN 'pending' THEN 'first_ping' ELSE 'recovery' END,
+           $2::timestamptz
+    FROM updated
+    WHERE previous_status IN ('pending', 'down') AND status = 'active'
 ), resumed AS (
     INSERT INTO monitor_events(monitor_id,event_type,occurred_at)
     SELECT id,'monitoring_resumed',$2::timestamptz FROM updated

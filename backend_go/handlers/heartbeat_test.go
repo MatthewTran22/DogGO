@@ -272,113 +272,28 @@ func TestPing_ZeroJitterSkipsDelay(t *testing.T) {
 	assert.Less(t, time.Since(start), 50*time.Millisecond, "zero jitter should add no delay")
 }
 
-// --- Monitor event log tests ---
-
-func TestPing_LogsFirstPingEvent_OnPendingToActive(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "pending")
-
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
+// Transition events belong to the RecordHeartbeat transaction; a second write
+// here could duplicate an event or lose it after the heartbeat has committed.
+func TestPing_DoesNotWriteEventsOutsideHeartbeatTransaction(t *testing.T) {
+	for _, previous := range []string{"pending", "down", "active", "paused"} {
+		t.Run(previous, func(t *testing.T) {
+			apiKey := uuid.New()
+			monitor := activeHeartbeatRow(apiKey, previous)
+			if previous == "paused" {
+				monitor.Status = "paused"
+			}
+			mock := &mockHeartbeatQuerier{
+				recordHeartbeatFn: func(context.Context, uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+					return monitor, nil
+				},
+			}
+			w := httptest.NewRecorder()
+			(&HeartbeatHandler{Queries: mock}).Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Len(t, mock.recordedHeartbeats, 1)
+			require.Empty(t, mock.insertedEvents, "event insertion must be atomic inside RecordHeartbeat")
+		})
 	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	require.Len(t, mock.insertedEvents, 1, "exactly one event should be logged for pending→active")
-	assert.Equal(t, monitor.ID, mock.insertedEvents[0].MonitorID)
-	assert.Equal(t, "first_ping", mock.insertedEvents[0].EventType)
-}
-
-func TestPing_LogsRecoveryEvent_OnDownToActive(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "down")
-
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
-	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	require.Len(t, mock.insertedEvents, 1, "exactly one event should be logged for down→active")
-	assert.Equal(t, monitor.ID, mock.insertedEvents[0].MonitorID)
-	assert.Equal(t, "recovery", mock.insertedEvents[0].EventType)
-}
-
-func TestPing_NoEvent_OnActiveToActive(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "active")
-
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
-	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Empty(t, mock.insertedEvents, "no event log row for active→active")
-}
-
-func TestPing_EventLogFailure_StillReturns200(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "pending")
-
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
-		insertMonitorEventFn: func(_ context.Context, _ sqlc.InsertMonitorEventParams) error {
-			return fmt.Errorf("simulated event-log failure")
-		},
-	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code, "heartbeat must succeed even when event-log insert fails")
-	assert.Len(t, mock.insertedEvents, 1, "insert was attempted")
-}
-
-// Event logging must remain bounded after the heartbeat commits.
-func TestPing_EventLogBlocking_DoesNotDeadlockHeartbeat(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "down")
-
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
-		insertMonitorEventFn: func(ctx context.Context, _ sqlc.InsertMonitorEventParams) error {
-			// Block until ctx.Done() — simulates a hung DB. Returns the ctx
-			// error so the handler logs and moves on.
-			<-ctx.Done()
-			return ctx.Err()
-		},
-	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	start := time.Now()
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-	elapsed := time.Since(start)
-
-	assert.Equal(t, http.StatusOK, w.Code, "heartbeat must return 200 even when event-log insert hangs")
-	assert.GreaterOrEqual(t, elapsed, 4*time.Second, "event insert should wait for the configured timeout")
-	assert.Less(t, elapsed, 8*time.Second, "handler latency must be bounded by the event-log WithTimeout")
 }
 
 func TestPing_AtomicRecoveryFailure_SucceedsOnFifthRetry(t *testing.T) {
@@ -410,8 +325,7 @@ func TestPing_AtomicRecoveryFailure_SucceedsOnFifthRetry(t *testing.T) {
 		assert.Equal(t, mock.recordedHeartbeats[0].HeartbeatAt, attempt.HeartbeatAt,
 			"every retry must preserve the original heartbeat receive time")
 	}
-	require.Len(t, mock.insertedEvents, 1)
-	assert.Equal(t, sqlc.MonitorEventRecovery, mock.insertedEvents[0].EventType)
+	require.Empty(t, mock.insertedEvents, "RecordHeartbeat commits the event atomically")
 }
 
 func TestPing_AtomicRecoveryFailure_Returns500AfterFiveRetries(t *testing.T) {
