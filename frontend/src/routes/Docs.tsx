@@ -39,8 +39,6 @@ function Docs() {
           <a href="#quick-reference">Quick reference</a>
           <a href="#heartbeats">Send a heartbeat</a>
           <a href="#retrying">Retry safely</a>
-          <a href="#client-errors">4XX errors</a>
-          <a href="#server-errors">5XX errors</a>
           <a href="#coverage">After an outage</a>
         </nav>
         <main className={styles.article}>
@@ -96,7 +94,6 @@ function Docs() {
           </section>
 
           <section id="client-errors">
-            <h2>4XX errors</h2>
             <p>Repeating an unchanged request usually will not help. Rate limits (429) and request timeouts (408) are exceptions.</p>
             <div className={styles.codes}>
               {clientErrors.map(([title, meaning, action]) => (
@@ -110,7 +107,6 @@ function Docs() {
           </section>
 
           <section id="server-errors">
-            <h2>5XX errors</h2>
             <p>A server error does not mean your monitored job failed. It means you do not have confirmation that DogGO accepted the request.</p>
             <div className={styles.codes}>
               {serverErrors.map(([title, meaning, action]) => (
