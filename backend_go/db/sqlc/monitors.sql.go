@@ -227,10 +227,14 @@ func (q *Queries) GetMonitorByID(ctx context.Context, id uuid.UUID) (Monitor, er
 const getMonitorPage = `-- name: GetMonitorPage :one
 SELECT m.id, m.name, m.status, m.last_ping_at, m.trigger_at,
        m.monitoring_gap_started_at, m.monitoring_gap_ended_at,
+       outage.started_at AS outage_started_at, outage.ended_at AS outage_ended_at,
        now()::timestamptz AS observed_at,
        ($1::uuid IS NOT NULL
         AND m.user_id = $1::uuid) AS is_owner
 FROM monitors m
+LEFT JOIN (
+    SELECT started_at, ended_at FROM monitoring_gaps ORDER BY id DESC LIMIT 1
+) outage ON outage.ended_at > now() - interval '24 hours'
 WHERE m.id = $2
   AND (
     m.is_public
@@ -253,6 +257,8 @@ type GetMonitorPageRow struct {
 	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
 	ObservedAt time.Time          `json:"observed_at"`
 	IsOwner    pgtype.Bool        `json:"is_owner"`
+	OutageStartedAt pgtype.Timestamptz `json:"outage_started_at"`
+	OutageEndedAt pgtype.Timestamptz `json:"outage_ended_at"`
 }
 
 // Resolves the unified monitor page for an optional viewer. Owners can always
@@ -270,6 +276,8 @@ func (q *Queries) GetMonitorPage(ctx context.Context, arg GetMonitorPageParams) 
 		&i.TriggerAt,
 		&i.MonitoringGapStartedAt,
 		&i.MonitoringGapEndedAt,
+		&i.OutageStartedAt,
+		&i.OutageEndedAt,
 		&i.ObservedAt,
 		&i.IsOwner,
 	)

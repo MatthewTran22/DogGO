@@ -145,7 +145,10 @@ function MonitorEvents() {
             ) : null}
           </div>
 
-          <CoverageGapNotice monitor={monitor.data} />
+          <CoverageGapNotice monitor={{
+            monitoring_gap_started_at: monitor.data.outage_started_at,
+            monitoring_gap_ended_at: monitor.data.outage_ended_at,
+          }} />
 
           <dl className={styles.summary}>
             <div className={styles.summaryItem}>

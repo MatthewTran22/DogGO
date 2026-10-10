@@ -10,6 +10,50 @@ import (
 	"watchemgo/recovery"
 )
 
+func TestMonitorPageOutageNoticeSurvivesFreshPingsAndExpires(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+	user := createTestUser(t, q, "outage-notice@example.com")
+	m := createTestMonitor(t, q, user.ID, "public monitor")
+	_, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{ID: m.ID, UserID: user.ID, IsPublic: true})
+	require.NoError(t, err)
+	read := func() sqlc.GetMonitorPageRow {
+		t.Helper()
+		page, err := q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: m.ID})
+		require.NoError(t, err)
+		return page
+	}
+	require.False(t, read().OutageEndedAt.Valid, "no outage must still return the monitor")
+	end := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
+	start := end.Add(-30 * time.Minute)
+	_, err = pool.Exec(ctx, "INSERT INTO monitoring_gaps (started_at, ended_at) VALUES ($1, $2), ($3, $4)", start.Add(-time.Hour), end.Add(-time.Hour), start, end)
+	require.NoError(t, err)
+	for _, status := range []string{"active", "down", "paused", "pending"} {
+		_, err = pool.Exec(ctx, "UPDATE monitors SET status=$2 WHERE id=$1", m.ID, status)
+		require.NoError(t, err)
+		page := read()
+		require.Equal(t, status, page.Status)
+		require.False(t, page.MonitoringGapStartedAt.Valid)
+		require.True(t, page.OutageStartedAt.Valid)
+		require.Equal(t, start, page.OutageStartedAt.Time.UTC())
+		require.Equal(t, end, page.OutageEndedAt.Time.UTC())
+	}
+	_, err = pool.Exec(ctx, "UPDATE monitors SET monitoring_gap_started_at=$2, monitoring_gap_ended_at=$3 WHERE id=$1", m.ID, start, end)
+	require.NoError(t, err)
+	_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: time.Now()})
+	require.NoError(t, err)
+	page := read()
+	require.Equal(t, "active", page.Status)
+	require.False(t, page.MonitoringGapEndedAt.Valid, "fresh ping clears monitor recovery state")
+	require.True(t, page.OutageEndedAt.Valid, "fresh ping must not clear the platform PSA")
+	_, err = pool.Exec(ctx, "UPDATE monitoring_gaps SET started_at=now()-interval '25 hours', ended_at=now()-interval '24 hours'")
+	require.NoError(t, err)
+	page = read()
+	require.Equal(t, m.ID, page.ID)
+	require.False(t, page.OutageStartedAt.Valid)
+	require.False(t, page.OutageEndedAt.Valid)
+}
+
 // Removing the startup barrier would turn a missed heartbeat into a false down.
 func TestRecoveryGateBlocksBeforeAPI(t *testing.T) {
 	q, pool := testSetup(t)

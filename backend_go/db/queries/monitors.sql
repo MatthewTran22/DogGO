@@ -18,10 +18,14 @@ WHERE id = $1 AND user_id = $2;
 -- nonexistent UUIDs so callers do not leak monitor existence.
 SELECT m.id, m.name, m.status, m.last_ping_at, m.trigger_at,
        m.monitoring_gap_started_at, m.monitoring_gap_ended_at,
+       outage.started_at AS outage_started_at, outage.ended_at AS outage_ended_at,
        now()::timestamptz AS observed_at,
        (sqlc.narg('viewer_user_id')::uuid IS NOT NULL
         AND m.user_id = sqlc.narg('viewer_user_id')::uuid) AS is_owner
 FROM monitors m
+LEFT JOIN (
+    SELECT started_at, ended_at FROM monitoring_gaps ORDER BY id DESC LIMIT 1
+) outage ON outage.ended_at > now() - interval '24 hours'
 WHERE m.id = @id
   AND (
     m.is_public

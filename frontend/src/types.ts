@@ -74,6 +74,8 @@ export type RotateKeyResponse = { api_key: string }
 
 // GET /api/monitors/{id} — safe for owners and anonymous public viewers.
 export type MonitorPage = {
+  outage_started_at?: string | null
+  outage_ended_at?: string | null
   monitoring_gap_started_at?: string | null
   monitoring_gap_ended_at?: string | null
   id: string

@@ -175,18 +175,24 @@ describe('MonitorEvents unified page', () => {
   })
 })
 
-it('shows lost coverage on the unified public monitor page', async () => {
+it.each([
+  ['active', 'Active'],
+  ['down', 'Down'],
+  ['pending', 'Pending'],
+  ['paused', 'Paused'],
+  ['unknown', 'Unknown'],
+] as const)('shows the outage notice on a %s public monitor page', async (status, label) => {
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-30T19:00:00Z'))
   vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'not authenticated'))
   vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue({
     ...page,
-    status: 'unknown',
-    monitoring_gap_started_at: '2026-09-30T18:00:00Z',
-    monitoring_gap_ended_at: '2026-09-30T18:30:00Z',
+    status,
+    outage_started_at: '2026-09-30T18:00:00Z',
+    outage_ended_at: '2026-09-30T18:30:00Z',
   })
   mockEmptyEvents()
   const { findByText, queryByText } = renderPage()
-  expect(await findByText('Unknown')).toBeInTheDocument()
-  expect(await findByText(/one or more monitoring gaps/)).toBeInTheDocument()
+  expect(await findByText(label)).toBeInTheDocument()
+  expect(await findByText(/DogGO experienced downtime/)).toBeInTheDocument()
   expect(queryByText('Public access')).not.toBeInTheDocument()
 })

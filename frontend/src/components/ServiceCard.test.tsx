@@ -190,6 +190,6 @@ it('shows an unresolved coverage gap without calling the service down', () => {
     <ServiceCard service={{ ...baseMonitor, status: 'unknown', monitoring_gap_started_at: '2026-05-10T11:30:00Z', monitoring_gap_ended_at: '2026-05-10T12:00:00Z' }} onEdit={() => {}} onRotate={() => {}} onDelete={() => {}} />,
   )
   expect(getByText('Unknown')).toBeInTheDocument()
-  expect(queryByText(/DogGO had one or more monitoring gaps/)).not.toBeInTheDocument()
+  expect(queryByText(/DogGO experienced downtime/)).not.toBeInTheDocument()
   expect(queryByText('Down')).not.toBeInTheDocument()
 })
