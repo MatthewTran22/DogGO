@@ -6,11 +6,12 @@ describe('App', () => {
   afterEach(() => window.history.replaceState({}, '', '/'))
 
   it('serves docs directly without authentication or any API request', () => {
-    window.history.replaceState({}, '', '/docs')
+    window.history.replaceState({}, '', '/docs/error-codes')
     render(<App />)
 
-    expect(screen.getByRole('heading', { name: 'Heartbeats & error handling' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: '503 Service Unavailable' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Error handling' })).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'Client-Side Errors' })).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'Service-Side Errors' })).toBeInTheDocument()
     expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 

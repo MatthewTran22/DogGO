@@ -53,7 +53,8 @@ function App() {
         <UnauthorizedRedirect />
         <Routes>
           <Route path="/" element={<Login />} />
-          <Route path="/docs" element={<Docs />} />
+          <Route path="/docs" element={<Navigate to="/docs/error-codes" replace />} />
+          <Route path="/docs/error-codes" element={<Docs />} />
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/monitor/:id" element={<MonitorEvents />} />
           <Route path="/auth/return" element={<AuthReturn />} />
