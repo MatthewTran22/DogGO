@@ -100,9 +100,38 @@
   overflow-wrap: anywhere;
 }
 
-.article p a {
+.article p a,
+.decisionTable a {
   color: var(--accent-blue);
   text-decoration: underline;
+}
+
+.decisionTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+  text-align: left;
+}
+
+.decisionTable caption {
+  text-align: left;
+  color: var(--text-muted);
+  margin-bottom: var(--space-md);
+}
+
+.decisionTable th,
+.decisionTable td {
+  padding: var(--space-md) var(--space-md) var(--space-md) 0;
+  border-bottom: 1px solid var(--card-border);
+  vertical-align: top;
+}
+
+.decisionTable th:first-child {
+  width: 35%;
+}
+
+.decisionTable tbody th {
+  font-weight: 400;
 }
 
 .codes {
@@ -116,6 +145,7 @@
   padding: var(--space-2xl) 0;
   border-bottom: 1px solid var(--card-border);
   font-size: 15px;
+  scroll-margin-top: var(--space-2xl);
 }
 
 .codeRow p + p {
