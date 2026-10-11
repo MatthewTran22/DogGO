@@ -14,12 +14,14 @@ export type Provider = 'google' | 'github' | 'discord'
 // service_message / service_status carry text the monitored service reported on
 // its own heartbeat. Non-null only on 'custom' events, and either one alone may
 // be set — a service can report just a message or just a status.
+// Owner-only: for non-owner viewers the backend omits both keys entirely (and
+// never sends 'custom' rows), so they are optional here, not just nullable.
 export type MonitorEvent = {
   id: string
   event_type: MonitorEventType
   occurred_at: string
-  service_message: string | null
-  service_status: string | null
+  service_message?: string | null
+  service_status?: string | null
 }
 
 export type ListMonitorEventsResponse = {

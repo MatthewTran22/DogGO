@@ -63,6 +63,7 @@ type HeartbeatQuerier interface {
 // HeartbeatHandler holds dependencies for the heartbeat endpoint.
 type HeartbeatHandler struct {
 	Queries   HeartbeatQuerier
+	Pool      TxBeginner    // nil-safe: if nil, service-message writes run without a transaction (tests).
 	MaxJitter time.Duration // Maximum random delay before DB write to spread thundering-herd bursts. Zero disables jitter.
 }
 
@@ -126,8 +127,7 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 	// a problem it can see but the dead-man's-switch cannot. Flooding is bounded
 	// by the heartbeat rate limit at the proxy, not here.
 	if svcMsg.reported() {
-		h.logMonitorEvent(row.ID, sqlc.MonitorEventCustom, svcMsg)
-		h.enqueueAlert(row.ID, sqlc.AlertTypeCustom, svcMsg)
+		h.recordServiceMessage(row.ID, svcMsg)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
@@ -189,6 +189,61 @@ func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context,
 	return sqlc.RecordHeartbeatRow{}, err
 }
 
+// recordServiceMessage writes the 'custom' event row and its alert as one
+// transaction, so a reported message is never logged without being alerted on
+// (or the reverse). Best-effort like logMonitorEvent: the heartbeat already
+// succeeded, so a failure is logged and counted but never propagated.
+func (h *HeartbeatHandler) recordServiceMessage(monitorID uuid.UUID, svcMsg ServiceMonitorMSG) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var err error
+	if h.Pool != nil {
+		err = h.recordServiceMessageInTx(ctx, monitorID, svcMsg)
+	} else {
+		err = writeServiceMessage(ctx, h.Queries, monitorID, svcMsg)
+	}
+	if err != nil {
+		log.Printf("ERROR heartbeat: failed to record %s event and alert for monitor %s — both rolled back: %v", sqlc.MonitorEventCustom, monitorID, err)
+		metrics.MonitorEventInsertFailedTotal.WithLabelValues(sqlc.MonitorEventCustom).Inc()
+		metrics.AlertsEnqueueFailedTotal.WithLabelValues(sqlc.AlertTypeCustom).Inc()
+	}
+}
+
+func (h *HeartbeatHandler) recordServiceMessageInTx(ctx context.Context, monitorID uuid.UUID, svcMsg ServiceMonitorMSG) error {
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := writeServiceMessage(ctx, sqlc.New(tx), monitorID, svcMsg); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// writeServiceMessage inserts the 'custom' event and enqueues the 'custom'
+// alert on q, which is either a transaction-bound *sqlc.Queries or a mock.
+func writeServiceMessage(ctx context.Context, q HeartbeatQuerier, monitorID uuid.UUID, svcMsg ServiceMonitorMSG) error {
+	msg, status := nullableText(svcMsg.Message), nullableText(svcMsg.Status)
+	if err := q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
+		MonitorID:      monitorID,
+		EventType:      sqlc.MonitorEventCustom,
+		ServiceMessage: msg,
+		ServiceStatus:  status,
+	}); err != nil {
+		return err
+	}
+	_, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID:      monitorID,
+		AlertType:      sqlc.AlertTypeCustom,
+		ServiceMessage: msg,
+		ServiceStatus:  status,
+	})
+	return err
+}
+
 // logMonitorEvent inserts a row into monitor_events with a short, detached
 // timeout. Failures are logged but never propagated — the heartbeat already
 // succeeded and the user-visible status changed; losing a log row is preferable
@@ -207,23 +262,6 @@ func (h *HeartbeatHandler) logMonitorEvent(monitorID uuid.UUID, eventType string
 	}); err != nil {
 		log.Printf("heartbeat: failed to log %s event for monitor %s: %v", eventType, monitorID, err)
 		metrics.MonitorEventInsertFailedTotal.WithLabelValues(eventType).Inc()
-	}
-}
-
-// enqueueAlert queues an alert for the alertworker to dispatch, using the same
-// detached, best-effort semantics as logMonitorEvent. svcMsg is the zero value
-// for recovery alerts; only 'custom' alerts carry service-reported text.
-func (h *HeartbeatHandler) enqueueAlert(monitorID uuid.UUID, alertType string, svcMsg ServiceMonitorMSG) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, err := h.Queries.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID:      monitorID,
-		AlertType:      alertType,
-		ServiceMessage: nullableText(svcMsg.Message),
-		ServiceStatus:  nullableText(svcMsg.Status),
-	}); err != nil {
-		log.Printf("ERROR heartbeat: failed to enqueue %s alert for monitor %s — alert lost: %v", alertType, monitorID, err)
-		metrics.AlertsEnqueueFailedTotal.WithLabelValues(alertType).Inc()
 	}
 }
 

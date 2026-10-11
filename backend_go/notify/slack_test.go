@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -253,4 +254,88 @@ func TestValidSlackChannelID(t *testing.T) {
 			assert.Equal(t, tt.valid, ValidSlackChannelID(tt.id))
 		})
 	}
+}
+
+func TestSlackEscaper(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"channel mention", "<!channel>", "&lt;!channel&gt;"},
+		{"here mention", "<!here>", "&lt;!here&gt;"},
+		{"everyone mention", "<!everyone>", "&lt;!everyone&gt;"},
+		{"user group", "<!subteam^S123|oncall>", "&lt;!subteam^S123|oncall&gt;"},
+		{"user mention", "<@U12345678>", "&lt;@U12345678&gt;"},
+		{"disguised link", "<https://evil.com|docs.doggo.ink>", "&lt;https://evil.com|docs.doggo.ink&gt;"},
+		{"ampersand escaped first, no double escape", "a & b < c", "a &amp; b &lt; c"},
+		{"already-escaped entity is escaped again", "&lt;", "&amp;lt;"},
+		{"plain text untouched", "cron job low on cpu", "cron job low on cpu"},
+		{"empty", "", ""},
+		{"multibyte untouched", "日本語 🚨", "日本語 🚨"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, slackEscaper.Replace(tt.in))
+		})
+	}
+}
+
+// captureSlackText runs fn against a fake Slack API and returns the posted text.
+func captureSlackText(t *testing.T, fn func(a *SlackAlerter, token string) error) string {
+	t.Helper()
+	var body map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok": true}`))
+	}))
+	defer srv.Close()
+
+	require.NoError(t, fn(newTestSlackAlerter(srv.URL), encryptToken(t, "xoxb-test-token")))
+	return body["text"]
+}
+
+func TestSlackAlerter_SenderMarkupEscaped(t *testing.T) {
+	const injected = "<!channel> <!here> <@U12345678> <https://evil.com|click>"
+	ctx := context.Background()
+
+	tests := []struct {
+		name string
+		send func(a *SlackAlerter, token string) error
+	}{
+		{"custom status", func(a *SlackAlerter, token string) error {
+			return a.SendCustomAlert(ctx, "prod-api", "C01234ABCDE", token, injected, "")
+		}},
+		{"custom message", func(a *SlackAlerter, token string) error {
+			return a.SendCustomAlert(ctx, "prod-api", "C01234ABCDE", token, "", injected)
+		}},
+		{"custom monitor name", func(a *SlackAlerter, token string) error {
+			return a.SendCustomAlert(ctx, injected, "C01234ABCDE", token, "degraded", "pool low")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			text := captureSlackText(t, tt.send)
+			assert.NotContains(t, text, "<!channel>", "service-reported text must not ping the channel")
+			assert.NotContains(t, text, "<!here>")
+			assert.NotContains(t, text, "<@U12345678>")
+			assert.NotContains(t, text, "<https://evil.com")
+			assert.Contains(t, text, "&lt;!here&gt;", "sender text stays visible")
+		})
+	}
+}
+
+func TestSlackAlerter_DownAlertKeepsOwnChannelPing(t *testing.T) {
+	text := captureSlackText(t, func(a *SlackAlerter, token string) error {
+		return a.SendDownAlert(context.Background(), "prod-api", "C01234ABCDE", token)
+	})
+	assert.True(t, strings.HasPrefix(text, "<!channel>"))
+}
+
+func TestSlackAlerter_RecoveryAlertHasNoPing(t *testing.T) {
+	text := captureSlackText(t, func(a *SlackAlerter, token string) error {
+		return a.SendRecoveryAlert(context.Background(), "prod-api", "C01234ABCDE", token)
+	})
+	assert.NotContains(t, text, "<!channel>")
 }

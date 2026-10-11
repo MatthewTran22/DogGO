@@ -8,7 +8,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.23). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
-- **Notifications:** Multi-channel via `NotificationService` (instantiated by the `alertworker` process only) — dispatches to email (SMTP), Discord (Bot API), and Slack (Bot API). Email configured via `SMTP_HOST/PORT/USER/PASS/FROM` env vars. Discord configured via `DISCORD_BOT_TOKEN` (reuses the OAuth application as a bot). Slack configured via `SLACK_CLIENT_ID`/`SLACK_CLIENT_SECRET`/`SLACK_CALLBACK_URL` env vars — each user installs the bot to their own workspace via OAuth v2, receiving a per-workspace bot token stored encrypted in `slack_installations`. All three are nil-safe — unconfigured channels are silently skipped. Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), and `notify_slack` (default false) columns. Discord supports DMs (via user's linked Discord ID from `user_providers`) and channel messages (via `discord_channel_id`). Slack sends to a selected channel (via `slack_channel_id`). Channel messages include `@here` pings (Discord). The main server and stale checker enqueue alerts into `alert_queue`; the alertworker dequeues and dispatches them.
+- **Notifications:** Multi-channel via `NotificationService` (instantiated by the `alertworker` process only) — dispatches to email (SMTP), Discord (Bot API), and Slack (Bot API). Email configured via `SMTP_HOST/PORT/USER/PASS/FROM` env vars. Discord configured via `DISCORD_BOT_TOKEN` (reuses the OAuth application as a bot). Slack configured via `SLACK_CLIENT_ID`/`SLACK_CLIENT_SECRET`/`SLACK_CALLBACK_URL` env vars — each user installs the bot to their own workspace via OAuth v2, receiving a per-workspace bot token stored encrypted in `slack_installations`. All three are nil-safe — unconfigured channels are silently skipped. Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), and `notify_slack` (default false) columns. Discord supports DMs (via user's linked Discord ID from `user_providers`) and channel messages (via `discord_channel_id`). Slack sends to a selected channel (via `slack_channel_id`). Channel messages include `@here` pings (Discord) on down/recovery alerts and `<!channel>` on Slack down alerts; custom (service-reported) alerts never ping. The main server and stale checker enqueue alerts into `alert_queue`; the alertworker dequeues and dispatches them.
 - **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. `DATABASE_URL` is constructed by Docker Compose from `POSTGRES_PASSWORD`. No replicas for now — single instance per VM.
 - **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, POST-only, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
@@ -285,6 +285,7 @@ POST  /api/heartbeat    Record a heartbeat (Authorization: Bearer <api_key>)
 - This is **independent of the status transition**: it fires on any heartbeat carrying a report, `active`→`active` included, since that is the case where a still-healthy monitor needs to surface a problem the dead-man's-switch cannot see.
 - **WatchEmGo never validates the content of either field.** `status` is free text in the service's own vocabulary (`error`, `warning`, `db_timeout`, anything) — it is not a fixed enum, and unrecognized values are stored and displayed as-is rather than rejected. Whitespace is not trimmed.
 - Each field is capped at 2000 bytes (Discord's message limit) and **truncated, not rejected**, on a UTF-8 rune boundary. A body over 1 MB returns 400, as does a body that was sent but is not valid JSON. A request with no body at all is never an error.
+- Content is never validated, but it cannot ping: custom alerts send Discord `allowed_mentions: {parse: []}` and escape Slack `<`, `>`, `&`. Text is otherwise shown verbatim.
 
 ### Server Management (Authenticated — requires OAuth session)
 
@@ -325,10 +326,12 @@ PUT       /api/monitors/{id}/public-access         Set {"enabled": boolean} (own
 
 - `limit` defaults to 50 when omitted; otherwise must be between 1 and 200 inclusive — out-of-range or non-numeric values return 400.
 - The cursor is the tuple `(before, before_id)`: `before` is an RFC3339 timestamp, `before_id` is the row's UUID. Both must be supplied together — pass the previous response's `next_before` and `next_before_id` to fetch the next page. The tuple cursor avoids dropping rows when two events share the same `occurred_at`.
-- Response shape: `{"events": [{"id", "event_type", "occurred_at", "service_message", "service_status"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
+- Response shape (owner): `{"events": [{"id", "event_type", "occurred_at", "service_message", "service_status"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
+- Response shape (anyone else — anonymous or signed-in non-owner of a public monitor): same envelope, but each event is only `{"id", "event_type", "occurred_at"}`. The `service_message` / `service_status` keys are **absent**, not `null`, and `custom` rows are not returned at all.
 - `event_type` is one of `first_ping`, `down`, `recovery`, `custom`.
-- `service_message` and `service_status` are the free text a service reported on its heartbeat (see POST /api/heartbeat above). Both are `null` on `first_ping`/`down`/`recovery` rows; on a `custom` row at least one is non-null, but either may be `null` on its own. Note the response field names are prefixed (`service_*`) while the heartbeat *request* body uses the bare `message`/`status`.
+- `service_message` and `service_status` are **owner-only**. They are the free text a service reported on its heartbeat (see POST /api/heartbeat above). Both are `null` on `first_ping`/`down`/`recovery` rows; on a `custom` row at least one is non-null, but either may be `null` on its own. Note the response field names are prefixed (`service_*`) while the heartbeat *request* body uses the bare `message`/`status`.
 - Access is enforced at the query layer via `m.user_id = viewer_user_id OR m.is_public`. Inaccessible and nonexistent monitors return the same 404.
+- `custom` rows are filtered in SQL (`event_type <> 'custom' OR m.user_id = viewer_user_id`) rather than in Go, so `limit` and the `next_before` cursor stay correct for non-owners. The handler additionally serializes non-owners through a struct with no service fields.
 - `next_before` and `next_before_id` are both `null` when fewer than `limit` rows are returned (end of stream).
 
 ### Account Providers (Authenticated — requires OAuth session)
@@ -525,7 +528,7 @@ Implemented via `SMTPAlerter` using `net/smtp` with `PlainAuth`. Configured via 
 Implemented via `DiscordAlerter` using the Discord Bot API v10. Configured via `DISCORD_BOT_TOKEN` env var (reuses the existing OAuth application as a bot).
 
 - **DM mode (default):** If `discord_channel_id` is NULL, opens a DM channel with the user's linked Discord ID (from `user_providers`).
-- **Channel mode:** If `discord_channel_id` is set, sends to that channel with an `@here` ping prefix.
+- **Channel mode:** If `discord_channel_id` is set, sends to that channel with an `@here` ping prefix (down/recovery only; custom alerts carry no ping).
 - Only sent if the monitor's `notify_discord` column is `true` (default false).
 - `GetUserNotificationInfo` (replaces `GetUserEmailByMonitorID`) joins users + monitors + user_providers + slack_installations to fetch all notification context in one query.
 

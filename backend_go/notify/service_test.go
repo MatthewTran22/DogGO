@@ -273,7 +273,7 @@ func TestNotificationService_SendRecoveryAlert(t *testing.T) {
 }
 
 func TestNotificationService_SendRecoveryAlert_DiscordChannel(t *testing.T) {
-	var messageBody map[string]string
+	var messageBody map[string]any
 
 	discordServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&messageBody)
@@ -622,7 +622,7 @@ func TestNotificationService_SendCustomAlert_OneFieldOnly(t *testing.T) {
 // TestNotificationService_SendCustomAlert_DiscordChannel asserts the reported
 // text actually reaches the outgoing Discord payload.
 func TestNotificationService_SendCustomAlert_DiscordChannel(t *testing.T) {
-	var messageBody map[string]string
+	var messageBody map[string]any
 	discordServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&messageBody)
 		w.WriteHeader(http.StatusOK)
@@ -644,7 +644,7 @@ func TestNotificationService_SendCustomAlert_DiscordChannel(t *testing.T) {
 	assert.Contains(t, content, "prod-api")
 	assert.Contains(t, content, "Reported status: error")
 	assert.Contains(t, content, "Message: db pool exhausted")
-	assert.Contains(t, content, "@here", "channel sends mention the channel")
+	assert.NotContains(t, content, "@here", "service-reported text must not ping the channel")
 	assert.NotContains(t, content, "is DOWN", "a reporting service is not down")
 }
 
@@ -652,7 +652,7 @@ func TestNotificationService_SendCustomAlert_DiscordChannel(t *testing.T) {
 // Discord's hard 2000-character cap: a max-length service message plus the
 // surrounding template would otherwise be rejected outright.
 func TestNotificationService_SendCustomAlert_DiscordTruncatesToLimit(t *testing.T) {
-	var messageBody map[string]string
+	var messageBody map[string]any
 	discordServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&messageBody)
 		w.WriteHeader(http.StatusOK)
@@ -669,7 +669,7 @@ func TestNotificationService_SendCustomAlert_DiscordTruncatesToLimit(t *testing.
 	}, nil)
 
 	assert.NoError(t, err)
-	assert.LessOrEqual(t, len([]rune(messageBody["content"])), 2000,
+	assert.LessOrEqual(t, len([]rune(messageBody["content"].(string))), 2000,
 		"content must fit Discord's 2000-character limit")
 }
 

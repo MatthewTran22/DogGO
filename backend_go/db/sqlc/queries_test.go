@@ -1873,3 +1873,109 @@ func TestFailAlertFinal_PreservesServiceFields(t *testing.T) {
 	assert.Equal(t, "upstream slow", message)
 	assert.Equal(t, "warning", status)
 }
+
+// 'custom' rows carry owner-only service text. Non-owner viewers (anonymous or
+// signed-in) of a public monitor must never receive them; the owner still does.
+func TestListMonitorEvents_CustomRowsAreOwnerOnly(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "custom-owner@example.com")
+	other := createTestUser(t, q, "custom-other@example.com")
+	m := createTestMonitor(t, q, owner.ID, "custom-visibility")
+	_, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{ID: m.ID, UserID: owner.ID, IsPublic: true})
+	require.NoError(t, err)
+
+	for _, ev := range []sqlc.InsertMonitorEventParams{
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventFirstPing},
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventCustom,
+			ServiceMessage: pgtype.Text{String: "db pool exhausted", Valid: true}},
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventCustom,
+			ServiceStatus: pgtype.Text{String: "degraded", Valid: true}},
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventDown},
+	} {
+		require.NoError(t, q.InsertMonitorEvent(ctx, ev))
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	tests := []struct {
+		name       string
+		viewer     pgtype.UUID
+		wantTypes  []string
+		wantCustom int
+	}{
+		{"owner sees custom rows", viewerID(owner.ID),
+			[]string{"down", "custom", "custom", "first_ping"}, 2},
+		{"signed-in non-owner gets no custom rows", viewerID(other.ID),
+			[]string{"down", "first_ping"}, 0},
+		{"anonymous gets no custom rows", pgtype.UUID{},
+			[]string{"down", "first_ping"}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+				MonitorID: m.ID, ViewerUserID: tt.viewer, LimitCount: 10,
+			})
+			require.NoError(t, err)
+			types := make([]string, len(rows))
+			custom := 0
+			for i, r := range rows {
+				types[i] = r.EventType
+				if r.EventType == sqlc.MonitorEventCustom {
+					custom++
+				} else {
+					assert.False(t, r.ServiceMessage.Valid, "transition rows carry no service text")
+					assert.False(t, r.ServiceStatus.Valid)
+				}
+			}
+			assert.Equal(t, tt.wantTypes, types)
+			assert.Equal(t, tt.wantCustom, custom)
+		})
+	}
+}
+
+// The custom-row filter is applied in SQL, so LIMIT counts only visible rows:
+// a non-owner paging 1-at-a-time through interleaved custom rows must still see
+// every visible row exactly once and get a full page whenever more exist.
+func TestListMonitorEvents_CustomFilterKeepsPaginationFull(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "custom-page-owner@example.com")
+	m := createTestMonitor(t, q, owner.ID, "custom-pagination")
+	_, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{ID: m.ID, UserID: owner.ID, IsPublic: true})
+	require.NoError(t, err)
+
+	// Oldest → newest: first_ping, custom, custom, recovery, custom, down.
+	for _, et := range []string{"first_ping", "custom", "custom", "recovery", "custom", "down"} {
+		params := sqlc.InsertMonitorEventParams{MonitorID: m.ID, EventType: et}
+		if et == sqlc.MonitorEventCustom {
+			params.ServiceMessage = pgtype.Text{String: "hidden", Valid: true}
+		}
+		require.NoError(t, q.InsertMonitorEvent(ctx, params))
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	var seen []string
+	var before pgtype.Timestamptz
+	var beforeID pgtype.UUID
+	for i := 0; i < 5; i++ {
+		page, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+			MonitorID: m.ID, LimitCount: 2, Before: before, BeforeID: beforeID,
+		})
+		require.NoError(t, err)
+		if len(page) == 0 {
+			break
+		}
+		for _, r := range page {
+			seen = append(seen, r.EventType)
+		}
+		if i == 0 {
+			assert.Len(t, page, 2, "first page is full despite custom rows interleaved")
+		}
+		last := page[len(page)-1]
+		before = pgtype.Timestamptz{Time: last.OccurredAt, Valid: true}
+		beforeID = pgtype.UUID{Bytes: last.ID, Valid: true}
+	}
+	assert.Equal(t, []string{"down", "recovery", "first_ping"}, seen)
+}

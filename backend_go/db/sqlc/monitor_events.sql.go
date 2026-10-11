@@ -63,6 +63,10 @@ WHERE e.monitor_id = $1
     OR m.user_id = $2::uuid
   )
   AND (
+    e.event_type <> 'custom'
+    OR m.user_id = $2::uuid
+  )
+  AND (
     $3::timestamptz IS NULL
     OR (e.occurred_at, e.id) < ($3::timestamptz, $4::uuid)
   )
@@ -93,6 +97,10 @@ type ListMonitorEventsRow struct {
 // Cursor is the tuple (occurred_at, id): when two events share the same
 // occurred_at, id breaks the tie. A bare timestamp cursor would silently drop
 // rows whose occurred_at equals the page boundary.
+// 'custom' rows are the only ones carrying service_message / service_status,
+// and that text is owner-only: non-owner viewers never receive 'custom' rows.
+// The filter lives here (not in Go) so LIMIT and the pagination cursor stay
+// correct — filtering after the query would return short pages.
 func (q *Queries) ListMonitorEvents(ctx context.Context, arg ListMonitorEventsParams) ([]ListMonitorEventsRow, error) {
 	rows, err := q.db.Query(ctx, listMonitorEvents,
 		arg.MonitorID,

@@ -218,6 +218,23 @@ describe('service-reported message and status', () => {
     ).toBeInTheDocument()
   })
 
+  it('renders no reported detail when the service keys are absent (non-owner view)', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue({
+      events: [
+        { id: 'p1', event_type: 'down', occurred_at: '2026-05-10T10:00:00Z' },
+      ],
+      next_before: null,
+      next_before_id: null,
+    })
+
+    const { findByText, queryByText } = wrap(<MonitorEventLog monitorId="m1" />)
+
+    expect(await findByText('Down')).toBeInTheDocument()
+    expect(queryByText(/Service status/)).not.toBeInTheDocument()
+    expect(queryByText(/Service message/)).not.toBeInTheDocument()
+    expect(queryByText(/undefined/)).not.toBeInTheDocument()
+  })
+
   it('renders free-form status values verbatim, not just error/warning', async () => {
     vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(
       customPage('db_timeout_degraded', null),

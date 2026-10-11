@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -873,16 +874,18 @@ func TestPing_ServiceMessage_NotAttemptedOnHeartbeatFailure(t *testing.T) {
 
 // TestPing_ServiceMessage_PersistenceFailuresStillReturn200 keeps the custom
 // path best-effort, matching how transition events and alerts already behave:
-// losing the log row must never fail a heartbeat that actually arrived.
+// losing the log row must never fail a heartbeat that actually arrived. With a
+// nil Pool the two writes run in order and stop at the first failure.
 func TestPing_ServiceMessage_PersistenceFailuresStillReturn200(t *testing.T) {
 	tests := []struct {
 		name       string
 		eventErr   error
 		enqueueErr error
+		wantAlerts int
 	}{
-		{"event insert fails", fmt.Errorf("insert failed"), nil},
-		{"alert enqueue fails", nil, fmt.Errorf("enqueue failed")},
-		{"both fail", fmt.Errorf("insert failed"), fmt.Errorf("enqueue failed")},
+		{"event insert fails skips enqueue", fmt.Errorf("insert failed"), nil, 0},
+		{"alert enqueue fails", nil, fmt.Errorf("enqueue failed"), 1},
+		{"both would fail, only event attempted", fmt.Errorf("insert failed"), fmt.Errorf("enqueue failed"), 0},
 	}
 
 	for _, tt := range tests {
@@ -907,15 +910,126 @@ func TestPing_ServiceMessage_PersistenceFailuresStillReturn200(t *testing.T) {
 				`{"message":"upstream slow","status":"warning"}`))
 
 			require.Equal(t, http.StatusOK, w.Code)
-			// Both were still attempted — a failure in one must not skip the other.
 			assert.Len(t, eventsOfType(mock.insertedEvents, sqlc.MonitorEventCustom), 1)
-			assert.Len(t, alertsOfType(mock.enqueuedAlerts, sqlc.AlertTypeCustom), 1)
+			assert.Len(t, alertsOfType(mock.enqueuedAlerts, sqlc.AlertTypeCustom), tt.wantAlerts)
 
 			var body map[string]string
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
 			assert.Equal(t, "active", body["status"])
 		})
 	}
+}
+
+// heartbeatFakeTx is a pgx.Tx that records commit/rollback and lets a test fail
+// the event insert (Exec) or the alert enqueue (QueryRow's Scan).
+type heartbeatFakeTx struct {
+	pgx.Tx     // unused methods panic (test bug)
+	execErr    error
+	scanErr    error
+	commitErr  error
+	execs      int
+	queryRows  int
+	committed  bool
+	rolledBack bool
+}
+
+func (f *heartbeatFakeTx) Exec(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+	f.execs++
+	return pgconn.CommandTag{}, f.execErr
+}
+
+func (f *heartbeatFakeTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
+	f.queryRows++
+	return heartbeatFakeRow{err: f.scanErr}
+}
+
+func (f *heartbeatFakeTx) Commit(_ context.Context) error {
+	f.committed = f.commitErr == nil
+	return f.commitErr
+}
+
+func (f *heartbeatFakeTx) Rollback(_ context.Context) error {
+	f.rolledBack = true
+	return nil
+}
+
+type heartbeatFakeRow struct{ err error }
+
+func (r heartbeatFakeRow) Scan(_ ...any) error { return r.err }
+
+// TestPing_ServiceMessage_Transaction verifies the event insert and alert
+// enqueue share one transaction: both commit together, or neither does.
+func TestPing_ServiceMessage_Transaction(t *testing.T) {
+	tests := []struct {
+		name          string
+		tx            heartbeatFakeTx
+		beginErr      error
+		wantCommitted bool
+		wantQueryRows int // enqueue attempts
+		wantExecs     int // event insert attempts
+	}{
+		{"both writes succeed and commit", heartbeatFakeTx{}, nil, true, 1, 1},
+		{"event insert fails rolls back and skips enqueue", heartbeatFakeTx{execErr: fmt.Errorf("insert failed")}, nil, false, 0, 1},
+		{"enqueue fails rolls back the event", heartbeatFakeTx{scanErr: fmt.Errorf("enqueue failed")}, nil, false, 1, 1},
+		{"commit fails", heartbeatFakeTx{commitErr: fmt.Errorf("commit failed")}, nil, false, 1, 1},
+		{"begin fails writes nothing", heartbeatFakeTx{}, fmt.Errorf("no connections"), false, 0, 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			apiKey := uuid.New()
+			mock := &mockHeartbeatQuerier{
+				recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+					return activeHeartbeatRow(apiKey, "active"), nil
+				},
+			}
+			tx := tt.tx
+			hb := &HeartbeatHandler{
+				Queries: mock,
+				Pool: &mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) {
+					if tt.beginErr != nil {
+						return nil, tt.beginErr
+					}
+					return &tx, nil
+				}},
+			}
+
+			w := httptest.NewRecorder()
+			hb.Ping(w, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(),
+				`{"message":"upstream slow","status":"warning"}`))
+
+			require.Equal(t, http.StatusOK, w.Code, "heartbeat itself must still succeed")
+			assert.Equal(t, tt.wantExecs, tx.execs)
+			assert.Equal(t, tt.wantQueryRows, tx.queryRows)
+			assert.Equal(t, tt.wantCommitted, tx.committed)
+			assert.Empty(t, mock.insertedEvents, "service-message writes must go through the tx, not h.Queries")
+			assert.Empty(t, mock.enqueuedAlerts, "service-message writes must go through the tx, not h.Queries")
+		})
+	}
+}
+
+// TestPing_NoServiceMessage_NoTransaction checks that a plain heartbeat never
+// opens a transaction.
+func TestPing_NoServiceMessage_NoTransaction(t *testing.T) {
+	apiKey := uuid.New()
+	began := false
+	hb := &HeartbeatHandler{
+		Queries: &mockHeartbeatQuerier{
+			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+				return activeHeartbeatRow(apiKey, "active"), nil
+			},
+		},
+		Pool: &mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) {
+			began = true
+			return &heartbeatFakeTx{}, nil
+		}},
+	}
+
+	w := httptest.NewRecorder()
+	hb.Ping(w, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(), ""))
+
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.False(t, began)
 }
 
 // TestPing_ServiceMessage_OversizedBodyRejected checks the 1 MB read guard.

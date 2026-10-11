@@ -56,22 +56,21 @@ function sinceText(event: MonitorEvent, older: MonitorEvent | undefined): string
 
 // Renders whatever the monitored service reported alongside its heartbeat.
 // Both fields are optional and independent, so each is rendered only when
-// present; older event types have both null and render nothing.
+// present; older event types have both null and render nothing. Non-owner
+// viewers get the keys omitted (undefined), which must render nothing too.
 function ReportedDetail({ event }: { event: MonitorEvent }) {
-  if (event.service_status === null && event.service_message === null) {
+  const status = event.service_status ?? null
+  const message = event.service_message ?? null
+  if (status === null && message === null) {
     return null
   }
   return (
     <div className={styles.reported}>
-      {event.service_status !== null ? (
-        <p className={styles.reportedStatus}>
-          {`Service status: ${event.service_status}`}
-        </p>
+      {status !== null ? (
+        <p className={styles.reportedStatus}>{`Service status: ${status}`}</p>
       ) : null}
-      {event.service_message !== null ? (
-        <p className={styles.reportedMessage}>
-          {`Service message: ${event.service_message}`}
-        </p>
+      {message !== null ? (
+        <p className={styles.reportedMessage}>{`Service message: ${message}`}</p>
       ) : null}
     </div>
   )
