@@ -38,11 +38,15 @@ const TWO_PAGE_FIRST: ListMonitorEventsResponse = {
       id: 'e2',
       event_type: 'recovery',
       occurred_at: '2026-05-10T11:00:00Z', // 1h ago
+      service_message: null,
+      service_status: null,
     },
     {
       id: 'e1',
       event_type: 'down',
       occurred_at: '2026-05-10T10:00:00Z', // 2h ago
+      service_message: null,
+      service_status: null,
     },
   ],
   next_before: '2026-05-10T10:00:00Z',
@@ -55,6 +59,8 @@ const SINGLE_PAGE: ListMonitorEventsResponse = {
       id: 'e0',
       event_type: 'first_ping',
       occurred_at: '2026-05-09T09:00:00Z',
+      service_message: null,
+      service_status: null,
     },
   ],
   next_before: null,
@@ -154,5 +160,125 @@ describe('MonitorEventLog', () => {
     const alert = await findByRole('alert')
     expect(alert.textContent).toContain('Could not load events')
     expect(alert.textContent).toContain('boom')
+  })
+})
+
+describe('service-reported message and status', () => {
+  function customPage(
+    service_status: string | null,
+    service_message: string | null,
+  ): ListMonitorEventsResponse {
+    return {
+      events: [
+        {
+          id: 'c1',
+          event_type: 'custom',
+          occurred_at: '2026-05-10T11:30:00Z',
+          service_status,
+          service_message,
+        },
+      ],
+      next_before: null,
+      next_before_id: null,
+    }
+  }
+
+  it('renders both the reported status and message', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(
+      customPage('error', 'db pool exhausted'),
+    )
+
+    const { findByText, getByText } = wrap(<MonitorEventLog monitorId="m1" />)
+
+    expect(await findByText('Reported')).toBeInTheDocument()
+    expect(getByText('Service status: error')).toBeInTheDocument()
+    expect(getByText('Service message: db pool exhausted')).toBeInTheDocument()
+  })
+
+  it('renders a status with no message', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(
+      customPage('warning', null),
+    )
+
+    const { findByText, queryByText } = wrap(<MonitorEventLog monitorId="m1" />)
+
+    expect(await findByText('Service status: warning')).toBeInTheDocument()
+    expect(queryByText(/db pool exhausted/)).not.toBeInTheDocument()
+  })
+
+  it('renders a message with no status', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(
+      customPage(null, 'disk almost full'),
+    )
+
+    const { findByText } = wrap(<MonitorEventLog monitorId="m1" />)
+
+    expect(
+      await findByText('Service message: disk almost full'),
+    ).toBeInTheDocument()
+  })
+
+  it('renders no reported detail when the service keys are absent (non-owner view)', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue({
+      events: [
+        { id: 'p1', event_type: 'down', occurred_at: '2026-05-10T10:00:00Z' },
+      ],
+      next_before: null,
+      next_before_id: null,
+    })
+
+    const { findByText, queryByText } = wrap(<MonitorEventLog monitorId="m1" />)
+
+    expect(await findByText('Down')).toBeInTheDocument()
+    expect(queryByText(/Service status/)).not.toBeInTheDocument()
+    expect(queryByText(/Service message/)).not.toBeInTheDocument()
+    expect(queryByText(/undefined/)).not.toBeInTheDocument()
+  })
+
+  it('renders free-form status values verbatim, not just error/warning', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(
+      customPage('db_timeout_degraded', null),
+    )
+
+    const { findByText } = wrap(<MonitorEventLog monitorId="m1" />)
+
+    expect(
+      await findByText('Service status: db_timeout_degraded'),
+    ).toBeInTheDocument()
+  })
+
+  it('preserves line breaks in a multi-line message', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(
+      customPage('error', 'line one\nline two'),
+    )
+
+    const { findByText } = wrap(<MonitorEventLog monitorId="m1" />)
+
+    const el = await findByText(/line one/)
+    expect(el.textContent).toBe('Service message: line one\nline two')
+  })
+
+  it('renders message text as plain text, never as markup', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(
+      customPage(null, '<img src=x onerror=alert(1)>'),
+    )
+
+    const { findByText, container } = wrap(<MonitorEventLog monitorId="m1" />)
+
+    expect(
+      await findByText('Service message: <img src=x onerror=alert(1)>'),
+    ).toBeInTheDocument()
+    expect(container.querySelector('img')).toBeNull()
+  })
+
+  it('renders nothing extra for events with no reported fields', async () => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(SINGLE_PAGE)
+
+    const { findByText, container } = wrap(<MonitorEventLog monitorId="m1" />)
+
+    await findByText('First ping')
+    // The event cell holds only the pill — no empty reported-detail block.
+    const cells = container.querySelectorAll('tbody tr td')
+    expect(cells[1].children).toHaveLength(1)
   })
 })

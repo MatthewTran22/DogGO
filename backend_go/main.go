@@ -71,6 +71,7 @@ func main() {
 
 	hb := &handlers.HeartbeatHandler{
 		Queries:   queries,
+		Pool:      pool,
 		MaxJitter: 5 * time.Second,
 	}
 

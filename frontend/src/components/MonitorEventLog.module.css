@@ -48,6 +48,31 @@
   background: rgba(255, 68, 68, 0.15);
   color: var(--accent-red);
 }
+/* Service-reported issue: amber, not red — heartbeats are still arriving. */
+.custom {
+  background: rgba(251, 191, 36, 0.15);
+  color: var(--accent-amber, #d97706);
+}
+
+/* Reported status/message sit under the event pill rather than in their own
+   column: either may be absent, and a message can be long. */
+.reported {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+.reportedStatus {
+  margin: 0;
+  font-weight: 600;
+}
+.reportedMessage {
+  margin: 2px 0 0;
+  /* Free text from the user's service: preserve its line breaks, and break
+     long unbroken tokens (stack traces, URLs) rather than widen the table. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 .empty {
   text-align: center;

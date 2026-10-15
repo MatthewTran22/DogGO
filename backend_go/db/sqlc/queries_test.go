@@ -1661,3 +1661,341 @@ func TestMonitorPublicAccessLifecycleAndOwnership(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, pgx.ErrNoRows, "non-owner must not mutate public access")
 }
+
+// ---------------------------------------------------------------------------
+// Service-reported message/status (migration 000014)
+// ---------------------------------------------------------------------------
+
+// TestInsertMonitorEvent_ServiceFields round-trips the service columns through
+// Postgres, including the partial cases where only one field was reported.
+func TestInsertMonitorEvent_ServiceFields(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-event@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-event-monitor")
+
+	tests := []struct {
+		name    string
+		message pgtype.Text
+		status  pgtype.Text
+	}{
+		{
+			name:    "both fields",
+			message: pgtype.Text{String: "db pool exhausted", Valid: true},
+			status:  pgtype.Text{String: "error", Valid: true},
+		},
+		{
+			name:    "message only",
+			message: pgtype.Text{String: "disk almost full", Valid: true},
+		},
+		{
+			name:   "status only",
+			status: pgtype.Text{String: "warning", Valid: true},
+		},
+		{
+			name:    "unicode is preserved byte for byte",
+			message: pgtype.Text{String: "café 😀 队列已满", Valid: true},
+			status:  pgtype.Text{String: "错误", Valid: true},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NoError(t, q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
+				MonitorID:      m.ID,
+				EventType:      sqlc.MonitorEventCustom,
+				ServiceMessage: tt.message,
+				ServiceStatus:  tt.status,
+			}))
+
+			rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+				MonitorID:    m.ID,
+				ViewerUserID: viewerID(user.ID),
+				LimitCount:   1,
+			})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+
+			assert.Equal(t, sqlc.MonitorEventCustom, rows[0].EventType)
+			assert.Equal(t, tt.message.Valid, rows[0].ServiceMessage.Valid)
+			assert.Equal(t, tt.message.String, rows[0].ServiceMessage.String)
+			assert.Equal(t, tt.status.Valid, rows[0].ServiceStatus.Valid)
+			assert.Equal(t, tt.status.String, rows[0].ServiceStatus.String)
+		})
+	}
+}
+
+// TestInsertMonitorEvent_TransitionEventsHaveNullServiceFields protects the
+// pre-existing event types from regressing to empty strings.
+func TestInsertMonitorEvent_TransitionEventsHaveNullServiceFields(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-null@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-null-monitor")
+
+	require.NoError(t, q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
+		MonitorID: m.ID,
+		EventType: sqlc.MonitorEventFirstPing,
+	}))
+
+	rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.False(t, rows[0].ServiceMessage.Valid, "transition events store NULL, not ''")
+	assert.False(t, rows[0].ServiceStatus.Valid)
+}
+
+// TestMonitorEvents_EventTypeCheckConstraint verifies migration 000014 widened
+// the CHECK to admit 'custom' without loosening it any further.
+func TestMonitorEvents_EventTypeCheckConstraint(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-check@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-check-monitor")
+
+	for _, valid := range []string{"first_ping", "down", "recovery", "custom"} {
+		_, err := pool.Exec(ctx,
+			"INSERT INTO monitor_events (monitor_id, event_type) VALUES ($1, $2)", m.ID, valid)
+		assert.NoError(t, err, "event_type %q should be accepted", valid)
+	}
+
+	_, err := pool.Exec(ctx,
+		"INSERT INTO monitor_events (monitor_id, event_type) VALUES ($1, $2)", m.ID, "bogus")
+	assert.Error(t, err, "unknown event_type must still be rejected")
+}
+
+// TestEnqueueAlert_ServiceFields round-trips the service columns on alert_queue.
+func TestEnqueueAlert_ServiceFields(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-alert@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-alert-monitor")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID:      m.ID,
+		AlertType:      sqlc.AlertTypeCustom,
+		ServiceMessage: pgtype.Text{String: "db pool exhausted", Valid: true},
+		ServiceStatus:  pgtype.Text{String: "error", Valid: true},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, sqlc.AlertTypeCustom, alert.AlertType)
+	assert.Equal(t, "pending", alert.Status)
+	assert.True(t, alert.ServiceMessage.Valid)
+	assert.Equal(t, "db pool exhausted", alert.ServiceMessage.String)
+	assert.True(t, alert.ServiceStatus.Valid)
+	assert.Equal(t, "error", alert.ServiceStatus.String)
+}
+
+// TestEnqueueAlert_DownHasNullServiceFields protects the existing alert types.
+func TestEnqueueAlert_DownHasNullServiceFields(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-alert-null@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-alert-null-monitor")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID: m.ID,
+		AlertType: sqlc.AlertTypeDown,
+	})
+	require.NoError(t, err)
+	assert.False(t, alert.ServiceMessage.Valid)
+	assert.False(t, alert.ServiceStatus.Valid)
+}
+
+// TestAlertQueue_AlertTypeCheckConstraint mirrors the monitor_events check.
+func TestAlertQueue_AlertTypeCheckConstraint(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-alert-check@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-alert-check-monitor")
+
+	for _, valid := range []string{"down", "recovery", "custom"} {
+		_, err := pool.Exec(ctx,
+			"INSERT INTO alert_queue (monitor_id, alert_type) VALUES ($1, $2)", m.ID, valid)
+		assert.NoError(t, err, "alert_type %q should be accepted", valid)
+	}
+
+	_, err := pool.Exec(ctx,
+		"INSERT INTO alert_queue (monitor_id, alert_type) VALUES ($1, $2)", m.ID, "bogus")
+	assert.Error(t, err, "unknown alert_type must still be rejected")
+}
+
+// TestCompleteAlert_PreservesServiceFields is the archival regression guard:
+// the CTE enumerates columns, so a missed column silently drops the reported
+// text when the alert moves to alert_history.
+func TestCompleteAlert_PreservesServiceFields(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-complete@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-complete-monitor")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID:      m.ID,
+		AlertType:      sqlc.AlertTypeCustom,
+		ServiceMessage: pgtype.Text{String: "db pool exhausted", Valid: true},
+		ServiceStatus:  pgtype.Text{String: "error", Valid: true},
+	})
+	require.NoError(t, err)
+
+	n, err := q.CompleteAlert(ctx, alert.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
+
+	var message, status string
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT service_message, service_status FROM alert_history WHERE id = $1", alert.ID,
+	).Scan(&message, &status))
+
+	assert.Equal(t, "db pool exhausted", message, "message must survive archival")
+	assert.Equal(t, "error", status, "status must survive archival")
+}
+
+// TestFailAlertFinal_PreservesServiceFields covers the other archival path.
+func TestFailAlertFinal_PreservesServiceFields(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-fail@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-fail-monitor")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID:      m.ID,
+		AlertType:      sqlc.AlertTypeCustom,
+		ServiceMessage: pgtype.Text{String: "upstream slow", Valid: true},
+		ServiceStatus:  pgtype.Text{String: "warning", Valid: true},
+	})
+	require.NoError(t, err)
+
+	n, err := q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{
+		ID:          alert.ID,
+		ErrorDetail: pgtype.Text{String: "smtp unreachable", Valid: true},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
+
+	var message, status string
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT service_message, service_status FROM alert_history WHERE id = $1", alert.ID,
+	).Scan(&message, &status))
+
+	assert.Equal(t, "upstream slow", message)
+	assert.Equal(t, "warning", status)
+}
+
+// 'custom' rows carry owner-only service text. Non-owner viewers (anonymous or
+// signed-in) of a public monitor must never receive them; the owner still does.
+func TestListMonitorEvents_CustomRowsAreOwnerOnly(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "custom-owner@example.com")
+	other := createTestUser(t, q, "custom-other@example.com")
+	m := createTestMonitor(t, q, owner.ID, "custom-visibility")
+	_, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{ID: m.ID, UserID: owner.ID, IsPublic: true})
+	require.NoError(t, err)
+
+	for _, ev := range []sqlc.InsertMonitorEventParams{
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventFirstPing},
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventCustom,
+			ServiceMessage: pgtype.Text{String: "db pool exhausted", Valid: true}},
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventCustom,
+			ServiceStatus: pgtype.Text{String: "degraded", Valid: true}},
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventDown},
+	} {
+		require.NoError(t, q.InsertMonitorEvent(ctx, ev))
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	tests := []struct {
+		name       string
+		viewer     pgtype.UUID
+		wantTypes  []string
+		wantCustom int
+	}{
+		{"owner sees custom rows", viewerID(owner.ID),
+			[]string{"down", "custom", "custom", "first_ping"}, 2},
+		{"signed-in non-owner gets no custom rows", viewerID(other.ID),
+			[]string{"down", "first_ping"}, 0},
+		{"anonymous gets no custom rows", pgtype.UUID{},
+			[]string{"down", "first_ping"}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+				MonitorID: m.ID, ViewerUserID: tt.viewer, LimitCount: 10,
+			})
+			require.NoError(t, err)
+			types := make([]string, len(rows))
+			custom := 0
+			for i, r := range rows {
+				types[i] = r.EventType
+				if r.EventType == sqlc.MonitorEventCustom {
+					custom++
+				} else {
+					assert.False(t, r.ServiceMessage.Valid, "transition rows carry no service text")
+					assert.False(t, r.ServiceStatus.Valid)
+				}
+			}
+			assert.Equal(t, tt.wantTypes, types)
+			assert.Equal(t, tt.wantCustom, custom)
+		})
+	}
+}
+
+// The custom-row filter is applied in SQL, so LIMIT counts only visible rows:
+// a non-owner paging 1-at-a-time through interleaved custom rows must still see
+// every visible row exactly once and get a full page whenever more exist.
+func TestListMonitorEvents_CustomFilterKeepsPaginationFull(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "custom-page-owner@example.com")
+	m := createTestMonitor(t, q, owner.ID, "custom-pagination")
+	_, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{ID: m.ID, UserID: owner.ID, IsPublic: true})
+	require.NoError(t, err)
+
+	// Oldest → newest: first_ping, custom, custom, recovery, custom, down.
+	for _, et := range []string{"first_ping", "custom", "custom", "recovery", "custom", "down"} {
+		params := sqlc.InsertMonitorEventParams{MonitorID: m.ID, EventType: et}
+		if et == sqlc.MonitorEventCustom {
+			params.ServiceMessage = pgtype.Text{String: "hidden", Valid: true}
+		}
+		require.NoError(t, q.InsertMonitorEvent(ctx, params))
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	var seen []string
+	var before pgtype.Timestamptz
+	var beforeID pgtype.UUID
+	for i := 0; i < 5; i++ {
+		page, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+			MonitorID: m.ID, LimitCount: 2, Before: before, BeforeID: beforeID,
+		})
+		require.NoError(t, err)
+		if len(page) == 0 {
+			break
+		}
+		for _, r := range page {
+			seen = append(seen, r.EventType)
+		}
+		if i == 0 {
+			assert.Len(t, page, 2, "first page is full despite custom rows interleaved")
+		}
+		last := page[len(page)-1]
+		before = pgtype.Timestamptz{Time: last.OccurredAt, Valid: true}
+		beforeID = pgtype.UUID{Bytes: last.ID, Valid: true}
+	}
+	assert.Equal(t, []string{"down", "recovery", "first_ping"}, seen)
+}

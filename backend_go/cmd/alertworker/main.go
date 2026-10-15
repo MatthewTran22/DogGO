@@ -37,6 +37,7 @@ type Notifier interface {
 	SendMonitoringGapAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
 	SendDownAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
 	SendRecoveryAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
+	SendCustomAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
 }
 
 func main() {
@@ -142,6 +143,13 @@ func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier,
 
 	ac := notify.NewAlertContext(info)
 
+	// Unlike every other AlertContext field, the service-reported text comes
+	// from the alert row rather than the monitor's notification config — it is
+	// per-alert data, captured from the heartbeat that raised it. Empty for
+	// down/recovery, where both columns are NULL.
+	ac.ServiceMessage = alert.ServiceMessage.String
+	ac.ServiceStatus = alert.ServiceStatus.String
+
 	// Build set of channels already sent on prior attempts so we don't
 	// re-send to them (prevents duplicate notifications on retry).
 	completed := parseChannelsCompleted(alert.ChannelsCompleted)
@@ -151,10 +159,12 @@ func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier,
 	switch alert.AlertType {
 	case "monitoring_gap":
 		succeeded, dispatchErr = notifier.SendMonitoringGapAlert(ctx, ac, completed)
-	case "down":
+	case sqlc.AlertTypeDown:
 		succeeded, dispatchErr = notifier.SendDownAlert(ctx, ac, completed)
-	case "recovery":
+	case sqlc.AlertTypeRecovery:
 		succeeded, dispatchErr = notifier.SendRecoveryAlert(ctx, ac, completed)
+	case sqlc.AlertTypeCustom:
+		succeeded, dispatchErr = notifier.SendCustomAlert(ctx, ac, completed)
 	default:
 		unknownErr := fmt.Errorf("unknown alert type %q", alert.AlertType)
 		log.Printf("alertworker: %v for alert %s", unknownErr, alert.ID)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"watchemgo/encrypt"
@@ -93,6 +94,12 @@ const (
 		"Recovered at: %s"
 )
 
+// slackEscaper neutralizes Slack's control characters in service-reported text
+// (custom alerts only). Slack parses <!channel>, <@U123> and <url|label> out of
+// message text, so escaping < and > (plus & as Slack requires) turns them into
+// plain visible text. Down and recovery alerts keep their own <!channel>.
+var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
 func slackAlertMessage(template, monitorName string) string {
 	return fmt.Sprintf(template,
 		monitorName,
@@ -110,6 +117,18 @@ func (a *SlackAlerter) SendDownAlert(ctx context.Context, monitorName, channelID
 // SendRecoveryAlert sends a recovery alert to the specified Slack channel.
 func (a *SlackAlerter) SendRecoveryAlert(ctx context.Context, monitorName, channelID, encryptedBotToken string) error {
 	return a.send(ctx, channelID, encryptedBotToken, slackAlertMessage(slackRecoveryTemplate, monitorName))
+}
+
+// SendCustomAlert sends a service-reported status/message to the specified
+// Slack channel. Either status or message may be empty, but not both.
+// Heartbeats are still arriving, so this is a warning, not an outage. The header
+// (:warning: + italic markdown) is Slack-specific; the body underneath is
+// shared with Discord/SMTP via customAlertBody.
+func (a *SlackAlerter) SendCustomAlert(ctx context.Context, monitorName, channelID, encryptedBotToken, status, message string) error {
+	monitorName, status, message = slackEscaper.Replace(monitorName), slackEscaper.Replace(status), slackEscaper.Replace(message)
+	header := fmt.Sprintf(":warning: *dogGO Notice: %s reported an issue*\n\n", monitorName)
+	text := header + customAlertBody(monitorName, status, message, "\n\n")
+	return a.send(ctx, channelID, encryptedBotToken, text)
 }
 
 func (a *SlackAlerter) send(ctx context.Context, channelID, encryptedBotToken, text string) error {
