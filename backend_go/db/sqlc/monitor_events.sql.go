@@ -37,12 +37,12 @@ type InsertMonitorEventParams struct {
 	ServiceStatus  pgtype.Text `json:"service_status"`
 }
 
-// Inserts a single event row. Called by the heartbeat handler after a
-// successful state transition (pending→active = first_ping; down→active = recovery),
-// and for 'custom' events when the heartbeat body carried a service-reported
-// message/status. service_message and service_status are NULL for every event
-// type except 'custom', and either one may be NULL on a 'custom' row — the
-// caller may send only a message or only a status.
+// Inserts a single event row. Heartbeat transitions are inserted atomically
+// inside RecordHeartbeat instead; this is called for 'custom' events when the
+// heartbeat body carried a service-reported message/status. service_message and
+// service_status are NULL for every event type except 'custom', and either one
+// may be NULL on a 'custom' row — the caller may send only a message or only a
+// status.
 func (q *Queries) InsertMonitorEvent(ctx context.Context, arg InsertMonitorEventParams) error {
 	_, err := q.db.Exec(ctx, insertMonitorEvent,
 		arg.MonitorID,

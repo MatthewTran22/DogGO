@@ -110,3 +110,6 @@
   opacity: 0.5;
   cursor: default;
 }
+
+.monitoring_gap { color: #885500; background: #fff1ce; }
+.monitoring_resumed { color: #205ea8; background: #edf4fc; }

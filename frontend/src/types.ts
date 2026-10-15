@@ -2,9 +2,15 @@
 // Field names are snake_case to match the json tags exactly. Do not introduce a
 // translation layer — keep types and wire format in lockstep.
 
-export type MonitorStatus = 'active' | 'down' | 'pending' | 'paused'
+export type MonitorStatus = 'active' | 'down' | 'pending' | 'paused' | 'unknown'
 
-export type MonitorEventType = 'first_ping' | 'down' | 'recovery' | 'custom'
+export type MonitorEventType =
+  | 'first_ping'
+  | 'down'
+  | 'recovery'
+  | 'monitoring_gap'
+  | 'monitoring_resumed'
+  | 'custom'
 
 export type Provider = 'google' | 'github' | 'discord'
 
@@ -33,6 +39,8 @@ export type ListMonitorEventsResponse = {
 // Monitor returned by GET /api/servers (list rows), GET /api/servers/{id},
 // PUT /api/servers/{id}. api_key is NOT included on these responses.
 export type Monitor = {
+  monitoring_gap_started_at?: string | null
+  monitoring_gap_ended_at?: string | null
   id: string
   user_id: string
   name: string
@@ -50,7 +58,7 @@ export type Monitor = {
   slack_workspace_name?: string | null
 }
 
-// POST /api/servers returns the raw sqlc.Monitor which includes api_key.
+// POST /api/servers returns the explicit monitor response plus api_key.
 export type MonitorWithKey = Monitor & { api_key: string }
 
 // GET /api/servers wraps the list with pagination + usage metadata.
@@ -79,6 +87,10 @@ export type RotateKeyResponse = { api_key: string }
 
 // GET /api/monitors/{id} — safe for owners and anonymous public viewers.
 export type MonitorPage = {
+  outage_started_at?: string | null
+  outage_ended_at?: string | null
+  monitoring_gap_started_at?: string | null
+  monitoring_gap_ended_at?: string | null
   id: string
   name: string
   status: MonitorStatus

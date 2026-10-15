@@ -30,12 +30,12 @@ ORDER BY e.occurred_at DESC, e.id DESC
 LIMIT @limit_count;
 
 -- name: InsertMonitorEvent :exec
--- Inserts a single event row. Called by the heartbeat handler after a
--- successful state transition (pending→active = first_ping; down→active = recovery),
--- and for 'custom' events when the heartbeat body carried a service-reported
--- message/status. service_message and service_status are NULL for every event
--- type except 'custom', and either one may be NULL on a 'custom' row — the
--- caller may send only a message or only a status.
+-- Inserts a single event row. Heartbeat transitions are inserted atomically
+-- inside RecordHeartbeat instead; this is called for 'custom' events when the
+-- heartbeat body carried a service-reported message/status. service_message and
+-- service_status are NULL for every event type except 'custom', and either one
+-- may be NULL on a 'custom' row — the caller may send only a message or only a
+-- status.
 INSERT INTO monitor_events (monitor_id, event_type, service_message, service_status)
 VALUES (@monitor_id, @event_type, sqlc.narg('service_message'), sqlc.narg('service_status'));
 

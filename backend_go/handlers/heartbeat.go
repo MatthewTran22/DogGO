@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"watchemgo/db/sqlc"
@@ -99,31 +100,21 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "monitor not found", http.StatusNotFound)
 		return
 	}
+	var databaseErr *pgconn.PgError
+	if errors.As(err, &databaseErr) && databaseErr.Code == "55000" {
+		http.Error(w, "monitoring recovery in progress", http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		log.Printf("heartbeat record failed: %v", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	// Log the state transition to monitor_events. Best-effort: a failure here
-	// must not roll back the heartbeat. The user-visible status already changed.
-	switch row.PreviousStatus {
-	case sqlc.MonitorStatusPending:
-		h.logMonitorEvent(row.ID, sqlc.MonitorEventFirstPing, ServiceMonitorMSG{})
-	case sqlc.MonitorStatusDown:
-		h.logMonitorEvent(row.ID, sqlc.MonitorEventRecovery, ServiceMonitorMSG{})
-	case sqlc.MonitorStatusActive, sqlc.MonitorStatusPaused:
-		// No transition: active heartbeats keep status active; paused monitors
-		// stay paused (RecordHeartbeat preserves both). Nothing to log.
-	default:
-		// Surface unexpected statuses if a new one is added without updating
-		// this switch — silent miss would be worse than a noisy log line.
-		log.Printf("heartbeat: unexpected previous_status %q for monitor %s — no event logged", row.PreviousStatus, row.ID)
-	}
-
-	// A service-reported message is independent of the transition switch above:
-	// it fires on any heartbeat carrying one, active→active included, since a
-	// still-healthy monitor is exactly the case where a service needs to report
+	// RecordHeartbeat commits transition events and recovery alerts atomically.
+	//
+	// A service-reported message is independent of those transitions: it fires on any heartbeat carrying one,
+	// active→active included, since a still-healthy monitor is exactly the case where a service needs to report
 	// a problem it can see but the dead-man's-switch cannot. Flooding is bounded
 	// by the heartbeat rate limit at the proxy, not here.
 	if svcMsg.reported() {
@@ -191,8 +182,8 @@ func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context,
 
 // recordServiceMessage writes the 'custom' event row and its alert as one
 // transaction, so a reported message is never logged without being alerted on
-// (or the reverse). Best-effort like logMonitorEvent: the heartbeat already
-// succeeded, so a failure is logged and counted but never propagated.
+// (or the reverse). Best-effort: the heartbeat already succeeded, so a failure
+// is logged and counted but never propagated.
 func (h *HeartbeatHandler) recordServiceMessage(monitorID uuid.UUID, svcMsg ServiceMonitorMSG) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -242,27 +233,6 @@ func writeServiceMessage(ctx context.Context, q HeartbeatQuerier, monitorID uuid
 		ServiceStatus:  status,
 	})
 	return err
-}
-
-// logMonitorEvent inserts a row into monitor_events with a short, detached
-// timeout. Failures are logged but never propagated — the heartbeat already
-// succeeded and the user-visible status changed; losing a log row is preferable
-// to rolling back the heartbeat.
-//
-// svcMsg is the zero value for state transitions, which store NULL for both
-// service columns; only 'custom' events carry service-reported text.
-func (h *HeartbeatHandler) logMonitorEvent(monitorID uuid.UUID, eventType string, svcMsg ServiceMonitorMSG) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := h.Queries.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
-		MonitorID:      monitorID,
-		EventType:      eventType,
-		ServiceMessage: nullableText(svcMsg.Message),
-		ServiceStatus:  nullableText(svcMsg.Status),
-	}); err != nil {
-		log.Printf("heartbeat: failed to log %s event for monitor %s: %v", eventType, monitorID, err)
-		metrics.MonitorEventInsertFailedTotal.WithLabelValues(eventType).Inc()
-	}
 }
 
 // decodeServiceMessage reads the optional ServiceMonitorMSG body. The body is

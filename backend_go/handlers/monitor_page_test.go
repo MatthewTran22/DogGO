@@ -119,6 +119,28 @@ func TestMonitorPageShow_NullHeartbeat(t *testing.T) {
 	assert.Nil(t, got["last_heartbeat_at"])
 }
 
+func TestMonitorPageShow_PlatformOutageWithoutMonitorGap(t *testing.T) {
+	end := time.Now().UTC().Truncate(time.Microsecond)
+	start := end.Add(-30 * time.Minute)
+	mock := &mockMonitorPageQuerier{getPageFn: func(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
+		return sqlc.GetMonitorPageRow{
+			ID: monitorPageTestID, Name: "Recovered", Status: sqlc.MonitorStatusActive,
+			ObservedAt: end, LastPingAt: pgtype.Timestamptz{Time: end, Valid: true},
+			OutageStartedAt: pgtype.Timestamptz{Time: start, Valid: true},
+			OutageEndedAt: pgtype.Timestamptz{Time: end, Valid: true},
+		}, nil
+	}}
+	recorder := httptest.NewRecorder()
+	(&MonitorPageHandler{Queries: mock}).Show(recorder, monitorPageRequest(http.MethodGet, "", false, ""))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var got monitorPageResponse
+	require.NoError(t, json.NewDecoder(recorder.Body).Decode(&got))
+	require.Equal(t, "active", got.Status)
+	require.Nil(t, got.MonitoringGapEndedAt)
+	require.Equal(t, &start, got.OutageStartedAt)
+	require.Equal(t, &end, got.OutageEndedAt)
+}
+
 func TestMonitorPageShow_PrivateMissingAndMalformedUseSame404(t *testing.T) {
 	mock := &mockMonitorPageQuerier{getPageFn: func(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
 		return sqlc.GetMonitorPageRow{}, pgx.ErrNoRows

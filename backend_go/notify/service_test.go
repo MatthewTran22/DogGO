@@ -768,3 +768,5 @@ func TestNotificationService_SendCustomAlert_ErrorPropagates(t *testing.T) {
 	assert.Error(t, err)
 	assert.Empty(t, succeeded)
 }
+
+func (m *mockSMTPAlerter) SendMonitoringGapAlert(_ context.Context, _, _ string) error { return nil }

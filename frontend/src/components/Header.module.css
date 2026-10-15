@@ -19,6 +19,21 @@
   outline-offset: 4px;
 }
 
+.docsLink {
+  margin-left: auto;
+  margin-right: var(--space-xl);
+  font-size: 14px;
+}
+
+.docsLink:hover {
+  text-decoration: underline;
+}
+
+.docsLink:focus-visible {
+  outline: 2px solid var(--accent-blue);
+  outline-offset: 4px;
+}
+
 .pillWrapper {
   position: relative;
 }
@@ -55,7 +70,7 @@
 
 @media (max-width: 640px) {
   .header {
-    flex-direction: column;
+    flex-wrap: wrap;
     gap: var(--space-md);
     align-items: flex-start;
   }

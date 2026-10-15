@@ -111,3 +111,7 @@ func (s *SMTPAlerter) send(ctx context.Context, toEmail, subject, body string) e
 	}
 	return nil
 }
+
+func (s *SMTPAlerter) SendMonitoringGapAlert(ctx context.Context, monitorName, toEmail string) error {
+	return s.send(ctx, toEmail, "dogGO monitoring gap: "+sanitizeHeader(monitorName), gapMessage(monitorName))
+}

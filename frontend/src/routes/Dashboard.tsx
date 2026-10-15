@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import Header from '../components/Header'
 import SectionHeader from '../components/SectionHeader'
 import ServiceCard from '../components/ServiceCard'
+import { DashboardCoverageGapNotice } from '../components/CoverageGapNotice'
 import EmptyState from '../components/EmptyState'
 import AddServiceModal from '../components/modals/AddServiceModal'
 import EditServiceModal from '../components/modals/EditServiceModal'
@@ -160,6 +161,7 @@ function Dashboard() {
         onQuickStart={() => setQuickOpen(true)}
         onAdd={() => setAddOpen(true)}
       />
+      <DashboardCoverageGapNotice monitors={list} />
       {servers.isLoading ? (
         <p className={styles.statusMessage}>Loading services…</p>
       ) : servers.isError ? (

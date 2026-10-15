@@ -84,3 +84,7 @@ Detailed project knowledge is split across rule files that Claude loads automati
 ## Key Conventions
 
 - **Secrets are required:** `SESSION_SECRET` must be set or the app crashes on startup. No hardcoded fallbacks.
+
+## Recovery database tests
+
+Explicit `DATABASE_URL` in Go system tests must identify an isolated test database; unavailable configured databases fail instead of silently skipping. Tests truncate fixture tables, so never use an application database.

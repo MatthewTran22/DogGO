@@ -11,8 +11,8 @@
 -- dispatch state) and an `error_detail` column (watchemgo's own failure text) —
 -- the service_ prefix keeps "what the user's service reported" unambiguous.
 --
--- The inline CHECKs from 000009/000010/000012 are unnamed, so Postgres assigned
--- them <table>_<column>_check. Dropped without IF EXISTS: if a name doesn't
+-- The CHECKs on these tables (inline in 000009/000010/000012, re-added by 000014)
+-- carry the Postgres-assigned names <table>_<column>_check. Dropped without IF EXISTS: if a name doesn't
 -- match, the migration should fail loudly rather than silently leave a
 -- constraint in place that would reject every 'custom' row.
 
@@ -25,7 +25,7 @@ ALTER TABLE monitor_events
 
 ALTER TABLE monitor_events
     ADD CONSTRAINT monitor_events_event_type_check
-    CHECK (event_type IN ('first_ping', 'down', 'recovery', 'custom'));
+    CHECK (event_type IN ('first_ping', 'down', 'recovery', 'monitoring_gap', 'monitoring_resumed', 'custom'));
 
 ALTER TABLE alert_queue
     ADD COLUMN service_message TEXT,
@@ -36,7 +36,7 @@ ALTER TABLE alert_queue
 
 ALTER TABLE alert_queue
     ADD CONSTRAINT alert_queue_alert_type_check
-    CHECK (alert_type IN ('down', 'recovery', 'custom'));
+    CHECK (alert_type IN ('down', 'recovery', 'monitoring_gap', 'custom'));
 
 ALTER TABLE alert_history
     ADD COLUMN service_message TEXT,
@@ -47,4 +47,4 @@ ALTER TABLE alert_history
 
 ALTER TABLE alert_history
     ADD CONSTRAINT alert_history_alert_type_check
-    CHECK (alert_type IN ('down', 'recovery', 'custom'));
+    CHECK (alert_type IN ('down', 'recovery', 'monitoring_gap', 'custom'));

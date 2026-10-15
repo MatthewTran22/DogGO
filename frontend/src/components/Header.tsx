@@ -19,6 +19,7 @@ function Header({ user, onOpenSettings, onSignOut }: Props) {
       <Link to="/dashboard" className={styles.brandLink}>
         <Logo />
       </Link>
+      <Link to="/docs/error-codes" className={styles.docsLink}>Docs</Link>
       {user ? <div className={styles.pillWrapper}>
         <button
           type="button"

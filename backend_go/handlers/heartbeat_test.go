@@ -330,113 +330,28 @@ func TestPing_ZeroJitterSkipsDelay(t *testing.T) {
 	assert.Less(t, time.Since(start), 50*time.Millisecond, "zero jitter should add no delay")
 }
 
-// --- Monitor event log tests ---
-
-func TestPing_LogsFirstPingEvent_OnPendingToActive(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "pending")
-
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
+// Transition events belong to the RecordHeartbeat transaction; a second write
+// here could duplicate an event or lose it after the heartbeat has committed.
+func TestPing_DoesNotWriteEventsOutsideHeartbeatTransaction(t *testing.T) {
+	for _, previous := range []string{"pending", "down", "active", "paused"} {
+		t.Run(previous, func(t *testing.T) {
+			apiKey := uuid.New()
+			monitor := activeHeartbeatRow(apiKey, previous)
+			if previous == "paused" {
+				monitor.Status = "paused"
+			}
+			mock := &mockHeartbeatQuerier{
+				recordHeartbeatFn: func(context.Context, uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+					return monitor, nil
+				},
+			}
+			w := httptest.NewRecorder()
+			(&HeartbeatHandler{Queries: mock}).Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+			require.Equal(t, http.StatusOK, w.Code)
+			require.Len(t, mock.recordedHeartbeats, 1)
+			require.Empty(t, mock.insertedEvents, "event insertion must be atomic inside RecordHeartbeat")
+		})
 	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	require.Len(t, mock.insertedEvents, 1, "exactly one event should be logged for pending→active")
-	assert.Equal(t, monitor.ID, mock.insertedEvents[0].MonitorID)
-	assert.Equal(t, "first_ping", mock.insertedEvents[0].EventType)
-}
-
-func TestPing_LogsRecoveryEvent_OnDownToActive(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "down")
-
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
-	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	require.Len(t, mock.insertedEvents, 1, "exactly one event should be logged for down→active")
-	assert.Equal(t, monitor.ID, mock.insertedEvents[0].MonitorID)
-	assert.Equal(t, "recovery", mock.insertedEvents[0].EventType)
-}
-
-func TestPing_NoEvent_OnActiveToActive(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "active")
-
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
-	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Empty(t, mock.insertedEvents, "no event log row for active→active")
-}
-
-func TestPing_EventLogFailure_StillReturns200(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "pending")
-
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
-		insertMonitorEventFn: func(_ context.Context, _ sqlc.InsertMonitorEventParams) error {
-			return fmt.Errorf("simulated event-log failure")
-		},
-	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-
-	assert.Equal(t, http.StatusOK, w.Code, "heartbeat must succeed even when event-log insert fails")
-	assert.Len(t, mock.insertedEvents, 1, "insert was attempted")
-}
-
-// Event logging must remain bounded after the heartbeat commits.
-func TestPing_EventLogBlocking_DoesNotDeadlockHeartbeat(t *testing.T) {
-	apiKey := uuid.New()
-	monitor := activeHeartbeatRow(apiKey, "down")
-
-	mock := &mockHeartbeatQuerier{
-		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-			return monitor, nil
-		},
-		insertMonitorEventFn: func(ctx context.Context, _ sqlc.InsertMonitorEventParams) error {
-			// Block until ctx.Done() — simulates a hung DB. Returns the ctx
-			// error so the handler logs and moves on.
-			<-ctx.Done()
-			return ctx.Err()
-		},
-	}
-	hb := &HeartbeatHandler{Queries: mock}
-
-	start := time.Now()
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
-	elapsed := time.Since(start)
-
-	assert.Equal(t, http.StatusOK, w.Code, "heartbeat must return 200 even when event-log insert hangs")
-	assert.GreaterOrEqual(t, elapsed, 4*time.Second, "event insert should wait for the configured timeout")
-	assert.Less(t, elapsed, 8*time.Second, "handler latency must be bounded by the event-log WithTimeout")
 }
 
 func TestPing_AtomicRecoveryFailure_SucceedsOnFifthRetry(t *testing.T) {
@@ -468,8 +383,7 @@ func TestPing_AtomicRecoveryFailure_SucceedsOnFifthRetry(t *testing.T) {
 		assert.Equal(t, mock.recordedHeartbeats[0].HeartbeatAt, attempt.HeartbeatAt,
 			"every retry must preserve the original heartbeat receive time")
 	}
-	require.Len(t, mock.insertedEvents, 1)
-	assert.Equal(t, sqlc.MonitorEventRecovery, mock.insertedEvents[0].EventType)
+	require.Empty(t, mock.insertedEvents, "RecordHeartbeat commits the event atomically")
 }
 
 func TestPing_AtomicRecoveryFailure_Returns500AfterFiveRetries(t *testing.T) {
@@ -769,35 +683,20 @@ func TestPing_ServiceMessage_StatusTruncated(t *testing.T) {
 	assert.Equal(t, 2000, len(events[0].ServiceStatus.String))
 }
 
-// TestPing_ServiceMessage_TransitionInteraction proves the custom path is
-// additive: a heartbeat that both changes state and carries a message produces
-// the transition event *and* the custom event/alert, neither clobbering the
-// other. The recovery alert is enqueued atomically inside RecordHeartbeat, so the
-// handler itself only ever enqueues the custom alert.
+// TestPing_ServiceMessage_TransitionInteraction proves the custom path fires
+// whatever the transition was. Transition events and the recovery alert are
+// written atomically inside RecordHeartbeat (covered by the sqlc system tests),
+// so the handler itself only ever inserts the custom event and enqueues the
+// custom alert.
 func TestPing_ServiceMessage_TransitionInteraction(t *testing.T) {
 	tests := []struct {
-		name              string
-		previousStatus    string
-		wantTransitionEvt string // "" = no transition event
+		name           string
+		previousStatus string
 	}{
-		{
-			name:              "pending to active logs first_ping plus custom",
-			previousStatus:    "pending",
-			wantTransitionEvt: sqlc.MonitorEventFirstPing,
-		},
-		{
-			name:              "down to active logs recovery plus custom",
-			previousStatus:    "down",
-			wantTransitionEvt: sqlc.MonitorEventRecovery,
-		},
-		{
-			name:           "active to active logs only custom",
-			previousStatus: "active",
-		},
-		{
-			name:           "paused monitor still reports its message",
-			previousStatus: "paused",
-		},
+		{name: "pending to active still records custom", previousStatus: "pending"},
+		{name: "down to active still records custom", previousStatus: "down"},
+		{name: "active to active records custom", previousStatus: "active"},
+		{name: "paused monitor still reports its message", previousStatus: "paused"},
 	}
 
 	for _, tt := range tests {
@@ -823,17 +722,7 @@ func TestPing_ServiceMessage_TransitionInteraction(t *testing.T) {
 			assert.Equal(t, "disk 91% full", custom[0].ServiceMessage.String)
 			assert.Len(t, alertsOfType(mock.enqueuedAlerts, sqlc.AlertTypeCustom), 1)
 
-			if tt.wantTransitionEvt != "" {
-				transition := eventsOfType(mock.insertedEvents, tt.wantTransitionEvt)
-				require.Len(t, transition, 1, "transition event should still be logged")
-				// Transition rows never carry service text.
-				assert.False(t, transition[0].ServiceMessage.Valid)
-				assert.False(t, transition[0].ServiceStatus.Valid)
-				assert.Len(t, mock.insertedEvents, 2)
-			} else {
-				assert.Len(t, mock.insertedEvents, 1, "only the custom event expected")
-			}
-
+			assert.Len(t, mock.insertedEvents, 1, "handler inserts only the custom event")
 			assert.Len(t, mock.enqueuedAlerts, 1, "handler enqueues only the custom alert")
 		})
 	}
