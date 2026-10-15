@@ -35,8 +35,8 @@ type InsertMonitorEventParams struct {
 	EventType string    `json:"event_type"`
 }
 
-// Inserts a single event row. Called by the heartbeat handler after a
-// successful state transition (pending→active = first_ping; down→active = recovery).
+// Inserts a standalone event row. Heartbeat transitions are inserted atomically
+// inside RecordHeartbeat instead.
 func (q *Queries) InsertMonitorEvent(ctx context.Context, arg InsertMonitorEventParams) error {
 	_, err := q.db.Exec(ctx, insertMonitorEvent, arg.MonitorID, arg.EventType)
 	return err

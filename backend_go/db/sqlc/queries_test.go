@@ -18,6 +18,7 @@ import (
 
 	"watchemgo/db"
 	"watchemgo/db/sqlc"
+	"watchemgo/recovery"
 )
 
 func init() {
@@ -36,6 +37,14 @@ func databaseURL() string {
 // the underlying pool (for raw SQL in edge-case tests). It registers a cleanup
 // that truncates all tables after the test.
 func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
+	q, pool := testDB(t)
+	m, err := recovery.Start(context.Background(), pool)
+	require.NoError(t, err)
+	t.Cleanup(m.Close)
+	return q, pool
+}
+
+func testDB(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -43,10 +52,15 @@ func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 
 	pool, err := db.Connect(ctx, dbURL)
 	if err != nil {
+		if os.Getenv("DATABASE_URL") != "" {
+			t.Fatalf("configured test database unavailable: %v", err)
+		}
 		t.Skipf("skipping: cannot connect to Postgres: %v", err)
 	}
 
 	require.NoError(t, db.RunMigrations(dbURL))
+	_, err = pool.Exec(ctx, "TRUNCATE monitoring_runtime, monitoring_gaps")
+	require.NoError(t, err)
 
 	t.Cleanup(func() {
 		// alert_history has no FK to monitors, so it must be truncated explicitly.
@@ -727,6 +741,12 @@ func TestRecordHeartbeat_ConcurrentRecoveryEnqueuesOnce(t *testing.T) {
 		monitor.ID,
 	).Scan(&recoveryAlerts))
 	assert.Equal(t, 1, recoveryAlerts, "concurrent heartbeats must enqueue one recovery alert")
+	var recoveryEvents int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM monitor_events WHERE monitor_id = $1 AND event_type = 'recovery'",
+		monitor.ID,
+	).Scan(&recoveryEvents))
+	assert.Equal(t, 1, recoveryEvents, "concurrent heartbeats must record one recovery event")
 }
 
 // TestRecordHeartbeat_TriggerAt verifies the trigger_at formula:

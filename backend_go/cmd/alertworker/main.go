@@ -34,6 +34,7 @@ type AlertQuerier interface {
 
 // Notifier abstracts the notification service for unit testing.
 type Notifier interface {
+	SendMonitoringGapAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
 	SendDownAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
 	SendRecoveryAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
 }
@@ -148,6 +149,8 @@ func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier,
 	var succeeded []string
 	var dispatchErr error
 	switch alert.AlertType {
+	case "monitoring_gap":
+		succeeded, dispatchErr = notifier.SendMonitoringGapAlert(ctx, ac, completed)
 	case "down":
 		succeeded, dispatchErr = notifier.SendDownAlert(ctx, ac, completed)
 	case "recovery":

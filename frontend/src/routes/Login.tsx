@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import Logo from '../components/Logo'
 import ProviderIcon from '../components/ProviderIcon'
 import { useMe } from '../api/hooks/useSession'
@@ -68,6 +68,7 @@ function Login() {
           <ProviderIcon provider="discord" />
           Sign in with Discord
         </button>
+        <p className={styles.note}><Link to="/docs/error-codes">Documentation &amp; error codes</Link></p>
         {!reallyUnauthed && me.isError ? (
           <p className={styles.note}>
             Couldn’t reach the server. Try again in a moment.

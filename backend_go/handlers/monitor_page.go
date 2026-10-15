@@ -33,6 +33,10 @@ type MonitorPageHandler struct {
 }
 
 type monitorPageResponse struct {
+	OutageStartedAt *time.Time `json:"outage_started_at"`
+	OutageEndedAt   *time.Time `json:"outage_ended_at"`
+	MonitoringGapStartedAt *time.Time `json:"monitoring_gap_started_at"`
+	MonitoringGapEndedAt   *time.Time `json:"monitoring_gap_ended_at"`
 	ID              uuid.UUID  `json:"id"`
 	Name            string     `json:"name"`
 	Status          string     `json:"status"`
@@ -112,7 +116,11 @@ func (h *MonitorPageHandler) Show(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, monitorPageResponse{
 		ID:              monitor.ID,
 		Name:            monitor.Name,
-		Status:          monitor.Status,
+		Status:                 gapStatus(monitor.Status, monitor.TriggerAt, monitor.MonitoringGapStartedAt),
+		MonitoringGapStartedAt: timestampPtr(monitor.MonitoringGapStartedAt),
+		MonitoringGapEndedAt:   timestampPtr(monitor.MonitoringGapEndedAt),
+		OutageStartedAt: timestampPtr(monitor.OutageStartedAt),
+		OutageEndedAt: timestampPtr(monitor.OutageEndedAt),
 		LastHeartbeatAt: lastHeartbeat,
 		ObservedAt:      monitor.ObservedAt,
 		IsOwner:         monitor.IsOwner.Valid && monitor.IsOwner.Bool,

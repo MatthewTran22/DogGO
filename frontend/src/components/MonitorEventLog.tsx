@@ -8,6 +8,8 @@ type Props = {
 
 const EVENT_LABELS: Record<MonitorEventType, string> = {
   first_ping: 'First ping',
+  monitoring_gap: 'Monitoring gap',
+  monitoring_resumed: 'Fresh ping after gap',
   recovery: 'Recovered',
   down: 'Down',
 }

@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import Header from '../components/Header'
 import Button from '../components/Button'
 import { FormError } from '../components/Field'
+import CoverageGapNotice from '../components/CoverageGapNotice'
 import StatusBadge from '../components/StatusBadge'
 import MonitorEventLog from '../components/MonitorEventLog'
 import SettingsModal from '../components/modals/SettingsModal'
@@ -143,6 +144,11 @@ function MonitorEvents() {
               </Link>
             ) : null}
           </div>
+
+          <CoverageGapNotice monitor={{
+            monitoring_gap_started_at: monitor.data.outage_started_at,
+            monitoring_gap_ended_at: monitor.data.outage_ended_at,
+          }} />
 
           <dl className={styles.summary}>
             <div className={styles.summaryItem}>

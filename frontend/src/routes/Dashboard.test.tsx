@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, waitFor } from '@testing-library/react'
+import { render, waitFor, within } from '@testing-library/react'
 import Dashboard from './Dashboard'
 import * as endpoints from '../api/endpoints'
 import { ApiError } from '../api/client'
@@ -127,4 +127,34 @@ describe('Dashboard', () => {
       await findByRole('button', { name: /Retry/i }),
     ).toBeInTheDocument()
   })
+})
+
+it('describes separate gaps as uncertain coverage while preserving monitor statuses', async () => {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-05-10T13:00:00Z'))
+  vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
+  vi.spyOn(endpoints, 'listServers').mockResolvedValue({
+    ...emptyList(),
+    servers: [
+      { ...monitor, status: 'unknown', monitoring_gap_started_at: '2026-05-10T11:30:00Z', monitoring_gap_ended_at: '2026-05-10T12:00:00Z' },
+      { ...monitor, id: 'm2', name: 'long-interval', monitoring_gap_started_at: '2026-05-10T08:00:00Z', monitoring_gap_ended_at: '2026-05-10T09:00:00Z' },
+    ],
+    total: 2,
+    monitor_count: 2,
+  })
+  const { wrapper: Wrapper } = createRouterWrapper(['/dashboard'])
+  const { findByRole, getByRole, getAllByRole, queryByText } = render(<Wrapper><Dashboard /></Wrapper>)
+  const notice = await findByRole('status')
+  const card = getByRole('link', { name: 'View web-server monitor' })
+  expect(getAllByRole('status')).toHaveLength(1)
+  expect(notice).toHaveTextContent('Monitoring coverage may be incomplete between')
+  expect(notice).toHaveTextContent('This range may include multiple outages and periods of normal operation.')
+  expect(notice).not.toHaveTextContent('DogGO experienced downtime')
+  expect(notice.querySelectorAll('time')[0]).toHaveAttribute('datetime', '2026-05-10T08:00:00.000Z')
+  expect(notice.querySelectorAll('time')[1]).toHaveAttribute('datetime', '2026-05-10T12:00:00.000Z')
+  expect(getByRole('heading', { name: 'Your Services' }).compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(notice.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(within(card).getByText('Unknown')).toBeInTheDocument()
+  expect(within(card).queryByRole('status')).not.toBeInTheDocument()
+  expect(within(getByRole('link', { name: 'View long-interval monitor' })).getByText('Active')).toBeInTheDocument()
+  expect(queryByText(/was unavailable from/)).not.toBeInTheDocument()
 })

@@ -16,11 +16,16 @@ WHERE id = $1 AND user_id = $2;
 -- read their monitor; anonymous and non-owner viewers can read it only when
 -- public access is enabled. The same no-row result is used for private and
 -- nonexistent UUIDs so callers do not leak monitor existence.
-SELECT m.id, m.name, m.status, m.last_ping_at,
+SELECT m.id, m.name, m.status, m.last_ping_at, m.trigger_at,
+       m.monitoring_gap_started_at, m.monitoring_gap_ended_at,
+       outage.started_at AS outage_started_at, outage.ended_at AS outage_ended_at,
        now()::timestamptz AS observed_at,
        (sqlc.narg('viewer_user_id')::uuid IS NOT NULL
         AND m.user_id = sqlc.narg('viewer_user_id')::uuid) AS is_owner
 FROM monitors m
+LEFT JOIN (
+    SELECT started_at, ended_at FROM monitoring_gaps ORDER BY id DESC LIMIT 1
+) outage ON outage.ended_at > now() - interval '24 hours'
 WHERE m.id = @id
   AND (
     m.is_public
@@ -95,30 +100,45 @@ WHERE api_key = @api_key;
 
 -- name: RecordHeartbeat :one
 WITH previous AS (
-    SELECT locked.id, locked.status AS previous_status
+    SELECT locked.id, locked.status AS previous_status,
+           locked.monitoring_gap_ended_at AS previous_gap_end
     FROM monitors AS locked
-    WHERE locked.api_key = @api_key
+    WHERE locked.api_key = @api_key AND monitoring_require_ready()
     FOR UPDATE
 ),
 updated AS (
     UPDATE monitors m
-    SET last_ping_at = sqlc.arg(heartbeat_at)::timestamptz,
-        status = CASE WHEN m.status IN ('pending', 'down') THEN 'active' ELSE m.status END,
-        trigger_at = sqlc.arg(heartbeat_at)::timestamptz + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600))
+    SET last_ping_at = GREATEST(m.last_ping_at, sqlc.arg(heartbeat_at)::timestamptz),
+        monitoring_gap_started_at = CASE WHEN sqlc.arg(heartbeat_at)::timestamptz >= m.monitoring_gap_ended_at THEN NULL ELSE m.monitoring_gap_started_at END,
+        monitoring_gap_ended_at = CASE WHEN sqlc.arg(heartbeat_at)::timestamptz >= m.monitoring_gap_ended_at THEN NULL ELSE m.monitoring_gap_ended_at END,
+        status = CASE WHEN m.status IN ('pending', 'down') AND (m.last_ping_at IS NULL OR sqlc.arg(heartbeat_at)::timestamptz > m.last_ping_at)
+            AND (m.monitoring_gap_ended_at IS NULL OR sqlc.arg(heartbeat_at)::timestamptz >= m.monitoring_gap_ended_at) THEN 'active' ELSE m.status END,
+        trigger_at = GREATEST(m.last_ping_at, sqlc.arg(heartbeat_at)::timestamptz) + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600))
     FROM previous
     WHERE m.id = previous.id
     RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period,
               m.status, m.last_ping_at, m.created_at, m.notify_email,
               m.notify_discord, m.discord_channel_id, m.notify_slack,
               m.slack_channel_id, m.slack_workspace_id, m.trigger_at,
-              previous.previous_status
+              previous.previous_status, previous.previous_gap_end
 ),
 enqueued AS (
     INSERT INTO alert_queue (monitor_id, alert_type)
     SELECT id, 'recovery'
     FROM updated
-    WHERE previous_status = 'down'
+    WHERE previous_status = 'down' AND status = 'active'
     RETURNING monitor_id
+), transition_events AS (
+    -- Commit state-transition history with the heartbeat and recovery alert.
+    INSERT INTO monitor_events(monitor_id, event_type, occurred_at)
+    SELECT id, CASE previous_status WHEN 'pending' THEN 'first_ping' ELSE 'recovery' END,
+           sqlc.arg(heartbeat_at)::timestamptz
+    FROM updated
+    WHERE previous_status IN ('pending', 'down') AND status = 'active'
+), resumed AS (
+    INSERT INTO monitor_events(monitor_id,event_type,occurred_at)
+    SELECT id,'monitoring_resumed',sqlc.arg(heartbeat_at)::timestamptz FROM updated
+    WHERE previous_gap_end IS NOT NULL AND sqlc.arg(heartbeat_at)::timestamptz >= previous_gap_end
 )
 SELECT updated.id, updated.api_key, updated.user_id, updated.name,
        updated.interval_sec, updated.grace_period, updated.status,
@@ -162,12 +182,15 @@ WITH marked AS (
     FROM (
         SELECT id FROM monitors
         WHERE status = 'active'
-          AND trigger_at IS NOT NULL
-          AND trigger_at < now()
+          AND monitoring_is_ready()
+          -- After a gap, require one full interval plus normal capped grace
+          -- of observable time. Preserve the real last ping and its deadline.
+          AND COALESCE(monitoring_gap_ended_at + make_interval(secs => interval_sec + LEAST(interval_sec * grace_period, 3600)), trigger_at) < now()
         FOR UPDATE SKIP LOCKED
         LIMIT @batch_size
     ) stale
-    WHERE m.id = stale.id AND m.trigger_at < now()
+    WHERE m.id = stale.id AND m.status = 'active'
+      AND COALESCE(m.monitoring_gap_ended_at + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600)), m.trigger_at) < now()
     RETURNING m.id, m.name
 ),
 enqueued AS (

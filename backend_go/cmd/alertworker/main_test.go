@@ -708,3 +708,17 @@ func TestDispatchAlert_AlertContextFromNotificationInfo(t *testing.T) {
 	assert.Equal(t, "987654321", capturedAC.DiscordUserID)
 	assert.False(t, capturedAC.NotifySlack)
 }
+
+func (m *mockNotifier) SendMonitoringGapAlert(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
+	return []string{"email"}, nil
+}
+
+func TestDispatchAlert_MonitoringGap(t *testing.T) {
+	q := newMockAlertQuerier()
+	n := newMockNotifier()
+	alert := makeAlert("monitoring_gap", 0, 3)
+	dispatchAlert(context.Background(), q, n, alert)
+	require.Equal(t, 0, n.sendDownAlertCalls)
+	require.Equal(t, 0, n.sendRecoveryAlertCalls)
+	require.Equal(t, []uuid.UUID{alert.ID}, q.completeAlertCalls)
+}
