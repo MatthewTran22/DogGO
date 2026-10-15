@@ -129,7 +129,7 @@ describe('Dashboard', () => {
   })
 })
 
-it('shows one shared gap notice above the cards while preserving their statuses', async () => {
+it('describes separate gaps as uncertain coverage while preserving monitor statuses', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-05-10T13:00:00Z'))
   vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
   vi.spyOn(endpoints, 'listServers').mockResolvedValue({
@@ -146,8 +146,9 @@ it('shows one shared gap notice above the cards while preserving their statuses'
   const notice = await findByRole('status')
   const card = getByRole('link', { name: 'View web-server monitor' })
   expect(getAllByRole('status')).toHaveLength(1)
-  expect(notice).toHaveTextContent('DogGO experienced downtime')
-  expect(notice).toHaveTextContent('Some monitors may be affected by missed pings during this time.')
+  expect(notice).toHaveTextContent('Monitoring coverage may be incomplete between')
+  expect(notice).toHaveTextContent('This range may include multiple outages and periods of normal operation.')
+  expect(notice).not.toHaveTextContent('DogGO experienced downtime')
   expect(notice.querySelectorAll('time')[0]).toHaveAttribute('datetime', '2026-05-10T08:00:00.000Z')
   expect(notice.querySelectorAll('time')[1]).toHaveAttribute('datetime', '2026-05-10T12:00:00.000Z')
   expect(getByRole('heading', { name: 'Your Services' }).compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
