@@ -14,7 +14,7 @@ Push-based monitoring written in Go
 
 
 ## Project Description
-DogGO is a web-based service designed to monitor public and private services and background jobs through a heartbeat pattern. Monitored services send periodic HTTPS pings to DogGO’s endpoint. These pings are accompanied by an API key unique to each monitor. The system marks the services as “down” and notifies users via Email, Discord, and/or Slack if a ping misses its set grace period. DogGO uses OAuth login from providers such as Google, GitHub, and Discord. Through the dashboard, users are able to manage their monitors, view status, and configure multi-channel alerts.
+DogGO is a web-based service that monitors services and background jobs using authenticated heartbeat pings. When a heartbeat is not received before its expiration time, DogGO marks the service as down and sends an alert through email, Discord, or Slack. Users can sign in with OAuth to manage monitors, view their status, and configure alert channels.
 
 ## Prototype Scope
 ### What Works End to End
@@ -33,7 +33,7 @@ DogGO is a web-based service designed to monitor public and private services and
 > **TODO:** Document incomplete work and the remaining scope for the Project Expo.
 
 ## System Architecture
-
+<img width="1714" height="854" alt="image" src="https://github.com/user-attachments/assets/b5bcdc6d-b62d-49ff-93c6-b6098d06c34d" />
 
 ## Prerequisites
 
@@ -103,16 +103,11 @@ Website: [doggo.ink](https://doggo.ink)
 
 ## API Reference
 
-<!-- <details> -->
-<!-- <summary>Click to expand API endpoints</summary> -->
-
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/api/heartbeat` | Record a heartbeat (`Authorization: Bearer <api_key>`) |
+| `POST` | `/api/heartbeat` | Record a heartbeat or report a custom alert using a bearer API key |
 
-<!-- </details> -->
-
-## What's Next (195B)
+## What's Next
 - A cenrtalized database
 - Load balancing
 - An optimized monitoring core that can utilize multiple VMs
