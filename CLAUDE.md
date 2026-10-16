@@ -10,11 +10,11 @@
 
 ```bash
 # Run all services locally (watchemgo + stalechecker + alertworker + ratelimiter + redis + postgres)
-# Requires backend_go/.env with SESSION_SECRET and POSTGRES_PASSWORD
-POSTGRES_PASSWORD=localdev docker compose up --build
+# Requires a root .env copied from .env.example
+docker compose up --build
 
 # Run in background
-POSTGRES_PASSWORD=localdev docker compose up --build -d
+docker compose up --build -d
 
 # Stop all services
 docker compose down
@@ -51,6 +51,8 @@ After every code change, run these before considering the task complete:
 **Required (all processes):**
 - `SESSION_SECRET` — used for session cookies and as fallback encryption key
 - `POSTGRES_PASSWORD` — used by Docker Compose to configure Postgres and build `DATABASE_URL`
+
+Local configuration lives in the repository-root `.env`, copied from `.env.example`. Docker Compose injects that file into the Go services and uses it for Compose variable interpolation. Go entry points also load `../.env` when run directly from `backend_go/`.
 
 **Per-process env vars:**
 

@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	_ "github.com/joho/godotenv/autoload"
+	"github.com/joho/godotenv"
 
 	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
@@ -41,6 +41,8 @@ type Notifier interface {
 }
 
 func main() {
+	_ = godotenv.Load("../.env")
+
 	if err := encrypt.Init(); err != nil {
 		log.Fatalf("Failed to initialize encryption: %v", err)
 	}

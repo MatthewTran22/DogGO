@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/joho/godotenv/autoload"
+	"github.com/joho/godotenv"
 	"github.com/markbates/goth"
 	"github.com/markbates/goth/gothic"
 
@@ -31,6 +31,8 @@ import (
 )
 
 func main() {
+	_ = godotenv.Load("../.env")
+
 	auth.InitAuth()
 
 	if err := encrypt.Init(); err != nil {
