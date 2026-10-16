@@ -16,8 +16,8 @@ Push-based monitoring written in Go
 ## Project Description
 DogGO is a web-based service designed to monitor public and private services and background jobs through a heartbeat pattern. Monitored services send periodic HTTPS pings to DogGO’s endpoint. These pings are accompanied by an API key unique to each monitor. The system marks the services as “down” and notifies users via Email, Discord, and/or Slack if a ping misses its set grace period. DogGO uses OAuth login from providers such as Google, GitHub, and Discord. Through the dashboard, users are able to manage their monitors, view status, and configure multi-channel alerts.
 
-## Proof of Concept Scope
-### What This PoC Demonstrates
+## Prototype Scope
+### What Works End to End
 
 - **Heartbeat monitoring:** Servers register with DogGo and send periodic pings via an authenticated API endpoint. If a ping is missed beyond the configured grace period, the monitor is marked "down."
 - **OAuth login:** Users authenticate via Google, GitHub, or Discord using the `goth` library.
@@ -28,46 +28,58 @@ DogGO is a web-based service designed to monitor public and private services and
 - **API key security:** Keys are shown only once on creation or rotation and never returned on read operations.
 - **CI/CD pipeline:** Automated lint, test, Docker build, canary deploy with smoke tests, and matrix rollout to multiple VMs via GitHub Actions.
 
-### Not Yet Included
+### Incomplete and Remaining for the Expo
 
-- A centralized database
-- Load balancing
-- An optimized monitoring core that can utilize multiple VMs
+> **TODO:** Document incomplete work and the remaining scope for the Project Expo.
+
+## System Architecture
+
 
 ## Prerequisites
 
-- [Go](https://go.dev/dl/) v1.25+
-wh- [Docker](https://docs.docker.com/get-docker/)
 - [Git](https://git-scm.com/downloads)
+- [Docker](https://docs.docker.com/get-docker/) with Docker Compose v2
+- [Go](https://go.dev/dl/) v1.25+
+- [Node.js](https://nodejs.org/) v20+
+- [pnpm](https://pnpm.io/installation) v10.33.0
 - OAuth credentials for at least one provider (Google, GitHub, or Discord)
 
 ## Installation
 
 ```bash
 # Clone the repository
-git clone https://github.com/MatthewTran22/group-project-watchemgo.git
-cd group-project-watchemgo
+git clone https://github.com/vietnguyen2358/DogGO.git
+cd DogGO
 
-# Create the root .env file used by Docker Compose and the Go services
+# Create the root environment file
 cp .env.example .env
-# Edit .env and fill in:
-#   SESSION_SECRET       — a random secret string for session cookies
-#   POSTGRES_PASSWORD    — password for the local Postgres database
-#   At least one OAuth provider's CLIENT_ID, CLIENT_SECRET, and CALLBACK_URL
+
+# Verify the configuration
+docker compose config --quiet
 ```
 
-## Running the PoC
+## Running the Prototype
 
 ```bash
-# Start the full stack (app + Postgres + Nginx) via Docker Compose
+# Start the full stack via Docker Compose
 docker compose up --build
 
-# The app will be available at http://localhost:8080
-# Nginx (with SSL termination) runs on https://localhost:443
+# Open http://localhost/
+```
 
-# To run tests (no Postgres needed)
+## Testing
+
+> [!WARNING]
+> Backend database tests clear all data from the local PostgreSQL database.
+
+```bash
+# Backend: auth, API handlers, heartbeats, alerts, workers, and database queries
 cd backend_go
 SESSION_SECRET=test go test -v -race ./...
+cd ..
+
+# Frontend: routes, API hooks, modals, and status components
+docker compose run --rm frontend pnpm test
 ```
 
 ## Demo
@@ -81,9 +93,9 @@ Website: [doggo.ink](https://doggo.ink)
 ## Technical Stack
 | Category | Technology |
 |----------|------------|
-| Backend | Go 1.23 (`net/http`, sqlc, golang-migrate) |
-| Frontend | HTML, CSS, vanilla JavaScript |
-| Database | PostgreSQL (pgxpool) |
+| Backend | Go 1.25 (`net/http`, sqlc, golang-migrate) |
+| Frontend | React 19.2, TypeScript 6.0 |
+| Database | PostgreSQL 17 (pgxpool) |
 | Auth | OAuth 2.0 via goth (Google, GitHub, Discord) |
 | Notifications | SMTP, Discord Bot API, Slack API |
 | Infrastructure | Docker, Nginx, GitHub Actions CI/CD |
@@ -112,4 +124,4 @@ This project is licensed under the <FILL IN> License - see the [LICENSE](LICENSE
 
 ---
 
-*CMPE 195A/B - Senior Design Project | San Jose State University | Spring 2026*
+*CMPE 195A/B - Senior Design Project | San Jose State University | Fall 2026*
