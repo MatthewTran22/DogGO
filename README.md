@@ -48,9 +48,9 @@ wh- [Docker](https://docs.docker.com/get-docker/)
 git clone https://github.com/MatthewTran22/group-project-watchemgo.git
 cd group-project-watchemgo
 
-# Create a .env file in backend_go/ with the required environment variables
-cp backend_go/.env.example backend_go/.env
-# Edit backend_go/.env and fill in:
+# Create the root .env file used by Docker Compose and the Go services
+cp .env.example .env
+# Edit .env and fill in:
 #   SESSION_SECRET       — a random secret string for session cookies
 #   POSTGRES_PASSWORD    — password for the local Postgres database
 #   At least one OAuth provider's CLIENT_ID, CLIENT_SECRET, and CALLBACK_URL
