@@ -56,24 +56,27 @@ function sinceText(event: MonitorEvent, older: MonitorEvent | undefined): string
   return formatDuration(ms)
 }
 
-// Renders whatever the monitored service reported alongside its heartbeat.
-// Both fields are optional and independent, so each is rendered only when
-// present; older event types have both null and render nothing. Non-owner
-// viewers get the keys omitted (undefined), which must render nothing too.
+// Reported events are labelled with the service's own status (e.g. "degraded");
+// "Reported" is the fallback when no status was sent or the viewer isn't the owner.
+function eventLabel(event: MonitorEvent): string {
+  if (event.event_type === 'custom' && event.service_status) {
+    return event.service_status
+  }
+  return EVENT_LABELS[event.event_type]
+}
+
+// Renders the message the monitored service reported alongside its heartbeat.
+// The status is not repeated here: it is the pill label (see eventLabel).
+// Older event types have a null message and render nothing. Non-owner viewers
+// get the key omitted (undefined), which must render nothing too.
 function ReportedDetail({ event }: { event: MonitorEvent }) {
-  const status = event.service_status ?? null
   const message = event.service_message ?? null
-  if (status === null && message === null) {
+  if (message === null) {
     return null
   }
   return (
     <div className={styles.reported}>
-      {status !== null ? (
-        <p className={styles.reportedStatus}>{`Service status: ${status}`}</p>
-      ) : null}
-      {message !== null ? (
-        <p className={styles.reportedMessage}>{`Service message: ${message}`}</p>
-      ) : null}
+      <p className={styles.reportedMessage}>{`Service message: ${message}`}</p>
     </div>
   )
 }
@@ -119,7 +122,7 @@ function MonitorEventLog({ monitorId }: Props) {
               </td>
               <td className={styles.colEvent}>
                 <span className={`${styles.pill} ${styles[e.event_type]}`}>
-                  {EVENT_LABELS[e.event_type]}
+                  {eventLabel(e)}
                 </span>
                 <ReportedDetail event={e} />
               </td>

@@ -188,11 +188,27 @@ describe('service-reported message and status', () => {
       customPage('error', 'db pool exhausted'),
     )
 
-    const { findByText, getByText } = wrap(<MonitorEventLog monitorId="m1" />)
+    const { findByText, getByText, queryByText } = wrap(
+      <MonitorEventLog monitorId="m1" />,
+    )
+
+    expect(await findByText('error')).toBeInTheDocument()
+    expect(queryByText(/Service status/)).not.toBeInTheDocument()
+    expect(queryByText('Reported')).not.toBeInTheDocument()
+    expect(getByText('Service message: db pool exhausted')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['no status', null],
+    ['an empty status', ''],
+  ])('falls back to the "Reported" pill with %s', async (_name, status) => {
+    vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(
+      customPage(status, 'disk almost full'),
+    )
+
+    const { findByText } = wrap(<MonitorEventLog monitorId="m1" />)
 
     expect(await findByText('Reported')).toBeInTheDocument()
-    expect(getByText('Service status: error')).toBeInTheDocument()
-    expect(getByText('Service message: db pool exhausted')).toBeInTheDocument()
   })
 
   it('renders a status with no message', async () => {
@@ -202,7 +218,8 @@ describe('service-reported message and status', () => {
 
     const { findByText, queryByText } = wrap(<MonitorEventLog monitorId="m1" />)
 
-    expect(await findByText('Service status: warning')).toBeInTheDocument()
+    expect(await findByText('warning')).toBeInTheDocument()
+    expect(queryByText(/Service status/)).not.toBeInTheDocument()
     expect(queryByText(/db pool exhausted/)).not.toBeInTheDocument()
   })
 
@@ -242,9 +259,7 @@ describe('service-reported message and status', () => {
 
     const { findByText } = wrap(<MonitorEventLog monitorId="m1" />)
 
-    expect(
-      await findByText('Service status: db_timeout_degraded'),
-    ).toBeInTheDocument()
+    expect(await findByText('db_timeout_degraded')).toBeInTheDocument()
   })
 
   it('preserves line breaks in a multi-line message', async () => {
