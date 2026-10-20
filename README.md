@@ -53,24 +53,24 @@ DogGO is a web-based service that monitors services and background jobs using au
 ## Installation
 
 ```bash
-# Clone the repository
+# 1. Clone the repository
 git clone https://github.com/vietnguyen2358/DogGO.git
 cd DogGO
 
-# Create the root environment file
+# 2. Create the root environment file
 cp .env.example .env
 
-# Verify the configuration
+# 3. Verify the configuration
 docker compose config --quiet
 ```
 
 ## Running the Prototype
 
 ```bash
-# Start the full stack via Docker Compose
+# 1. Start the full stack via Docker Compose
 docker compose up --build
 
-# Open http://localhost/
+# 2. Open http://localhost/
 ```
 
 ## Testing
@@ -79,12 +79,12 @@ docker compose up --build
 > Backend database tests clear all data from the local PostgreSQL database.
 
 ```bash
-# Backend: auth, API handlers, heartbeats, alerts, workers, and database queries
+# 1. Backend: auth, API handlers, heartbeats, alerts, workers, and database queries
 cd backend_go
 SESSION_SECRET=test go test -v -race ./...
 cd ..
 
-# Frontend: routes, API hooks, modals, and status components
+# 2. Frontend: routes, API hooks, modals, and status components
 docker compose run --rm frontend pnpm test
 ```
 
@@ -99,7 +99,7 @@ Website: [doggo.ink](https://doggo.ink)
 | Add Service | ![Add Service](https://github.com/user-attachments/assets/b2abf92b-caa5-48ff-bbf4-76e9eeda6580) |
 | Edit Service & Alert Channels | ![Edit Service](https://github.com/user-attachments/assets/0a90196b-07c2-4013-8af5-a8da0e86741d) |
 | Analytics | ![Analytics](https://github.com/user-attachments/assets/f26f1427-5659-41cf-8c6e-7a437b96d049) |
-| Public Documentation | Screenshot needed: capture `/docs`, showing the navigation and documentation. |
+| API Documentation | ![API Docs](https://github.com/user-attachments/assets/71237e9e-5954-4b72-9808-4ac7c7b4c7dd) |
 
 ## Technical Stack
 | Category | Technology |
@@ -129,7 +129,7 @@ Website: [doggo.ink](https://doggo.ink)
 The body is optional. Either nonempty field creates an event and alerts the monitor's channels. Values over 2,000 bytes are truncated. See the [full API docs](https://doggo.ink/docs) for examples, responses, and error handling.
 
 ## What's Next
-- A cenrtalized database
+- A centralized database
 - Load balancing
 - An optimized monitoring core that can utilize multiple VMs
 - Get 20 real users (Rn we are at 5)
