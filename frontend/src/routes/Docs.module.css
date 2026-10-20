@@ -37,6 +37,10 @@
 }
 
 .contents a {
+  display: block;
+  padding: 6px 10px;
+  margin-left: -10px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
 }
 
@@ -47,7 +51,7 @@
   margin: 0;
 }
 
-.contents a[aria-current="page"] {
+.topics > li > a {
   color: var(--white);
   font-weight: 600;
 }
@@ -63,7 +67,16 @@
 
 .view a:hover {
   color: var(--white);
-  text-decoration: underline;
+}
+
+.view a {
+  text-decoration: none;
+}
+
+.contents a[aria-current='location'] {
+  color: #a8d8ff;
+  background: rgba(168, 216, 255, 0.14);
+  box-shadow: inset 3px 0 #a8d8ff;
 }
 
 .view a:focus-visible {
@@ -124,7 +137,6 @@
 .article p a,
 .decisionTable a {
   color: var(--accent-blue);
-  text-decoration: underline;
 }
 
 .decisionTable {
@@ -170,7 +182,7 @@
   background: var(--card);
 }
 
-.note h3 {
+.note h4 {
   margin-bottom: var(--space-sm);
 }
 
@@ -245,4 +257,28 @@
   margin: var(--space-lg) 0 var(--space-sm);
   color: var(--text-muted);
   font-size: 13px;
+}
+
+.topics > li + li {
+  margin-top: var(--space-3xl);
+}
+
+.article .topic + .topic {
+  margin-top: 64px;
+  padding-top: 48px;
+  border-top: 1px solid var(--card-border);
+}
+
+.article .topicTitle {
+  font-size: 28px;
+  line-height: 1.25;
+}
+
+.article .subsectionTitle {
+  font-size: 20px;
+  margin-bottom: var(--space-lg);
+}
+
+.article [id='retrying'] {
+  scroll-margin-top: var(--space-2xl);
 }

@@ -1,5 +1,4 @@
 import CodeBlock from '../components/CodeBlock'
-import DocsLayout from './DocsLayout'
 import styles from './Docs.module.css'
 
 const PING_CMD = `curl -X POST https://doggo.ink/api/heartbeat \\
@@ -17,15 +16,15 @@ const RESPONSE = `{
 
 function HeartbeatDocs() {
   return (
-    <DocsLayout active="heartbeat-request">
-      <h1>Heartbeat request</h1>
+    <section id="heartbeat-request" className={styles.topic}>
+      <h2 className={styles.topicTitle}>Heartbeat request</h2>
       <p className={styles.intro}>Ping DogGO from your server on a schedule. If a ping doesn&apos;t arrive in time, DogGO alerts you.</p>
 
       <section id="send-heartbeat">
-        <h2 id="send-heartbeat-heading">Send a heartbeat</h2>
-        <h3 className={styles.endpoint}>
+        <h3 id="send-heartbeat-heading" className={styles.subsectionTitle}>Send a heartbeat</h3>
+        <p className={styles.endpoint}>
           <span className={styles.method}>POST</span> /api/heartbeat
-        </h3>
+        </p>
         <p>Send the monitor&apos;s API key as a Bearer token. No body is needed.</p>
         <table className={`${styles.decisionTable} ${styles.paramTable}`} aria-labelledby="send-heartbeat-heading">
           <thead><tr><th scope="col">Name</th><th scope="col">Required</th><th scope="col">Description</th></tr></thead>
@@ -45,7 +44,7 @@ function HeartbeatDocs() {
       </section>
 
       <section id="optional-fields">
-        <h2 id="optional-fields-heading">Optional fields</h2>
+        <h3 id="optional-fields-heading" className={styles.subsectionTitle}>Optional fields</h3>
         <p>A server can ping successfully and still be unhealthy inside, for example an exhausted database pool. Add an optional JSON body to report it. DogGO logs the report on the monitor&apos;s event log and alerts the monitor&apos;s channels, while the monitor stays <strong>Active</strong>.</p>
         <table className={`${styles.decisionTable} ${styles.paramTable}`} aria-labelledby="optional-fields-heading">
           <thead><tr><th scope="col">Name</th><th scope="col">Required</th><th scope="col">Description</th></tr></thead>
@@ -65,7 +64,7 @@ function HeartbeatDocs() {
           <CodeBlock multiline value={RESPONSE}>{RESPONSE}</CodeBlock>
         </div>
       </section>
-    </DocsLayout>
+    </section>
   )
 }
 
