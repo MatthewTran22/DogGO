@@ -23,7 +23,7 @@ describe('App', () => {
   })
 
   it('keeps every subsection visible even when linking to the later topic', () => {
-    window.history.replaceState({}, '', '/docs')
+    window.history.replaceState({}, '', '/docs#error-codes')
     render(<App />)
     const nav = within(screen.getByRole('navigation', { name: 'Documentation sections' }))
     const links = [
@@ -47,11 +47,15 @@ describe('App', () => {
     window.history.replaceState({}, '', '/docs')
     render(<App />)
 
-    const toggle = screen.getByRole('button', { name: 'On this page' })
+    // jsdom does not apply mobile media queries. Exercise the control's
+    // behavior directly; responsive visibility belongs to browser checks.
+    const toggle = screen.getByText('On this page', { selector: 'button' })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Documentation sections' })).getByRole('link', { name: 'Error Handling' }))
+    const sectionLink = within(screen.getByRole('navigation', { name: 'Documentation sections' })).getByRole('link', { name: 'Error Handling' })
+    sectionLink.addEventListener('click', (event) => event.preventDefault(), { once: true })
+    fireEvent.click(sectionLink)
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
   })
 

@@ -253,10 +253,6 @@
     display: block;
   }
 
-  .topics > li + li {
-    margin-top: var(--space-lg);
-  }
-
   .sections {
     gap: var(--space-sm);
     margin-top: var(--space-sm);
@@ -264,11 +260,6 @@
 
   .article {
     max-width: none;
-  }
-
-  .article section,
-  .article [id='retrying'] {
-    scroll-margin-top: 72px;
   }
 
   .decisionTable {
@@ -384,6 +375,15 @@
 }
 
 @media (max-width: 760px) {
+  .topics > li + li {
+    margin-top: var(--space-lg);
+  }
+
+  .article section,
+  .article [id='retrying'] {
+    scroll-margin-top: 72px;
+  }
+
   .backToTop {
     right: var(--space-md);
     bottom: calc(var(--space-md) + env(safe-area-inset-bottom));
