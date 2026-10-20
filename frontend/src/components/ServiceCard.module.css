@@ -1,0 +1,71 @@
+.card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-xl);
+  padding: var(--space-lg) var(--space-xl);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.card:hover {
+  border-color: var(--border-muted);
+  transform: translateY(-1px);
+}
+
+.card:focus-visible {
+  outline: 2px solid var(--accent-green);
+  outline-offset: 3px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  flex-wrap: wrap;
+}
+
+.name {
+  font-weight: 600;
+  color: var(--white);
+  font-size: 15px;
+}
+
+.kebabWrap {
+  position: relative;
+  margin-left: auto;
+}
+
+.details {
+  display: flex;
+  gap: var(--space-xl);
+  margin-top: 10px;
+  padding-left: 22px;
+  font-size: 12px;
+  color: var(--text-dim);
+  flex-wrap: wrap;
+}
+
+.detailItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.detailLabel {
+  color: var(--text-muted);
+}
+
+@media (max-width: 640px) {
+  .row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .kebabWrap {
+    margin-left: 0;
+  }
+  .details {
+    padding-left: 0;
+    gap: var(--space-sm) var(--space-lg);
+  }
+}

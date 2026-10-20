@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"watchemgo/db/sqlc"
@@ -22,6 +24,7 @@ const (
 // MonitorEventsQuerier defines the database methods used by EventsHandler.
 // *sqlc.Queries satisfies this interface.
 type MonitorEventsQuerier interface {
+	GetMonitorPage(ctx context.Context, arg sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error)
 	ListMonitorEvents(ctx context.Context, arg sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error)
 }
 
@@ -36,21 +39,54 @@ type listEventsResponse struct {
 	NextBeforeID *uuid.UUID                  `json:"next_before_id"`
 }
 
-// List handles GET /api/servers/{id}/events.
+// publicEvent is the non-owner projection of an event row. It deliberately has
+// no service_message / service_status fields, so those keys are absent from the
+// JSON rather than present as null.
+type publicEvent struct {
+	ID         uuid.UUID `json:"id"`
+	EventType  string    `json:"event_type"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
+type listPublicEventsResponse struct {
+	Events       []publicEvent `json:"events"`
+	NextBefore   *time.Time    `json:"next_before"`
+	NextBeforeID *uuid.UUID    `json:"next_before_id"`
+}
+
+// List handles GET /api/monitors/{id}/events.
 // Query params: limit (default 50, max 200); the cursor is the tuple
 // (before, before_id) — both must be supplied together. before is RFC3339,
 // before_id is a UUID.
-// Ownership is enforced at the query layer via JOIN monitors ON user_id.
-// An unowned or nonexistent monitor returns an empty page (next_before=null) —
-// indistinguishable from "no events yet," which is the safer default than 404
-// since it doesn't leak existence.
+// Owners may always read events. Anonymous and non-owner viewers may read them
+// only while the monitor is public. Private and nonexistent monitors use the
+// same generic 404 response. Service-reported text (service_message /
+// service_status) is owner-only: non-owners receive publicEvent rows without
+// those keys, and the query never returns 'custom' rows to them.
 func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
-	uid, ok := userID(w, r)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+
+	mid, ok := publicMonitorID(w, r)
 	if !ok {
 		return
 	}
-	mid, ok := monitorID(w, r)
-	if !ok {
+	viewerID := optionalUserID(r)
+
+	// This explicit access lookup distinguishes an accessible monitor with no
+	// events from an inaccessible or nonexistent monitor. The event query below
+	// repeats the visibility predicate as defense in depth.
+	page, err := h.Queries.GetMonitorPage(r.Context(), sqlc.GetMonitorPageParams{
+		ViewerUserID: viewerID,
+		ID:           mid,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, monitorNotFoundMessage, http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		log.Printf("authorize monitor events: %v", err)
+		http.Error(w, "failed to list events", http.StatusInternalServerError)
 		return
 	}
 
@@ -97,11 +133,11 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := h.Queries.ListMonitorEvents(r.Context(), sqlc.ListMonitorEventsParams{
-		MonitorID: mid,
-		UserID:    uid,
-		Limit:     limit,
-		Before:    before,
-		BeforeID:  beforeID,
+		MonitorID:    mid,
+		ViewerUserID: viewerID,
+		LimitCount:   limit,
+		Before:       before,
+		BeforeID:     beforeID,
 	})
 	if err != nil {
 		log.Printf("list monitor events: %v", err)
@@ -119,8 +155,21 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 		nextBeforeID = &id
 	}
 
-	writeJSON(w, http.StatusOK, listEventsResponse{
-		Events:       rows,
+	if page.IsOwner.Valid && page.IsOwner.Bool {
+		writeJSON(w, http.StatusOK, listEventsResponse{
+			Events:       rows,
+			NextBefore:   nextBefore,
+			NextBeforeID: nextBeforeID,
+		})
+		return
+	}
+
+	public := make([]publicEvent, len(rows))
+	for i, row := range rows {
+		public[i] = publicEvent{ID: row.ID, EventType: row.EventType, OccurredAt: row.OccurredAt}
+	}
+	writeJSON(w, http.StatusOK, listPublicEventsResponse{
+		Events:       public,
 		NextBefore:   nextBefore,
 		NextBeforeID: nextBeforeID,
 	})

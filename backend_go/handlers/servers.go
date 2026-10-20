@@ -24,7 +24,6 @@ import (
 // discordSnowflakeRe matches a valid Discord snowflake ID (17-21 digits).
 var discordSnowflakeRe = regexp.MustCompile(`^\d{17,21}$`)
 
-
 // TxBeginner abstracts transaction creation. *pgxpool.Pool satisfies this.
 type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
@@ -54,27 +53,51 @@ type ServerHandler struct {
 // monitorResponse is the public representation of a monitor.
 // api_key is deliberately omitted — it's only returned on Create and Rotate.
 type monitorResponse struct {
-	ID               uuid.UUID  `json:"id"`
-	UserID           uuid.UUID  `json:"user_id"`
-	Name             string     `json:"name"`
-	IntervalSec      int32      `json:"interval_sec"`
-	GracePeriod      int32      `json:"grace_period"`
-	Status           string     `json:"status"`
-	LastPingAt       *time.Time `json:"last_ping_at"`
-	CreatedAt        time.Time  `json:"created_at"`
-	NotifyEmail      bool       `json:"notify_email"`
-	NotifyDiscord    bool       `json:"notify_discord"`
-	DiscordChannelID *string    `json:"discord_channel_id"`
-	NotifySlack        bool    `json:"notify_slack"`
-	SlackChannelID     *string `json:"slack_channel_id"`
-	SlackWorkspaceID   *string `json:"slack_workspace_id"`
-	SlackWorkspaceName *string `json:"slack_workspace_name,omitempty"`
+	MonitoringGapStartedAt *time.Time `json:"monitoring_gap_started_at"`
+	MonitoringGapEndedAt   *time.Time `json:"monitoring_gap_ended_at"`
+	ID                 uuid.UUID  `json:"id"`
+	UserID             uuid.UUID  `json:"user_id"`
+	Name               string     `json:"name"`
+	IntervalSec        int32      `json:"interval_sec"`
+	GracePeriod        int32      `json:"grace_period"`
+	Status             string     `json:"status"`
+	LastPingAt         *time.Time `json:"last_ping_at"`
+	CreatedAt          time.Time  `json:"created_at"`
+	NotifyEmail        bool       `json:"notify_email"`
+	NotifyDiscord      bool       `json:"notify_discord"`
+	DiscordChannelID   *string    `json:"discord_channel_id"`
+	NotifySlack        bool       `json:"notify_slack"`
+	SlackChannelID     *string    `json:"slack_channel_id"`
+	SlackWorkspaceID   *string    `json:"slack_workspace_id"`
+	SlackWorkspaceName *string    `json:"slack_workspace_name,omitempty"`
+}
+
+// monitorWithKeyResponse is returned only when a monitor is created, when the
+// heartbeat key is shown once. Keeping this separate from sqlc.Monitor prevents
+// newly added database-only fields from accidentally becoming API fields.
+type monitorWithKeyResponse struct {
+	monitorResponse
+	APIKey string `json:"api_key"`
 }
 
 // pgtextPtr converts a pgtype.Text to *string, returning nil if not valid.
 func pgtextPtr(t pgtype.Text) *string {
 	if t.Valid {
 		return &t.String
+	}
+	return nil
+}
+
+func gapStatus(status string, deadline, gap pgtype.Timestamptz) string {
+	if status == sqlc.MonitorStatusActive && gap.Valid && deadline.Valid && !deadline.Time.After(time.Now()) {
+		return "unknown"
+	}
+	return status
+}
+
+func timestampPtr(t pgtype.Timestamptz) *time.Time {
+	if t.Valid {
+		return &t.Time
 	}
 	return nil
 }
@@ -90,7 +113,9 @@ func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 		Name:             m.Name,
 		IntervalSec:      m.IntervalSec,
 		GracePeriod:      m.GracePeriod,
-		Status:           m.Status,
+		Status:                 gapStatus(m.Status, m.TriggerAt, m.MonitoringGapStartedAt),
+		MonitoringGapStartedAt: timestampPtr(m.MonitoringGapStartedAt),
+		MonitoringGapEndedAt:   timestampPtr(m.MonitoringGapEndedAt),
 		LastPingAt:       lastPing,
 		CreatedAt:        m.CreatedAt,
 		NotifyEmail:      m.NotifyEmail,
@@ -123,6 +148,9 @@ type listRowLike interface {
 		SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
 		SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
 		TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
+		IsPublic           bool               `json:"is_public"`
+		MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
+		MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
 		SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
 		TotalCount         int64              `json:"total_count"`
 	}
@@ -145,6 +173,8 @@ type listRow struct {
 	SlackChannelID     pgtype.Text
 	SlackWorkspaceID   pgtype.Text
 	TriggerAt          pgtype.Timestamptz
+	MonitoringGapStartedAt pgtype.Timestamptz
+	MonitoringGapEndedAt   pgtype.Timestamptz
 	SlackWorkspaceName pgtype.Text
 	TotalCount         int64
 }
@@ -170,6 +200,9 @@ func toListRow[T listRowLike](r T) listRow {
 		SlackChannelID     pgtype.Text        `json:"slack_channel_id"`
 		SlackWorkspaceID   pgtype.Text        `json:"slack_workspace_id"`
 		TriggerAt          pgtype.Timestamptz `json:"trigger_at"`
+		IsPublic           bool               `json:"is_public"`
+		MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
+		MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
 		SlackWorkspaceName pgtype.Text        `json:"slack_workspace_name"`
 		TotalCount         int64              `json:"total_count"`
 	}
@@ -190,6 +223,8 @@ func toListRow[T listRowLike](r T) listRow {
 		SlackChannelID:     v.SlackChannelID,
 		SlackWorkspaceID:   v.SlackWorkspaceID,
 		TriggerAt:          v.TriggerAt,
+		MonitoringGapStartedAt: v.MonitoringGapStartedAt,
+		MonitoringGapEndedAt:   v.MonitoringGapEndedAt,
 		SlackWorkspaceName: v.SlackWorkspaceName,
 		TotalCount:         v.TotalCount,
 	}
@@ -219,7 +254,9 @@ func listRowToResponse(r listRow) monitorResponse {
 		Name:               r.Name,
 		IntervalSec:        r.IntervalSec,
 		GracePeriod:        r.GracePeriod,
-		Status:             r.Status,
+		Status:                 gapStatus(r.Status, r.TriggerAt, r.MonitoringGapStartedAt),
+		MonitoringGapStartedAt: timestampPtr(r.MonitoringGapStartedAt),
+		MonitoringGapEndedAt:   timestampPtr(r.MonitoringGapEndedAt),
 		LastPingAt:         lastPing,
 		CreatedAt:          r.CreatedAt,
 		NotifyEmail:        r.NotifyEmail,
@@ -469,7 +506,10 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, monitor)
+	writeJSON(w, http.StatusCreated, monitorWithKeyResponse{
+		monitorResponse: toMonitorResponse(monitor),
+		APIKey:          monitor.ApiKey.String(),
+	})
 }
 
 // createInTx wraps the limit check and monitor insert in a single transaction.

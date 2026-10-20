@@ -31,7 +31,7 @@ func TestDiscordAlerter_ImplementsInterface(t *testing.T) {
 
 func TestDiscordAlerter_SendDownAlert_DM(t *testing.T) {
 	var dmCreateBody map[string]string
-	var messageBody map[string]string
+	var messageBody map[string]any
 	var dmChannelPath, messagePath string
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +71,7 @@ func TestDiscordAlerter_SendDownAlert_DM(t *testing.T) {
 
 func TestDiscordAlerter_SendDownAlert_Channel(t *testing.T) {
 	var messagePath string
-	var messageBody map[string]string
+	var messageBody map[string]any
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		messagePath = r.URL.Path
@@ -93,7 +93,7 @@ func TestDiscordAlerter_SendDownAlert_Channel(t *testing.T) {
 }
 
 func TestDiscordAlerter_SendRecoveryAlert_DM(t *testing.T) {
-	var messageBody map[string]string
+	var messageBody map[string]any
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/users/@me/channels" {
@@ -262,7 +262,7 @@ func TestDiscordClient_ListGuildChannels_Success(t *testing.T) {
 	channels := map[string][]Channel{
 		"100000000000000001": {
 			{ID: "200000000000000001", Name: "general", Type: 0, Position: 0},
-			{ID: "200000000000000002", Name: "voice", Type: 2, Position: 1},   // voice — should be filtered
+			{ID: "200000000000000002", Name: "voice", Type: 2, Position: 1}, // voice — should be filtered
 			{ID: "200000000000000003", Name: "announcements", Type: 5, Position: 2},
 		},
 		"100000000000000002": {
@@ -602,5 +602,92 @@ func TestRevokeProviderToken_Discord_UpstreamError(t *testing.T) {
 	err := auth.RevokeProviderToken(context.Background(), "discord", "tok")
 	if err == nil || !strings.Contains(err.Error(), "upstream status 500") {
 		t.Fatalf("expected upstream status error, got %v", err)
+	}
+}
+
+// captureDiscordMessage runs fn against a fake Discord API and returns the
+// decoded JSON body of the message POST (DM channel creation is answered but
+// not captured).
+func captureDiscordMessage(t *testing.T, fn func(a *DiscordAlerter) error) map[string]any {
+	t.Helper()
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/users/@me/channels" {
+			_, _ = w.Write([]byte(`{"id": "111222333444"}`))
+			return
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
+	a.SetBaseURL(server.URL)
+	require.NoError(t, fn(a))
+	require.NotNil(t, body)
+	return body
+}
+
+func TestAllowedMentions(t *testing.T) {
+	assert.Equal(t, map[string]any{"parse": []string{"everyone"}}, allowedMentions(true))
+	assert.Equal(t, map[string]any{"parse": []string{}}, allowedMentions(false))
+}
+
+func TestDiscordAlerter_DownAndRecoveryKeepOwnChannelPing(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name      string
+		send      func(a *DiscordAlerter) error
+		wantHere  bool
+		wantParse []any
+	}{
+		{"channel down", func(a *DiscordAlerter) error { return a.SendDownAlert(ctx, "prod-api", "", "555666777888") }, true, []any{"everyone"}},
+		{"channel recovery", func(a *DiscordAlerter) error { return a.SendRecoveryAlert(ctx, "prod-api", "", "555666777888") }, true, []any{"everyone"}},
+		{"DM down", func(a *DiscordAlerter) error { return a.SendDownAlert(ctx, "prod-api", "user-123", "") }, false, []any{}},
+		{"DM recovery", func(a *DiscordAlerter) error { return a.SendRecoveryAlert(ctx, "prod-api", "user-123", "") }, false, []any{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := captureDiscordMessage(t, tt.send)
+			assert.Equal(t, tt.wantHere, strings.HasPrefix(body["content"].(string), "@here\n"))
+			assert.Equal(t, map[string]any{"parse": tt.wantParse}, body["allowed_mentions"])
+		})
+	}
+}
+
+func TestDiscordAlerter_CustomAlertCannotPing(t *testing.T) {
+	const injected = "@everyone @here <@111> <@&222>"
+	ctx := context.Background()
+
+	tests := []struct {
+		name string
+		send func(a *DiscordAlerter) error
+	}{
+		{"channel, clean text", func(a *DiscordAlerter) error {
+			return a.SendCustomAlert(ctx, "prod-api", "987654321", "555666777888", "degraded", "pool low")
+		}},
+		{"channel, injected status", func(a *DiscordAlerter) error {
+			return a.SendCustomAlert(ctx, "prod-api", "987654321", "555666777888", injected, "")
+		}},
+		{"channel, injected message", func(a *DiscordAlerter) error {
+			return a.SendCustomAlert(ctx, "prod-api", "987654321", "555666777888", "", injected)
+		}},
+		{"channel, injected monitor name", func(a *DiscordAlerter) error {
+			return a.SendCustomAlert(ctx, injected, "987654321", "555666777888", "degraded", "pool low")
+		}},
+		{"DM, injected message", func(a *DiscordAlerter) error {
+			return a.SendCustomAlert(ctx, "prod-api", "987654321", "", "", injected)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := captureDiscordMessage(t, tt.send)
+			// Discord is told to parse no mentions, so nothing can ping.
+			assert.Equal(t, map[string]any{"parse": []any{}}, body["allowed_mentions"])
+			assert.False(t, strings.HasPrefix(body["content"].(string), "@here"), "no channel ping prefix")
+			if strings.Contains(tt.name, "injected") {
+				assert.Contains(t, body["content"], injected, "service text is shown verbatim")
+			}
+		})
 	}
 }

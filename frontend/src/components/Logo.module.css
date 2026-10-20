@@ -1,0 +1,42 @@
+.logo {
+  display: inline-flex;
+  align-items: center;
+  font-weight: 700;
+  color: var(--white);
+  line-height: 1;
+}
+
+.sm {
+  font-size: 24px;
+}
+
+.lg {
+  font-size: 52px;
+}
+
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  letter-spacing: -0.045em;
+}
+
+.gopherO {
+  display: block;
+  flex: 0 0 auto;
+  width: 1em;
+  height: 1em;
+  margin-left: -0.13em;
+  object-fit: contain;
+}
+
+.accessibleName {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

@@ -76,6 +76,52 @@ func TestRequireUser_NoSession(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
+func TestOptionalUser_ValidSession(t *testing.T) {
+	initTestStore(t)
+
+	seedReq := httptest.NewRequest(http.MethodGet, "/api/monitors/id", nil)
+	seedRec := httptest.NewRecorder()
+	session, err := gothic.Store.New(seedReq, "watchemgo_user")
+	require.NoError(t, err)
+	session.Values["user_data"] = `{"user_id":"u123","email":"a@b.com","name":"Alice"}`
+	require.NoError(t, session.Save(seedReq, seedRec))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/monitors/id", nil)
+	for _, cookie := range seedRec.Result().Cookies() {
+		req.AddCookie(cookie)
+	}
+
+	called := false
+	recorder := httptest.NewRecorder()
+	OptionalUser(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		user, ok := UserFromContext(r.Context())
+		require.True(t, ok)
+		assert.Equal(t, "u123", user.UserID)
+		w.WriteHeader(http.StatusOK)
+	})(recorder, req)
+
+	assert.True(t, called)
+	assert.Equal(t, http.StatusOK, recorder.Code)
+}
+
+func TestOptionalUser_NoSessionContinuesAnonymously(t *testing.T) {
+	initTestStore(t)
+
+	called := false
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/monitors/id", nil)
+	OptionalUser(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		_, ok := UserFromContext(r.Context())
+		assert.False(t, ok)
+		w.WriteHeader(http.StatusOK)
+	})(recorder, request)
+
+	assert.True(t, called)
+	assert.Equal(t, http.StatusOK, recorder.Code)
+}
+
 func TestRequireUser_EmptyUserData(t *testing.T) {
 	initTestStore(t)
 

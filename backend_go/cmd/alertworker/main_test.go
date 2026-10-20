@@ -112,30 +112,44 @@ func (m *mockAlertQuerier) ResetStaleProcessingToRetry(ctx context.Context) (int
 type mockNotifier struct {
 	sendDownAlertFn     func(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
 	sendRecoveryAlertFn func(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
+	sendCustomAlertFn   func(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
 
 	sendDownAlertCalls     int
 	sendRecoveryAlertCalls int
+	sendCustomAlertCalls   int
+
+	// lastContext records the AlertContext of the most recent dispatch, so
+	// tests can assert the service-reported fields were threaded through.
+	lastContext notify.AlertContext
 }
 
 func newMockNotifier() *mockNotifier {
+	ok := func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
+		return []string{"email"}, nil
+	}
 	return &mockNotifier{
-		sendDownAlertFn: func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
-			return []string{"email"}, nil
-		},
-		sendRecoveryAlertFn: func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
-			return []string{"email"}, nil
-		},
+		sendDownAlertFn:     ok,
+		sendRecoveryAlertFn: ok,
+		sendCustomAlertFn:   ok,
 	}
 }
 
 func (m *mockNotifier) SendDownAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error) {
 	m.sendDownAlertCalls++
+	m.lastContext = ac
 	return m.sendDownAlertFn(ctx, ac, completed)
 }
 
 func (m *mockNotifier) SendRecoveryAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error) {
 	m.sendRecoveryAlertCalls++
+	m.lastContext = ac
 	return m.sendRecoveryAlertFn(ctx, ac, completed)
+}
+
+func (m *mockNotifier) SendCustomAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error) {
+	m.sendCustomAlertCalls++
+	m.lastContext = ac
+	return m.sendCustomAlertFn(ctx, ac, completed)
 }
 
 // ---------------------------------------------------------------------------
@@ -707,4 +721,144 @@ func TestDispatchAlert_AlertContextFromNotificationInfo(t *testing.T) {
 	assert.Equal(t, "123456789", capturedAC.DiscordChannelID)
 	assert.Equal(t, "987654321", capturedAC.DiscordUserID)
 	assert.False(t, capturedAC.NotifySlack)
+}
+
+// ---------------------------------------------------------------------------
+// Tests: custom (service-reported) alerts
+// ---------------------------------------------------------------------------
+
+// makeCustomAlert builds a queued custom alert carrying service-reported text.
+// Either field may be NULL, matching what the heartbeat handler can enqueue.
+func makeCustomAlert(message, status string) sqlc.AlertQueue {
+	alert := makeAlert(sqlc.AlertTypeCustom, 0, 3)
+	alert.ServiceMessage = pgtype.Text{String: message, Valid: message != ""}
+	alert.ServiceStatus = pgtype.Text{String: status, Valid: status != ""}
+	return alert
+}
+
+func TestDispatchAlert_CustomSuccess(t *testing.T) {
+	q := newMockAlertQuerier()
+	n := newMockNotifier()
+	alert := makeCustomAlert("db pool exhausted", "error")
+
+	dispatchAlert(context.Background(), q, n, alert)
+
+	assert.Equal(t, 1, n.sendCustomAlertCalls, "should call SendCustomAlert once")
+	assert.Equal(t, 0, n.sendDownAlertCalls)
+	assert.Equal(t, 0, n.sendRecoveryAlertCalls)
+	require.Len(t, q.completeAlertCalls, 1)
+	assert.Equal(t, alert.ID, q.completeAlertCalls[0])
+}
+
+// TestDispatchAlert_CustomThreadsServiceFields is the core regression guard:
+// the reported text is per-alert data and must be merged into the AlertContext,
+// which is otherwise built purely from the monitor's notification config.
+func TestDispatchAlert_CustomThreadsServiceFields(t *testing.T) {
+	tests := []struct {
+		name        string
+		message     string
+		status      string
+		wantMessage string
+		wantStatus  string
+	}{
+		{"both fields", "db pool exhausted", "error", "db pool exhausted", "error"},
+		{"message only, status NULL", "disk full", "", "disk full", ""},
+		{"status only, message NULL", "", "warning", "", "warning"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := newMockAlertQuerier()
+			n := newMockNotifier()
+
+			dispatchAlert(context.Background(), q, n, makeCustomAlert(tt.message, tt.status))
+
+			require.Equal(t, 1, n.sendCustomAlertCalls)
+			assert.Equal(t, tt.wantMessage, n.lastContext.ServiceMessage)
+			assert.Equal(t, tt.wantStatus, n.lastContext.ServiceStatus)
+		})
+	}
+}
+
+// TestDispatchAlert_NonCustomHasEmptyServiceFields confirms down/recovery
+// alerts carry no service text — their columns are NULL.
+func TestDispatchAlert_NonCustomHasEmptyServiceFields(t *testing.T) {
+	for _, alertType := range []string{sqlc.AlertTypeDown, sqlc.AlertTypeRecovery} {
+		t.Run(alertType, func(t *testing.T) {
+			q := newMockAlertQuerier()
+			n := newMockNotifier()
+
+			dispatchAlert(context.Background(), q, n, makeAlert(alertType, 0, 3))
+
+			assert.Equal(t, 0, n.sendCustomAlertCalls)
+			assert.Empty(t, n.lastContext.ServiceMessage)
+			assert.Empty(t, n.lastContext.ServiceStatus)
+		})
+	}
+}
+
+// TestDispatchAlert_CustomRetryPath keeps custom alerts on the same retry
+// machinery as the other types rather than being dropped on first failure.
+func TestDispatchAlert_CustomRetryPath(t *testing.T) {
+	q := newMockAlertQuerier()
+	n := newMockNotifier()
+	n.sendCustomAlertFn = func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
+		return nil, errors.New("discord unreachable")
+	}
+	alert := makeCustomAlert("boom", "error")
+
+	dispatchAlert(context.Background(), q, n, alert)
+
+	require.Len(t, q.retryAlertCalls, 1, "a retryable custom alert should be retried")
+	assert.Equal(t, alert.ID, q.retryAlertCalls[0].ID)
+	assert.Empty(t, q.completeAlertCalls)
+}
+
+// TestDispatchAlert_CustomTerminalFailure archives an exhausted custom alert
+// instead of retrying it forever.
+func TestDispatchAlert_CustomTerminalFailure(t *testing.T) {
+	q := newMockAlertQuerier()
+	n := newMockNotifier()
+	n.sendCustomAlertFn = func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
+		return nil, errors.New("permanently broken")
+	}
+	alert := makeCustomAlert("boom", "error")
+	alert.RetryCount = 2
+	alert.MaxRetries = 3
+
+	dispatchAlert(context.Background(), q, n, alert)
+
+	require.Len(t, q.failAlertFinalCalls, 1, "exhausted custom alert should be archived")
+	assert.Equal(t, alert.ID, q.failAlertFinalCalls[0].ID)
+	assert.Empty(t, q.retryAlertCalls)
+}
+
+// TestDispatchAlert_CustomPartialFailure_UpdatesChannelsCompleted ensures the
+// per-channel dedup on retry applies to custom alerts too.
+func TestDispatchAlert_CustomPartialFailure_UpdatesChannelsCompleted(t *testing.T) {
+	q := newMockAlertQuerier()
+	n := newMockNotifier()
+	n.sendCustomAlertFn = func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
+		return []string{"email"}, errors.New("discord failed")
+	}
+	alert := makeCustomAlert("boom", "error")
+
+	dispatchAlert(context.Background(), q, n, alert)
+
+	require.Len(t, q.updateChannelsCompletedCalls, 1)
+	assert.Equal(t, "email", q.updateChannelsCompletedCalls[0].ChannelsCompleted)
+}
+
+func (m *mockNotifier) SendMonitoringGapAlert(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
+	return []string{"email"}, nil
+}
+
+func TestDispatchAlert_MonitoringGap(t *testing.T) {
+	q := newMockAlertQuerier()
+	n := newMockNotifier()
+	alert := makeAlert("monitoring_gap", 0, 3)
+	dispatchAlert(context.Background(), q, n, alert)
+	require.Equal(t, 0, n.sendDownAlertCalls)
+	require.Equal(t, 0, n.sendRecoveryAlertCalls)
+	require.Equal(t, []uuid.UUID{alert.ID}, q.completeAlertCalls)
 }

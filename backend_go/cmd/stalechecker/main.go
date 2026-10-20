@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	_ "github.com/joho/godotenv/autoload"
+	"github.com/joho/godotenv"
 
 	"watchemgo/db/sqlc"
 	"watchemgo/metrics"
@@ -21,6 +21,8 @@ type StaleQuerier interface {
 }
 
 func main() {
+	_ = godotenv.Load("../.env")
+
 	workerutil.Run(workerutil.Config{
 		Name:                "stalechecker",
 		DefaultPollInterval: 10 * time.Second,

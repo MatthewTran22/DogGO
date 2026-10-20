@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/joho/godotenv/autoload"
+	"github.com/joho/godotenv"
 	"github.com/markbates/goth"
 	"github.com/markbates/goth/gothic"
 
@@ -26,9 +27,12 @@ import (
 	"watchemgo/handlers"
 	"watchemgo/metrics"
 	"watchemgo/notify"
+	"watchemgo/recovery"
 )
 
 func main() {
+	_ = godotenv.Load("../.env")
+
 	auth.InitAuth()
 
 	if err := encrypt.Init(); err != nil {
@@ -69,6 +73,7 @@ func main() {
 
 	hb := &handlers.HeartbeatHandler{
 		Queries:   queries,
+		Pool:      pool,
 		MaxJitter: 5 * time.Second,
 	}
 
@@ -88,10 +93,8 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	// Static files
-	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
-	mux.HandleFunc("GET /{$}", indexHandler)
-	mux.HandleFunc("GET /monitor.html", monitorPageHandler)
+	// SPA + static assets are served by nginx (see nginx/nginx.conf).
+	// The Go server handles /api/*, /auth/*, and health checks only.
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
 	mux.HandleFunc("GET /api/config", configHandler)
@@ -109,8 +112,9 @@ func main() {
 	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
 	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
 
+	monitorPage := &handlers.MonitorPageHandler{Queries: queries}
 	events := &handlers.EventsHandler{Queries: queries}
-	mux.HandleFunc("GET /api/servers/{id}/events", auth.RequireUser(events.List))
+	registerMonitorRoutes(mux, auth.RequireUser, auth.OptionalUser, monitorPage, events)
 
 	discord := &handlers.DiscordHandler{
 		Client:       discordClient,
@@ -158,10 +162,26 @@ func main() {
 		MaxHeaderBytes: 1 << 20,
 	}
 
+	// Bind before declaring readiness; workers remain gated until recovery commits.
+	listener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		log.Printf("Listen: %v", err)
+		return
+	}
+	startupCtx, startupCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	coverage, err := recovery.Start(startupCtx, pool)
+	startupCancel()
+	if err != nil {
+		_ = listener.Close()
+		log.Printf("Recovery: %v", err)
+		return
+	}
+	defer coverage.Close()
+
 	// Start server in a goroutine so we can listen for shutdown signals.
 	go func() {
 		log.Printf("Server starting on port %s", port)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("Server error: %v", err)
 		}
 	}()
@@ -169,7 +189,26 @@ func main() {
 	// Wait for interrupt signal, then drain in-flight requests.
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-	<-sigChan
+	checkpoint := time.NewTicker(recovery.CheckpointInterval)
+	defer checkpoint.Stop()
+	running := true
+	for running {
+		select {
+		case <-sigChan:
+			running = false
+		case <-checkpoint.C:
+			checkCtx, checkCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := coverage.Checkpoint(checkCtx)
+			checkCancel()
+			if err != nil {
+				// Losing the dedicated connection requires a process restart. Do not
+				// continue accepting traffic with an unowned coverage checkpoint.
+				log.Printf("Coverage checkpoint failed: %v", err)
+				running = false
+			}
+		}
+	}
+	coverage.Close()
 
 	log.Println("Shutting down gracefully...")
 
@@ -195,17 +234,19 @@ func main() {
 	log.Println("Server stopped")
 }
 
-func indexHandler(w http.ResponseWriter, r *http.Request) {
-	http.ServeFile(w, r, "static/index.html")
-}
-
-// monitorPageHandler serves the static analytics page chrome. The HTML itself
-// is unguarded — only the data XHRs to /api/servers/{id}[/events] are
-// session-gated, and monitor.js redirects to / on a 401 from those calls.
-// Anyone hitting this URL without a session sees the page chrome briefly
-// before the JS redirect fires.
-func monitorPageHandler(w http.ResponseWriter, r *http.Request) {
-	http.ServeFile(w, r, "static/monitor.html")
+func registerMonitorRoutes(
+	mux *http.ServeMux,
+	requireUser func(http.HandlerFunc) http.HandlerFunc,
+	optionalUser func(http.HandlerFunc) http.HandlerFunc,
+	monitorPage *handlers.MonitorPageHandler,
+	events *handlers.EventsHandler,
+) {
+	// The monitor page and analytics data are read-only. Only the owner-scoped
+	// public-access setting has a mutation route.
+	mux.HandleFunc("GET /api/monitors/{id}", optionalUser(monitorPage.Show))
+	mux.HandleFunc("GET /api/monitors/{id}/events", optionalUser(events.List))
+	mux.HandleFunc("GET /api/monitors/{id}/public-access", requireUser(monitorPage.GetPublicAccess))
+	mux.HandleFunc("PUT /api/monitors/{id}/public-access", requireUser(monitorPage.SetPublicAccess))
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +267,8 @@ func readinessHandler(pool *pgxpool.Pool) http.HandlerFunc {
 		defer cancel()
 
 		w.Header().Set("Content-Type", "application/json")
-		if err := pool.Ping(ctx); err != nil {
+		var ready bool
+		if err := pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready); err != nil || !ready {
 			log.Printf("readiness check failed: %v", err)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			if encErr := json.NewEncoder(w).Encode(map[string]string{
@@ -272,8 +314,6 @@ func logoutHandler(w http.ResponseWriter, r *http.Request) {
 
 	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 }
-
-
 
 // pgUserStore implements auth.UserStore by wrapping a *pgxpool.Pool.
 type pgUserStore struct {
@@ -398,11 +438,11 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 		// Provider is already linked to someone.
 		if existing.ID == userID {
 			// Already linked to this user — no-op, just redirect.
-			http.Redirect(w, r, handlers.LinkRedirectURL(w, r,"/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
+			http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
 			return
 		}
 		// Linked to a different user — conflict.
-		http.Redirect(w, r, handlers.LinkRedirectURL(w, r,"/?link_error=provider_taken"), http.StatusTemporaryRedirect)
+		http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?link_error=provider_taken"), http.StatusTemporaryRedirect)
 		return
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -424,7 +464,7 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 
 	storeOAuthTokens(ctx, pool, discord, userID, gothUser)
 
-	http.Redirect(w, r, handlers.LinkRedirectURL(w, r,"/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
+	http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
 }
 
 // storeOAuthTokens encrypts and persists OAuth tokens for providers that need

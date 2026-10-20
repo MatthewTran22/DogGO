@@ -1,0 +1,87 @@
+.view {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-2xl);
+  padding: 56px 48px;
+  width: 440px;
+  text-align: center;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+}
+
+.subtitle {
+  color: var(--text-muted);
+  font-size: 15px;
+  margin: 10px 0 44px;
+}
+
+.oauth {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  width: 100%;
+  padding: 16px 28px;
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.oauth + .oauth {
+  margin-top: var(--space-md);
+}
+
+.oauth:hover {
+  background: var(--surface-hover);
+}
+
+.oauth svg {
+  width: 20px;
+  height: 20px;
+}
+
+.google:hover {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 1px var(--accent-blue);
+}
+
+.github:hover {
+  border-color: var(--white);
+  box-shadow: 0 0 0 1px var(--white);
+}
+
+.discord:hover {
+  border-color: var(--accent-discord);
+  box-shadow: 0 0 0 1px var(--accent-discord);
+}
+
+.note {
+  margin-top: var(--space-xl);
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+
+.note a {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+@media (max-width: 640px) {
+  .card {
+    width: 95vw;
+    padding: 32px 24px;
+  }
+}

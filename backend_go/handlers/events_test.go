@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -19,9 +21,17 @@ import (
 )
 
 type mockEventsQuerier struct {
+	getPageFn      func(ctx context.Context, arg sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error)
 	listFn         func(ctx context.Context, arg sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error)
 	capturedParams sqlc.ListMonitorEventsParams
 	callCount      int
+}
+
+func (m *mockEventsQuerier) GetMonitorPage(ctx context.Context, arg sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
+	if m.getPageFn == nil {
+		return sqlc.GetMonitorPageRow{ID: arg.ID}, nil
+	}
+	return m.getPageFn(ctx, arg)
 }
 
 func (m *mockEventsQuerier) ListMonitorEvents(ctx context.Context, arg sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error) {
@@ -38,7 +48,7 @@ func (m *mockEventsQuerier) ListMonitorEvents(ctx context.Context, arg sqlc.List
 // would dispatch into the handler.
 func authedEventsRequest(t *testing.T, userID, monitorID uuid.UUID, query string) *http.Request {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/api/servers/"+monitorID.String()+"/events"+query, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+monitorID.String()+"/events"+query, nil)
 	req.SetPathValue("id", monitorID.String())
 	ctx := auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: userID.String()})
 	return req.WithContext(ctx)
@@ -80,8 +90,11 @@ func TestEvents_List_Success(t *testing.T) {
 	assert.Nil(t, resp.NextBefore)
 	// Verify the handler scoped the query to the session user and path monitor.
 	assert.Equal(t, mid, q.capturedParams.MonitorID)
-	assert.Equal(t, uid, q.capturedParams.UserID)
-	assert.Equal(t, int32(eventsDefaultLimit), q.capturedParams.Limit)
+	require.True(t, q.capturedParams.ViewerUserID.Valid)
+	assert.Equal(t, uid, uuid.UUID(q.capturedParams.ViewerUserID.Bytes))
+	assert.Equal(t, int32(eventsDefaultLimit), q.capturedParams.LimitCount)
+	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	assert.Equal(t, "noindex, nofollow", w.Header().Get("X-Robots-Tag"))
 	assert.False(t, q.capturedParams.Before.Valid, "no before cursor when query param omitted")
 	assert.False(t, q.capturedParams.BeforeID.Valid, "no before_id cursor when query param omitted")
 }
@@ -130,7 +143,7 @@ func TestEvents_List_PaginationCursorPresent(t *testing.T) {
 	require.NotNil(t, resp.NextBeforeID)
 	assert.Equal(t, rows[1].OccurredAt, *resp.NextBefore, "cursor should be the oldest row's timestamp")
 	assert.Equal(t, rows[1].ID, *resp.NextBeforeID, "cursor should include the oldest row's id")
-	assert.Equal(t, limit, q.capturedParams.Limit)
+	assert.Equal(t, limit, q.capturedParams.LimitCount)
 }
 
 func TestEvents_List_BeforeCursorPassedToQuery(t *testing.T) {
@@ -233,7 +246,7 @@ func TestEvents_List_LimitValidation(t *testing.T) {
 				return
 			}
 			assert.Equal(t, http.StatusOK, w.Code)
-			assert.Equal(t, tt.wantLimit, q.capturedParams.Limit)
+			assert.Equal(t, tt.wantLimit, q.capturedParams.LimitCount)
 		})
 	}
 }
@@ -242,32 +255,34 @@ func TestEvents_List_InvalidMonitorID(t *testing.T) {
 	q := &mockEventsQuerier{}
 	h := &EventsHandler{Queries: q}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/servers/not-a-uuid/events", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/monitors/not-a-uuid/events", nil)
 	req.SetPathValue("id", "not-a-uuid")
 	req = req.WithContext(auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: uuid.New().String()}))
 
 	w := httptest.NewRecorder()
 	h.List(w, req)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "invalid monitor ID")
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.Contains(t, w.Body.String(), monitorNotFoundMessage)
 	assert.Equal(t, 0, q.callCount)
 }
 
-func TestEvents_List_NotAuthenticated(t *testing.T) {
+func TestEvents_List_AnonymousPublicMonitor(t *testing.T) {
 	q := &mockEventsQuerier{}
 	h := &EventsHandler{Queries: q}
 
 	mid := uuid.New()
-	req := httptest.NewRequest(http.MethodGet, "/api/servers/"+mid.String()+"/events", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+mid.String()+"/events", nil)
 	req.SetPathValue("id", mid.String())
-	// No SessionUser in context — userID should reject.
 
 	w := httptest.NewRecorder()
 	h.List(w, req)
 
-	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.Equal(t, 0, q.callCount)
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, 1, q.callCount)
+	assert.False(t, q.capturedParams.ViewerUserID.Valid)
+	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	assert.Equal(t, "noindex, nofollow", w.Header().Get("X-Robots-Tag"))
 }
 
 // Walks the handler through three pages by feeding each response's cursor back
@@ -311,8 +326,8 @@ func TestEvents_List_RoundTripCursor_PagesThroughAllRows(t *testing.T) {
 					out = append(out, r)
 				}
 			}
-			if int32(len(out)) > arg.Limit {
-				out = out[:arg.Limit]
+			if int32(len(out)) > arg.LimitCount {
+				out = out[:arg.LimitCount]
 			}
 			return out, nil
 		},
@@ -352,32 +367,55 @@ func TestEvents_List_RoundTripCursor_PagesThroughAllRows(t *testing.T) {
 	}
 }
 
-// Codifies the "no leak via 404" contract documented at events.go:44.
-// Ownership is enforced at the query layer via JOIN monitors ON user_id, so a
-// non-owner (or a nonexistent monitor) returns zero rows. The handler must
-// surface that as an empty 200 page — not a 404 — so callers cannot probe
-// monitor existence by the response code.
-func TestEvents_List_NonOwnerReturnsEmpty200_NotNotFound(t *testing.T) {
-	uid := uuid.New()
+func TestEvents_List_PrivateExternalViewersAndMissingUseGeneric404(t *testing.T) {
 	mid := uuid.New()
-	q := &mockEventsQuerier{
-		// Mirror the real query behavior when the JOIN drops the monitor for
-		// this user_id: zero rows, no error.
-		listFn: func(_ context.Context, _ sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error) {
-			return []sqlc.ListMonitorEventsRow{}, nil
-		},
+	nonOwnerID := uuid.New()
+	tests := []struct {
+		name     string
+		viewerID *uuid.UUID
+	}{
+		{name: "anonymous"},
+		{name: "signed-in non-owner", viewerID: &nonOwnerID},
 	}
-	h := &EventsHandler{Queries: q}
 
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := &mockEventsQuerier{
+				getPageFn: func(_ context.Context, arg sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
+					assert.Equal(t, mid, arg.ID)
+					assert.Equal(t, tt.viewerID != nil, arg.ViewerUserID.Valid)
+					if tt.viewerID != nil {
+						assert.Equal(t, *tt.viewerID, uuid.UUID(arg.ViewerUserID.Bytes))
+					}
+					return sqlc.GetMonitorPageRow{}, pgx.ErrNoRows
+				},
+			}
+			h := &EventsHandler{Queries: q}
+
+			req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+mid.String()+"/events", nil)
+			req.SetPathValue("id", mid.String())
+			if tt.viewerID != nil {
+				req = req.WithContext(auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: tt.viewerID.String()}))
+			}
+
+			w := httptest.NewRecorder()
+			h.List(w, req)
+
+			assert.Equal(t, http.StatusNotFound, w.Code)
+			assert.Equal(t, monitorNotFoundMessage+"\n", w.Body.String())
+			assert.Equal(t, 0, q.callCount, "event query must not run after access is denied")
+		})
+	}
+}
+
+func TestEvents_List_AccessQueryErrorReturns500(t *testing.T) {
+	q := &mockEventsQuerier{getPageFn: func(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
+		return sqlc.GetMonitorPageRow{}, errors.New("connection refused")
+	}}
 	w := httptest.NewRecorder()
-	h.List(w, authedEventsRequest(t, uid, mid, ""))
-
-	assert.Equal(t, http.StatusOK, w.Code, "non-owner must NOT receive 404 — leaks monitor existence")
-	resp := decodeListEvents(t, w.Body.Bytes())
-	assert.NotNil(t, resp.Events)
-	assert.Empty(t, resp.Events)
-	assert.Nil(t, resp.NextBefore, "no cursor on empty page")
-	assert.Nil(t, resp.NextBeforeID, "no cursor on empty page")
+	(&EventsHandler{Queries: q}).List(w, authedEventsRequest(t, uuid.New(), uuid.New(), ""))
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, 0, q.callCount)
 }
 
 func TestEvents_List_QueryErrorReturns500(t *testing.T) {
@@ -392,4 +430,141 @@ func TestEvents_List_QueryErrorReturns500(t *testing.T) {
 	h.List(w, authedEventsRequest(t, uuid.New(), uuid.New(), ""))
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
+}
+
+// ownerPage is a GetMonitorPage result for a viewer who owns the monitor.
+func ownerPage(_ context.Context, arg sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
+	return sqlc.GetMonitorPageRow{ID: arg.ID, IsOwner: pgtype.Bool{Bool: true, Valid: true}}, nil
+}
+
+func reportedRows(now time.Time) []sqlc.ListMonitorEventsRow {
+	return []sqlc.ListMonitorEventsRow{
+		{
+			ID: uuid.New(), EventType: "custom", OccurredAt: now,
+			ServiceMessage: pgtype.Text{String: "db pool exhausted", Valid: true},
+			ServiceStatus:  pgtype.Text{String: "degraded", Valid: true},
+		},
+		{ID: uuid.New(), EventType: "recovery", OccurredAt: now.Add(-time.Hour)},
+	}
+}
+
+func TestEvents_List_OwnerSeesServiceFields(t *testing.T) {
+	uid, mid := uuid.New(), uuid.New()
+	rows := reportedRows(time.Now().UTC())
+	q := &mockEventsQuerier{
+		getPageFn: ownerPage,
+		listFn: func(context.Context, sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error) {
+			return rows, nil
+		},
+	}
+
+	w := httptest.NewRecorder()
+	(&EventsHandler{Queries: q}).List(w, authedEventsRequest(t, uid, mid, ""))
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var raw struct {
+		Events []map[string]any `json:"events"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+	require.Len(t, raw.Events, 2)
+	assert.Equal(t, "db pool exhausted", raw.Events[0]["service_message"])
+	assert.Equal(t, "degraded", raw.Events[0]["service_status"])
+	// Non-custom rows still carry the keys, as null, for the owner.
+	assert.Contains(t, raw.Events[1], "service_message")
+	assert.Nil(t, raw.Events[1]["service_message"])
+}
+
+// Even if the query layer handed back text (it must not), the public
+// projection has no field to carry it: the keys are absent, not null.
+func TestEvents_List_NonOwnerResponseOmitsServiceKeys(t *testing.T) {
+	mid := uuid.New()
+	nonOwner := uuid.New()
+	tests := []struct {
+		name     string
+		viewerID *uuid.UUID
+	}{
+		{name: "anonymous"},
+		{name: "signed-in non-owner", viewerID: &nonOwner},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := reportedRows(time.Now().UTC())
+			q := &mockEventsQuerier{
+				listFn: func(context.Context, sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error) {
+					return rows, nil
+				},
+			}
+			req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+mid.String()+"/events", nil)
+			req.SetPathValue("id", mid.String())
+			if tt.viewerID != nil {
+				req = req.WithContext(auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: tt.viewerID.String()}))
+			}
+
+			w := httptest.NewRecorder()
+			(&EventsHandler{Queries: q}).List(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code)
+			body := w.Body.String()
+			assert.NotContains(t, body, "service_message")
+			assert.NotContains(t, body, "service_status")
+			assert.NotContains(t, body, "db pool exhausted")
+			assert.NotContains(t, body, "degraded")
+
+			var raw struct {
+				Events []map[string]any `json:"events"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+			require.Len(t, raw.Events, 2)
+			for _, e := range raw.Events {
+				assert.ElementsMatch(t, []string{"id", "event_type", "occurred_at"}, keysOf(e))
+			}
+		})
+	}
+}
+
+func TestEvents_List_NonOwnerStillGetsPaginationCursor(t *testing.T) {
+	now := time.Now().UTC()
+	rows := []sqlc.ListMonitorEventsRow{
+		{ID: uuid.New(), EventType: "down", OccurredAt: now},
+		{ID: uuid.New(), EventType: "recovery", OccurredAt: now.Add(-time.Hour)},
+	}
+	q := &mockEventsQuerier{
+		listFn: func(context.Context, sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error) {
+			return rows, nil
+		},
+	}
+	mid := uuid.New()
+	req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+mid.String()+"/events?limit=2", nil)
+	req.SetPathValue("id", mid.String())
+
+	w := httptest.NewRecorder()
+	(&EventsHandler{Queries: q}).List(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var resp listPublicEventsResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	require.Len(t, resp.Events, 2)
+	require.NotNil(t, resp.NextBefore)
+	require.NotNil(t, resp.NextBeforeID)
+	assert.Equal(t, rows[1].ID, *resp.NextBeforeID)
+}
+
+func TestEvents_List_NonOwnerEmptyResultIsEmptyArray(t *testing.T) {
+	mid := uuid.New()
+	req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+mid.String()+"/events", nil)
+	req.SetPathValue("id", mid.String())
+
+	w := httptest.NewRecorder()
+	(&EventsHandler{Queries: &mockEventsQuerier{}}).List(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"events":[]`, "public events must be [] not null")
+}
+
+func keysOf(m map[string]any) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }

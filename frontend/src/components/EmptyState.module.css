@@ -1,0 +1,12 @@
+.empty {
+  text-align: center;
+  padding: 48px 20px;
+  color: var(--text-muted);
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-xl);
+}
+
+.empty p {
+  margin-bottom: 8px;
+}

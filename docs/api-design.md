@@ -8,7 +8,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.23). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
-- **Notifications:** Multi-channel via `NotificationService` (instantiated by the `alertworker` process only) — dispatches to email (SMTP), Discord (Bot API), and Slack (Bot API). Email configured via `SMTP_HOST/PORT/USER/PASS/FROM` env vars. Discord configured via `DISCORD_BOT_TOKEN` (reuses the OAuth application as a bot). Slack configured via `SLACK_CLIENT_ID`/`SLACK_CLIENT_SECRET`/`SLACK_CALLBACK_URL` env vars — each user installs the bot to their own workspace via OAuth v2, receiving a per-workspace bot token stored encrypted in `slack_installations`. All three are nil-safe — unconfigured channels are silently skipped. Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), and `notify_slack` (default false) columns. Discord supports DMs (via user's linked Discord ID from `user_providers`) and channel messages (via `discord_channel_id`). Slack sends to a selected channel (via `slack_channel_id`). Channel messages include `@here` pings (Discord). The main server and stale checker enqueue alerts into `alert_queue`; the alertworker dequeues and dispatches them.
+- **Notifications:** Multi-channel via `NotificationService` (instantiated by the `alertworker` process only) — dispatches to email (SMTP), Discord (Bot API), and Slack (Bot API). Email configured via `SMTP_HOST/PORT/USER/PASS/FROM` env vars. Discord configured via `DISCORD_BOT_TOKEN` (reuses the OAuth application as a bot). Slack configured via `SLACK_CLIENT_ID`/`SLACK_CLIENT_SECRET`/`SLACK_CALLBACK_URL` env vars — each user installs the bot to their own workspace via OAuth v2, receiving a per-workspace bot token stored encrypted in `slack_installations`. All three are nil-safe — unconfigured channels are silently skipped. Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), and `notify_slack` (default false) columns. Discord supports DMs (via user's linked Discord ID from `user_providers`) and channel messages (via `discord_channel_id`). Slack sends to a selected channel (via `slack_channel_id`). Channel messages include `@here` pings (Discord) on down/recovery alerts and `<!channel>` on Slack down alerts; custom (service-reported) alerts never ping. The main server and stale checker enqueue alerts into `alert_queue`; the alertworker dequeues and dispatches them.
 - **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. `DATABASE_URL` is constructed by Docker Compose from `POSTGRES_PASSWORD`. No replicas for now — single instance per VM.
 - **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, POST-only, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
@@ -108,6 +108,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 |---|---|---|
 | `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
 | `api_key` | `UUID` (UNIQUE, auto-generated) | Bearer token for heartbeat auth (rotatable) |
+| `is_public` | `BOOLEAN NOT NULL DEFAULT FALSE` | Controls whether non-owners may read the monitor analytics page and event log. |
 | `user_id` | `UUID` (FK → `users.id`, CASCADE) | Owner |
 | `name` | `TEXT NOT NULL` | Human label (e.g. "prod-api", "db-replica-2") |
 | `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds |
@@ -125,7 +126,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 
 Indexes: `idx_monitors_user_id` on `monitors(user_id)` for per-user lookups, `idx_monitors_api_key` on `monitors(api_key)` for heartbeat lookups, partial index on `trigger_at` for efficient stale-check polling by the stale checker process.
 
-Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rotate` just regenerates the API key without changing the monitor's identity.
+Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/servers/{id}/rotate` regenerates the heartbeat credential without changing the monitor's analytics URL or public/private setting.
 
 ### `alert_queue` — in-flight alert notifications (pending/processing only)
 
@@ -133,16 +134,19 @@ Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rota
 |---|---|---|
 | `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
 | `monitor_id` | `UUID` (FK → `monitors.id`, CASCADE) | The monitor this alert is for |
-| `alert_type` | `TEXT NOT NULL` | `"down"` or `"recovery"` |
+| `alert_type` | `TEXT NOT NULL` | `"down"`, `"recovery"`, or `"custom"` |
 | `status` | `TEXT NOT NULL` (default `'pending'`) | `pending` / `processing` (terminal states move to `alert_history`) |
 | `retry_count` | `INTEGER` (default 0) | Current retry attempt |
 | `max_retries` | `INTEGER` (default 3) | Maximum retry attempts before marking failed |
 | `error_detail` | `TEXT` (nullable) | Error message from last failed attempt |
 | `created_at` | `TIMESTAMPTZ` | When the alert was enqueued |
 | `processed_at` | `TIMESTAMPTZ` (nullable) | When the alert entered its current `processing` attempt (set by `DequeueAlerts`, cleared by `RetryAlert`); used by the stale-processing recovery to detect rows stuck in `processing` |
+| `service_message` | `TEXT` (nullable) | Free text the monitored service reported on its heartbeat. `NULL` except on `custom` alerts |
+| `service_status` | `TEXT` (nullable) | Free-text status the service reported (`error`, `warning`, anything). `NULL` except on `custom` alerts |
 
 - **Partial index:** On `created_at` where `status IN ('pending', 'processing')` for efficient polling by the alert worker.
-- **Producers:** The stale checker enqueues "down" alerts; the heartbeat handler enqueues "recovery" alerts.
+- **Producers:** The stale checker enqueues "down" alerts; the heartbeat handler enqueues "recovery" alerts and "custom" alerts (the latter whenever a heartbeat body carries a service-reported message/status).
+- **`service_*` naming:** prefixed to avoid colliding with `status` (the dispatch state) and to distinguish the user's reported text from `error_detail`, which is WatchEmGo's own dispatch-failure message.
 - **Consumer:** The alert worker process polls for pending alerts, dispatches notifications via `NotificationService`, then atomically moves the row to `alert_history` as `completed` or `failed`. Retryable failures stay in `alert_queue` with incremented `retry_count`.
 
 ### `alert_history` — completed and permanently failed alerts
@@ -151,7 +155,7 @@ Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rota
 |---|---|---|
 | `id` | `UUID` (PK) | Original alert ID (from `alert_queue`) |
 | `monitor_id` | `UUID NOT NULL` | The monitor this alert was for (no FK — survives monitor deletion) |
-| `alert_type` | `TEXT NOT NULL` | `"down"` or `"recovery"` |
+| `alert_type` | `TEXT NOT NULL` | `"down"`, `"recovery"`, or `"custom"` |
 | `status` | `TEXT NOT NULL` | `"completed"` or `"failed"` |
 | `retry_count` | `INTEGER` | Final retry count |
 | `max_retries` | `INTEGER` | Maximum retry attempts |
@@ -159,6 +163,8 @@ Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rota
 | `created_at` | `TIMESTAMPTZ` | When the alert was originally enqueued |
 | `processed_at` | `TIMESTAMPTZ` (nullable) | When the alert reached its terminal state |
 | `moved_at` | `TIMESTAMPTZ` | When the row was moved from `alert_queue` |
+| `service_message` | `TEXT` (nullable) | Carried over from `alert_queue` so a `custom` alert's reported text survives archival |
+| `service_status` | `TEXT` (nullable) | Carried over from `alert_queue` |
 
 - **Indexes:** `(monitor_id, created_at DESC)` for per-monitor history, `(alert_type, created_at DESC)` for filtering by type.
 - **No FK on `monitor_id`:** History is preserved even when monitors are deleted.
@@ -170,13 +176,16 @@ Key rotation: `api_key` is separate from the PK, so `POST /api/servers/{id}/rota
 |---|---|---|
 | `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
 | `monitor_id` | `UUID` (FK → `monitors.id`, CASCADE) | The monitor this event belongs to |
-| `event_type` | `TEXT NOT NULL` (CHECK in `'first_ping'`, `'down'`, `'recovery'`) | Kind of state transition |
-| `occurred_at` | `TIMESTAMPTZ NOT NULL` (default `now()`) | When the transition happened |
+| `event_type` | `TEXT NOT NULL` (CHECK in `'first_ping'`, `'down'`, `'recovery'`, `'custom'`) | Kind of event |
+| `occurred_at` | `TIMESTAMPTZ NOT NULL` (default `now()`) | When the event happened |
+| `service_message` | `TEXT` (nullable) | Free text the monitored service reported on its heartbeat. `NULL` except on `custom` events |
+| `service_status` | `TEXT` (nullable) | Free-text status the service reported. `NULL` except on `custom` events |
 
 - **Index:** `(monitor_id, occurred_at DESC)` — matches the per-monitor newest-first read pattern.
 - **Cascade on monitor delete:** events disappear with their monitor (unlike `alert_history`, which deliberately survives).
-- **Producers:** heartbeat handler inserts `first_ping` (on `pending → active`) and `recovery` (on `down → active`); stalechecker batch-inserts `down` rows after marking monitors stale.
-- **Write semantics:** non-transactional with the operation that produced them. If the event insert fails, the heartbeat / status flip is preserved and the failure is logged. Losing a log row is preferable to rolling back the user-visible state change.
+- **Producers:** `RecordHeartbeat` inserts `first_ping` (on `pending → active`) and `recovery` (on `down → active`); stalechecker batch-inserts `down` rows after marking monitors stale. The heartbeat handler separately inserts `custom` rows whenever a heartbeat body carries a service-reported message/status.
+- **`custom` is not a state transition:** the monitor's status is unchanged. It records what the service said about itself, so it can occur on an `active → active` heartbeat where no other event type would. It is additive — a heartbeat that both transitions state *and* carries a report writes two rows.
+- **Write semantics:** heartbeat transition events, the monitor update, and any recovery alert commit in the same `RecordHeartbeat` statement. An event insertion failure rolls everything back for a later retry. Events use the heartbeat receive timestamp. Down-event logging remains best-effort after the stale check commits. `custom` rows are the exception: they are written in their own transaction (event + alert) after the heartbeat commits, so a failure is logged and counted but never rolls back the heartbeat.
 - **Backfill:** migration 000012 seeds `first_ping` for every existing monitor with `last_ping_at`. No synthetic `down` row for currently-down monitors — `trigger_at` is the stale-check deadline (not the actual transition moment) and `last_ping_at + interval` is also approximate, so seeding either would mislead the analytics page. Pre-existing down monitors get their first event row at the next real recovery or re-down.
 - **Retention:** Cleanup/retention of `monitor_events` is a future concern (tracked separately). Storage scales with state-transition incidents rather than traffic, but a flapping monitor (frequent down↔recovery cycles) will still grow the table over time.
 
@@ -265,6 +274,19 @@ POST  /api/heartbeat    Record a heartbeat (Authorization: Bearer <api_key>)
 - API key identifies the specific monitor
 - First heartbeat transitions monitor status from `pending` → `active`
 
+**Optional service-reported message/status.** The request body is optional. A service may report a problem inside itself while still pinging successfully:
+
+```json
+{ "message": "db connection pool exhausted", "status": "error" }
+```
+
+- Both fields are optional and independent — sending **either** one is enough. Sending neither (no body, `{}`, or empty strings) is an ordinary heartbeat with no extra behaviour.
+- When either is non-empty, the heartbeat additionally writes a `custom` row to `monitor_events` and enqueues a `custom` alert, dispatched to the monitor's configured channels (email/Discord/Slack) like any other alert.
+- This is **independent of the status transition**: it fires on any heartbeat carrying a report, `active`→`active` included, since that is the case where a still-healthy monitor needs to surface a problem the dead-man's-switch cannot see.
+- **WatchEmGo never validates the content of either field.** `status` is free text in the service's own vocabulary (`error`, `warning`, `db_timeout`, anything) — it is not a fixed enum, and unrecognized values are stored and displayed as-is rather than rejected. Whitespace is not trimmed.
+- Each field is capped at 2000 bytes (Discord's message limit) and **truncated, not rejected**, on a UTF-8 rune boundary. A body over 1 MB returns 400, as does a body that was sent but is not valid JSON. A request with no body at all is never an error.
+- Content is never validated, but it cannot ping: custom alerts send Discord `allowed_mentions: {parse: []}` and escape Slack `<`, `>`, `&`. Text is otherwise shown verbatim.
+
 ### Server Management (Authenticated — requires OAuth session)
 
 ```
@@ -276,17 +298,40 @@ DELETE    /api/servers/{id}          Unregister a server
 POST      /api/servers/{id}/rotate   Regenerate the heartbeat token
 ```
 
-### Monitor Events (Authenticated — requires OAuth session)
+### Unified Monitor Page and Public Access
+
+The stable SPA URL is `/monitor/{id}`, where `id` is the monitor primary key.
+Reads use optional authentication: owners always have access; anonymous and
+signed-in non-owners have access only when `is_public=true`. New monitors are
+private because `is_public` is `NOT NULL DEFAULT FALSE`; sharing requires an
+explicit owner action.
 
 ```
-GET       /api/servers/{id}/events?limit=N&before=T&before_id=U    List state-transition events for a monitor (newest first)
+GET       /api/monitors/{id}                       Read the safe monitor-page projection
+GET       /api/monitors/{id}/events?limit=N&before=T&before_id=U
+GET       /api/monitors/{id}/public-access         Read sharing state (owner only)
+PUT       /api/monitors/{id}/public-access         Set {"enabled": boolean} (owner only)
 ```
+
+- Monitor-page responses contain only `id`, `name`, `status`, `last_heartbeat_at`, `observed_at`, and `is_owner`; they never expose heartbeat keys, owner IDs, or notification configuration.
+- The monitor-page and event-history APIs are GET-only. The only write in this route family is the authenticated, owner-scoped `PUT .../public-access` setting.
+- Public-access responses are `{"enabled", "public_url"}`. The URL is `/monitor/{id}` when enabled and `null` when disabled.
+- Missing, malformed, and inaccessible private monitor IDs all return the same generic 404.
+- Only the owner may read or change public-access settings. Public viewers receive 401 without a session or 404 when authenticated as a non-owner.
+- Disabling public access leaves the stable URL unchanged but immediately makes non-owner reads return 404; re-enabling restores access at the same URL.
+- Monitor page HTML and JSON are `noindex`; API responses are `no-store`.
+- Monitor names and other user-controlled strings are rendered as text by React, never inserted as HTML. Production also applies a restrictive Content Security Policy.
+
+### Monitor Events (Owner or public access)
 
 - `limit` defaults to 50 when omitted; otherwise must be between 1 and 200 inclusive — out-of-range or non-numeric values return 400.
 - The cursor is the tuple `(before, before_id)`: `before` is an RFC3339 timestamp, `before_id` is the row's UUID. Both must be supplied together — pass the previous response's `next_before` and `next_before_id` to fetch the next page. The tuple cursor avoids dropping rows when two events share the same `occurred_at`.
-- Response shape: `{"events": [{"id", "event_type", "occurred_at"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
-- `event_type` is one of `first_ping`, `down`, `recovery`.
-- Ownership enforced at the query layer via `JOIN monitors ON user_id` — non-owners receive an empty page rather than 404 to avoid leaking monitor existence.
+- Response shape (owner): `{"events": [{"id", "event_type", "occurred_at", "service_message", "service_status"}], "next_before": "<timestamp|null>", "next_before_id": "<uuid|null>"}`.
+- Response shape (anyone else — anonymous or signed-in non-owner of a public monitor): same envelope, but each event is only `{"id", "event_type", "occurred_at"}`. The `service_message` / `service_status` keys are **absent**, not `null`, and `custom` rows are not returned at all.
+- `event_type` is one of `first_ping`, `down`, `recovery`, `custom`.
+- `service_message` and `service_status` are **owner-only**. They are the free text a service reported on its heartbeat (see POST /api/heartbeat above). Both are `null` on `first_ping`/`down`/`recovery` rows; on a `custom` row at least one is non-null, but either may be `null` on its own. Note the response field names are prefixed (`service_*`) while the heartbeat *request* body uses the bare `message`/`status`.
+- Access is enforced at the query layer via `m.user_id = viewer_user_id OR m.is_public`. Inaccessible and nonexistent monitors return the same 404.
+- `custom` rows are filtered in SQL (`event_type <> 'custom' OR m.user_id = viewer_user_id`) rather than in Go, so `limit` and the `next_before` cursor stay correct for non-owners. The handler additionally serializes non-owners through a struct with no service fields.
 - `next_before` and `next_before_id` are both `null` when fewer than `limit` rows are returned (end of stream).
 
 ### Account Providers (Authenticated — requires OAuth session)
@@ -398,10 +443,6 @@ backend_go/
 │   ├── slack.go             # Slack OAuth install, callback, channel listing (SlackHandler, SlackQuerier)
 │   ├── slack_test.go        # Slack handler unit tests (install redirect, callback exchange, channel listing)
 │   └── testmain_test.go     # TestMain — initializes encrypt for handler tests
-├── static/
-│   ├── index.html           # Frontend HTML (login, dashboard, add/edit/delete/rotate-confirm/rotate modals, notification checkboxes, Discord server/channel picker, Slack channel picker)
-│   ├── app.js               # Frontend logic (auth, server CRUD, kebab menu, edit/rotate/delete flows, pagination, keyboard shortcuts, channel selector, Discord guild/channel dropdown picker, Slack channel picker)
-│   └── style.css            # Dark theme styles (includes .channel-group/.channel-option, .discord-picker/.discord-select, .slack-picker/.slack-select/.slack-install-btn)
 ```
 
 ---
@@ -487,7 +528,7 @@ Implemented via `SMTPAlerter` using `net/smtp` with `PlainAuth`. Configured via 
 Implemented via `DiscordAlerter` using the Discord Bot API v10. Configured via `DISCORD_BOT_TOKEN` env var (reuses the existing OAuth application as a bot).
 
 - **DM mode (default):** If `discord_channel_id` is NULL, opens a DM channel with the user's linked Discord ID (from `user_providers`).
-- **Channel mode:** If `discord_channel_id` is set, sends to that channel with an `@here` ping prefix.
+- **Channel mode:** If `discord_channel_id` is set, sends to that channel with an `@here` ping prefix (down/recovery only; custom alerts carry no ping).
 - Only sent if the monitor's `notify_discord` column is `true` (default false).
 - `GetUserNotificationInfo` (replaces `GetUserEmailByMonitorID`) joins users + monitors + user_providers + slack_installations to fetch all notification context in one query.
 
@@ -548,5 +589,15 @@ Notes:
 Each server card has a kebab menu (three-dot icon) with three actions:
 
 - **Edit:** Opens a modal to update the server name, interval, grace period, and notification channels. Calls `PUT /api/servers/{id}` and refreshes the server list on success. Email checkbox maps to `notify_email`, Discord checkbox maps to `notify_discord` + `discord_channel_id` (with server/channel dropdown picker), Slack checkbox maps to `notify_slack` + `slack_channel_id` (with channel dropdown picker after OAuth installation).
-- **Rotate Key:** Opens a confirmation modal warning that the current key will be invalidated. On confirm, calls `POST /api/servers/{id}/rotate` and shows the new API key in a one-time-view modal with a copy button.
-- **Delete:** Opens a GitHub-style confirmation modal — the user must type the exact server name to enable the Delete button. Calls `DELETE /api/servers/{id}` and refreshes the server list on success.
+- **Rotate Key:** Opens a warning that the current key will be invalidated, with `Cancel` and `Rotate` actions. Rotation calls `POST /api/servers/{id}/rotate` and shows the new API key in a one-time-view modal with a copy button.
+- **Delete:** Opens a GitHub-style verification modal — the user must type the exact server name to enable the `Delete` action. The other action is `Cancel`. Deletion calls `DELETE /api/servers/{id}` and refreshes the server list on success.
+
+## Recovery coverage (migration 000014)
+
+`GET /api/servers`, `GET /api/servers/{id}`, the unified `GET /api/monitors/{id}` page and monitor update responses add nullable `monitoring_gap_started_at` and `monitoring_gap_ended_at` timestamps. They bound an unresolved uncertainty span that may contain multiple distinct outages. They are not necessarily the start and end of one continuous outage.
+
+An active monitor with unresolved coverage reports `status: "unknown"` once its original deadline expires; before that it remains `active` with the same gap fields. Confirmed down, paused and pending states are preserved. Clients must accept `unknown`. No restart changes `last_ping_at`. For affected monitors, down detection uses the latest `monitoring_gap_ended_at` plus one interval and configured grace (capped at one hour), rather than the original heartbeat deadline. Another restart resets this observation window; no fresh ping by expiry produces a normal down alert. Fresh heartbeats clear unresolved coverage; historical events remain.
+
+The event API adds `monitoring_gap` and `monitoring_resumed`. These are coverage events, not service-down or service-recovery claims. The heartbeat endpoint keeps its existing Bearer-authenticated receipt-time contract and returns 503 while coverage recovery is unavailable. Delayed concurrent requests do not rewind newer stored timestamps.
+
+`GET /health/ready` now requires completed coverage recovery, a current checkpoint and a live API owner for the current database boot, rather than merely a successful database connection. `/health` remains process liveness. See [VM recovery](design/vm-recovery.md) for startup ordering, delivery semantics and deployment constraints.

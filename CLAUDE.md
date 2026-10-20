@@ -10,11 +10,11 @@
 
 ```bash
 # Run all services locally (watchemgo + stalechecker + alertworker + ratelimiter + redis + postgres)
-# Requires backend_go/.env with SESSION_SECRET and POSTGRES_PASSWORD
-POSTGRES_PASSWORD=localdev docker compose up --build
+# Requires a root .env copied from .env.example
+docker compose up --build
 
 # Run in background
-POSTGRES_PASSWORD=localdev docker compose up --build -d
+docker compose up --build -d
 
 # Stop all services
 docker compose down
@@ -29,6 +29,12 @@ DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=dis
 
 # Lint (install once: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest)
 ~/go/bin/golangci-lint run ./...
+
+# Frontend (React SPA — pnpm; lockfile is pnpm-lock.yaml)
+cd frontend
+pnpm install
+pnpm run lint
+pnpm test
 ```
 
 ## Verification Steps
@@ -45,6 +51,8 @@ After every code change, run these before considering the task complete:
 **Required (all processes):**
 - `SESSION_SECRET` — used for session cookies and as fallback encryption key
 - `POSTGRES_PASSWORD` — used by Docker Compose to configure Postgres and build `DATABASE_URL`
+
+Local configuration lives in the repository-root `.env`, copied from `.env.example`. Docker Compose injects that file into the Go services and uses it for Compose variable interpolation. Go entry points also load `../.env` when run directly from `backend_go/`.
 
 **Per-process env vars:**
 
@@ -78,3 +86,7 @@ Detailed project knowledge is split across rule files that Claude loads automati
 ## Key Conventions
 
 - **Secrets are required:** `SESSION_SECRET` must be set or the app crashes on startup. No hardcoded fallbacks.
+
+## Recovery database tests
+
+Explicit `DATABASE_URL` in Go system tests must identify an isolated test database; unavailable configured databases fail instead of silently skipping. Tests truncate fixture tables, so never use an application database.

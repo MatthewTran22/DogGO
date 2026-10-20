@@ -63,6 +63,24 @@ func (s *SMTPAlerter) SendRecoveryAlert(ctx context.Context, monitorName, toEmai
 	)
 }
 
+// SendCustomAlert sends an email reporting a status/message the monitored
+// service supplied itself. Either status or message may be empty, but not both.
+//
+// The reported text is interpolated into the body unsanitized, by design: it is
+// free text WatchEmGo never inspects, and the body sits after the header block,
+// so it cannot inject headers the way an unsanitized Subject could. Line
+// endings are normalised by textproto's dot-writer inside net/smtp.
+//
+// The Subject is SMTP-specific (no shared header across channels here); the
+// body underneath is shared with Discord/Slack via customAlertBody, with a
+// trailing CRLF appended to match this alerter's other bodies.
+func (s *SMTPAlerter) SendCustomAlert(ctx context.Context, monitorName, toEmail, status, message string) error {
+	return s.send(ctx, toEmail,
+		fmt.Sprintf("dogGO Notice: %s reported an issue", sanitizeHeader(monitorName)),
+		customAlertBody(sanitizeHeader(monitorName), status, message, "\r\n\r\n")+"\r\n",
+	)
+}
+
 // send composes and delivers an email via SMTP. The context is checked before
 // sending; if already cancelled the send is skipped. SMTP itself doesn't
 // support context cancellation, so the context only gates the pre-send check.
@@ -92,4 +110,8 @@ func (s *SMTPAlerter) send(ctx context.Context, toEmail, subject, body string) e
 		return fmt.Errorf("smtp send failed: %w", err)
 	}
 	return nil
+}
+
+func (s *SMTPAlerter) SendMonitoringGapAlert(ctx context.Context, monitorName, toEmail string) error {
+	return s.send(ctx, toEmail, "dogGO monitoring gap: "+sanitizeHeader(monitorName), gapMessage(monitorName))
 }

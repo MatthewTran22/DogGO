@@ -26,63 +26,88 @@ func (q *Queries) BatchInsertDownEvents(ctx context.Context, monitorIds []uuid.U
 }
 
 const insertMonitorEvent = `-- name: InsertMonitorEvent :exec
-INSERT INTO monitor_events (monitor_id, event_type)
-VALUES ($1, $2)
+INSERT INTO monitor_events (monitor_id, event_type, service_message, service_status)
+VALUES ($1, $2, $3, $4)
 `
 
 type InsertMonitorEventParams struct {
-	MonitorID uuid.UUID `json:"monitor_id"`
-	EventType string    `json:"event_type"`
+	MonitorID      uuid.UUID   `json:"monitor_id"`
+	EventType      string      `json:"event_type"`
+	ServiceMessage pgtype.Text `json:"service_message"`
+	ServiceStatus  pgtype.Text `json:"service_status"`
 }
 
-// Inserts a single event row. Called by the heartbeat handler after a
-// successful state transition (pending→active = first_ping; down→active = recovery).
+// Inserts a single event row. Heartbeat transitions are inserted atomically
+// inside RecordHeartbeat instead; this is called for 'custom' events when the
+// heartbeat body carried a service-reported message/status. service_message and
+// service_status are NULL for every event type except 'custom', and either one
+// may be NULL on a 'custom' row — the caller may send only a message or only a
+// status.
 func (q *Queries) InsertMonitorEvent(ctx context.Context, arg InsertMonitorEventParams) error {
-	_, err := q.db.Exec(ctx, insertMonitorEvent, arg.MonitorID, arg.EventType)
+	_, err := q.db.Exec(ctx, insertMonitorEvent,
+		arg.MonitorID,
+		arg.EventType,
+		arg.ServiceMessage,
+		arg.ServiceStatus,
+	)
 	return err
 }
 
 const listMonitorEvents = `-- name: ListMonitorEvents :many
-SELECT e.id, e.event_type, e.occurred_at
+SELECT e.id, e.event_type, e.occurred_at, e.service_message, e.service_status
 FROM monitor_events e
 JOIN monitors m ON m.id = e.monitor_id
 WHERE e.monitor_id = $1
-  AND m.user_id = $2
   AND (
-    $4::timestamptz IS NULL
-    OR (e.occurred_at, e.id) < ($4::timestamptz, $5::uuid)
+    m.is_public
+    OR m.user_id = $2::uuid
+  )
+  AND (
+    e.event_type <> 'custom'
+    OR m.user_id = $2::uuid
+  )
+  AND (
+    $3::timestamptz IS NULL
+    OR (e.occurred_at, e.id) < ($3::timestamptz, $4::uuid)
   )
 ORDER BY e.occurred_at DESC, e.id DESC
-LIMIT $3
+LIMIT $5
 `
 
 type ListMonitorEventsParams struct {
-	MonitorID uuid.UUID          `json:"monitor_id"`
-	UserID    uuid.UUID          `json:"user_id"`
-	Limit     int32              `json:"limit"`
-	Before    pgtype.Timestamptz `json:"before"`
-	BeforeID  pgtype.UUID        `json:"before_id"`
+	MonitorID    uuid.UUID          `json:"monitor_id"`
+	ViewerUserID pgtype.UUID        `json:"viewer_user_id"`
+	Before       pgtype.Timestamptz `json:"before"`
+	BeforeID     pgtype.UUID        `json:"before_id"`
+	LimitCount   int32              `json:"limit_count"`
 }
 
 type ListMonitorEventsRow struct {
-	ID         uuid.UUID `json:"id"`
-	EventType  string    `json:"event_type"`
-	OccurredAt time.Time `json:"occurred_at"`
+	ID             uuid.UUID   `json:"id"`
+	EventType      string      `json:"event_type"`
+	OccurredAt     time.Time   `json:"occurred_at"`
+	ServiceMessage pgtype.Text `json:"service_message"`
+	ServiceStatus  pgtype.Text `json:"service_status"`
 }
 
-// Returns events for a monitor newest-first, with optional cursor pagination.
-// Joins monitors to enforce ownership at the query level (defense-in-depth):
-// the row only returns if the monitor exists AND belongs to the requesting user.
+// Returns events for an accessible monitor newest-first, with optional cursor
+// pagination. The join repeats the owner-or-public rule at the query layer as
+// defense in depth. Handlers first call GetMonitorPage so an inaccessible or
+// nonexistent monitor returns a generic 404 even when it has no events.
 // Cursor is the tuple (occurred_at, id): when two events share the same
 // occurred_at, id breaks the tie. A bare timestamp cursor would silently drop
 // rows whose occurred_at equals the page boundary.
+// 'custom' rows are the only ones carrying service_message / service_status,
+// and that text is owner-only: non-owner viewers never receive 'custom' rows.
+// The filter lives here (not in Go) so LIMIT and the pagination cursor stay
+// correct — filtering after the query would return short pages.
 func (q *Queries) ListMonitorEvents(ctx context.Context, arg ListMonitorEventsParams) ([]ListMonitorEventsRow, error) {
 	rows, err := q.db.Query(ctx, listMonitorEvents,
 		arg.MonitorID,
-		arg.UserID,
-		arg.Limit,
+		arg.ViewerUserID,
 		arg.Before,
 		arg.BeforeID,
+		arg.LimitCount,
 	)
 	if err != nil {
 		return nil, err
@@ -91,7 +116,13 @@ func (q *Queries) ListMonitorEvents(ctx context.Context, arg ListMonitorEventsPa
 	items := []ListMonitorEventsRow{}
 	for rows.Next() {
 		var i ListMonitorEventsRow
-		if err := rows.Scan(&i.ID, &i.EventType, &i.OccurredAt); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.EventType,
+			&i.OccurredAt,
+			&i.ServiceMessage,
+			&i.ServiceStatus,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

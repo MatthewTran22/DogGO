@@ -3,7 +3,7 @@ services:
     build: ./backend_go
     restart: always
     env_file:
-      - backend_go/.env
+      - .env
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
     ports:
@@ -14,8 +14,17 @@ services:
     networks:
       - watchemgo-net
 
+  frontend:
+    build:
+      context: ./frontend
+    image: watchemgo-frontend:local
+
   nginx:
-    build: ./nginx
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
+      args:
+        FRONTEND_IMAGE: watchemgo-frontend:local
     restart: always
     ports:
       - "80:80"
@@ -28,6 +37,7 @@ services:
     depends_on:
       - watchemgo
       - redis
+      - frontend
     networks:
       - watchemgo-net
 
@@ -36,7 +46,7 @@ services:
     restart: always
     command: ["./stalechecker"]
     env_file:
-      - backend_go/.env
+      - .env
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
       POLL_INTERVAL: "10s"
@@ -50,7 +60,7 @@ services:
     restart: always
     command: ["./alertworker"]
     env_file:
-      - backend_go/.env
+      - .env
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
       POLL_INTERVAL: "5s"

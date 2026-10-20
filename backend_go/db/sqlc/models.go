@@ -12,16 +12,18 @@ import (
 )
 
 type AlertHistory struct {
-	ID          uuid.UUID          `json:"id"`
-	MonitorID   uuid.UUID          `json:"monitor_id"`
-	AlertType   string             `json:"alert_type"`
-	Status      string             `json:"status"`
-	RetryCount  int32              `json:"retry_count"`
-	MaxRetries  int32              `json:"max_retries"`
-	ErrorDetail pgtype.Text        `json:"error_detail"`
-	CreatedAt   time.Time          `json:"created_at"`
-	ProcessedAt pgtype.Timestamptz `json:"processed_at"`
-	MovedAt     time.Time          `json:"moved_at"`
+	ID             uuid.UUID          `json:"id"`
+	MonitorID      uuid.UUID          `json:"monitor_id"`
+	AlertType      string             `json:"alert_type"`
+	Status         string             `json:"status"`
+	RetryCount     int32              `json:"retry_count"`
+	MaxRetries     int32              `json:"max_retries"`
+	ErrorDetail    pgtype.Text        `json:"error_detail"`
+	CreatedAt      time.Time          `json:"created_at"`
+	ProcessedAt    pgtype.Timestamptz `json:"processed_at"`
+	MovedAt        time.Time          `json:"moved_at"`
+	ServiceMessage pgtype.Text        `json:"service_message"`
+	ServiceStatus  pgtype.Text        `json:"service_status"`
 }
 
 type AlertQueue struct {
@@ -35,6 +37,8 @@ type AlertQueue struct {
 	CreatedAt         time.Time          `json:"created_at"`
 	ProcessedAt       pgtype.Timestamptz `json:"processed_at"`
 	ChannelsCompleted string             `json:"channels_completed"`
+	ServiceMessage    pgtype.Text        `json:"service_message"`
+	ServiceStatus     pgtype.Text        `json:"service_status"`
 }
 
 type Monitor struct {
@@ -54,13 +58,32 @@ type Monitor struct {
 	SlackChannelID   pgtype.Text        `json:"slack_channel_id"`
 	SlackWorkspaceID pgtype.Text        `json:"slack_workspace_id"`
 	TriggerAt        pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic         bool               `json:"is_public"`
+	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
+	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
 }
 
 type MonitorEvent struct {
-	ID         uuid.UUID `json:"id"`
-	MonitorID  uuid.UUID `json:"monitor_id"`
-	EventType  string    `json:"event_type"`
-	OccurredAt time.Time `json:"occurred_at"`
+	ID             uuid.UUID   `json:"id"`
+	MonitorID      uuid.UUID   `json:"monitor_id"`
+	EventType      string      `json:"event_type"`
+	OccurredAt     time.Time   `json:"occurred_at"`
+	ServiceMessage pgtype.Text `json:"service_message"`
+	ServiceStatus  pgtype.Text `json:"service_status"`
+}
+
+type MonitoringGap struct {
+	ID        int64     `json:"id"`
+	StartedAt time.Time `json:"started_at"`
+	EndedAt   time.Time `json:"ended_at"`
+}
+
+type MonitoringRuntime struct {
+	Singleton         bool      `json:"singleton"`
+	OwnerPid          int32     `json:"owner_pid"`
+	DatabaseStartedAt time.Time `json:"database_started_at"`
+	LastSeenAt        time.Time `json:"last_seen_at"`
+	Ready             bool      `json:"ready"`
 }
 
 type SlackInstallation struct {

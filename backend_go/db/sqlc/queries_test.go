@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joho/godotenv"
@@ -16,11 +18,13 @@ import (
 
 	"watchemgo/db"
 	"watchemgo/db/sqlc"
+	"watchemgo/recovery"
 )
 
 func init() {
-	// go test sets cwd to the package dir (db/sqlc/), so .env is two levels up.
-	_ = godotenv.Load("../../.env")
+	// go test sets cwd to the package dir (backend_go/db/sqlc/), so the
+	// repository-root .env is three levels up.
+	_ = godotenv.Load("../../../.env")
 }
 
 func databaseURL() string {
@@ -34,6 +38,14 @@ func databaseURL() string {
 // the underlying pool (for raw SQL in edge-case tests). It registers a cleanup
 // that truncates all tables after the test.
 func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
+	q, pool := testDB(t)
+	m, err := recovery.Start(context.Background(), pool)
+	require.NoError(t, err)
+	t.Cleanup(m.Close)
+	return q, pool
+}
+
+func testDB(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 	t.Helper()
 
 	ctx := context.Background()
@@ -41,10 +53,15 @@ func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 
 	pool, err := db.Connect(ctx, dbURL)
 	if err != nil {
+		if os.Getenv("DATABASE_URL") != "" {
+			t.Fatalf("configured test database unavailable: %v", err)
+		}
 		t.Skipf("skipping: cannot connect to Postgres: %v", err)
 	}
 
 	require.NoError(t, db.RunMigrations(dbURL))
+	_, err = pool.Exec(ctx, "TRUNCATE monitoring_runtime, monitoring_gaps")
+	require.NoError(t, err)
 
 	t.Cleanup(func() {
 		// alert_history has no FK to monitors, so it must be truncated explicitly.
@@ -83,6 +100,17 @@ func createTestMonitor(t *testing.T, q *sqlc.Queries, userID uuid.UUID, name str
 	})
 	require.NoError(t, err)
 	return m
+}
+
+func viewerID(id uuid.UUID) pgtype.UUID {
+	return pgtype.UUID{Bytes: id, Valid: true}
+}
+
+func recordHeartbeatNow(ctx context.Context, q *sqlc.Queries, apiKey uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+	return q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{
+		ApiKey:      apiKey,
+		HeartbeatAt: time.Now().UTC(),
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +267,7 @@ func TestCreateMonitor(t *testing.T) {
 	assert.Equal(t, int32(2), m.GracePeriod)
 	assert.Equal(t, "pending", m.Status)
 	assert.False(t, m.LastPingAt.Valid)
+	assert.False(t, m.IsPublic, "new monitors must be private by default")
 	assert.WithinDuration(t, time.Now(), m.CreatedAt, 5*time.Second)
 }
 
@@ -318,11 +347,11 @@ func TestListMonitorsByUserIDByStatus(t *testing.T) {
 	down := createTestMonitor(t, q, user.ID, "down-svc")
 
 	// Activate the "active" monitor via heartbeat.
-	_, err := q.RecordHeartbeat(ctx, active.ApiKey)
+	_, err := recordHeartbeatNow(ctx, q, active.ApiKey)
 	require.NoError(t, err)
 
 	// Activate and then force "down" status on down-svc.
-	_, err = q.RecordHeartbeat(ctx, down.ApiKey)
+	_, err = recordHeartbeatNow(ctx, q, down.ApiKey)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", down.ID)
 	require.NoError(t, err)
@@ -552,12 +581,16 @@ func TestRecordHeartbeat(t *testing.T) {
 		assert.Equal(t, "pending", m.Status)
 		assert.False(t, m.LastPingAt.Valid)
 
-		row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		heartbeatAt := time.Now().UTC().Truncate(time.Microsecond)
+		row, err := q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{
+			ApiKey:      m.ApiKey,
+			HeartbeatAt: heartbeatAt,
+		})
 		require.NoError(t, err)
 
 		assert.Equal(t, "active", row.Status)
 		assert.True(t, row.LastPingAt.Valid)
-		assert.WithinDuration(t, time.Now(), row.LastPingAt.Time, 5*time.Second)
+		assert.True(t, heartbeatAt.Equal(row.LastPingAt.Time), "database must preserve the server receive time")
 		assert.Equal(t, "pending", row.PreviousStatus, "previous_status should capture the pre-update status")
 	})
 
@@ -565,32 +598,156 @@ func TestRecordHeartbeat(t *testing.T) {
 		m := createTestMonitor(t, q, user.ID, "hb-down")
 
 		// Activate via heartbeat, then force status to "down".
-		_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		_, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 		require.NoError(t, err)
 		_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", m.ID)
 		require.NoError(t, err)
 
-		row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		row, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 		require.NoError(t, err)
 
 		assert.Equal(t, "active", row.Status, "down monitor should transition to active")
 		assert.Equal(t, "down", row.PreviousStatus, "previous_status should be 'down' for recovery detection")
+
+		var recoveryAlerts int
+		require.NoError(t, pool.QueryRow(ctx,
+			"SELECT count(*) FROM alert_queue WHERE monitor_id = $1 AND alert_type = 'recovery'",
+			m.ID,
+		).Scan(&recoveryAlerts))
+		assert.Equal(t, 1, recoveryAlerts, "down -> active must enqueue exactly one recovery alert")
 	})
 
 	t.Run("active to active", func(t *testing.T) {
 		m := createTestMonitor(t, q, user.ID, "hb-active")
 
 		// First heartbeat: pending → active.
-		_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		_, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 		require.NoError(t, err)
 
 		// Second heartbeat: active → active.
-		row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+		row, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 		require.NoError(t, err)
 
 		assert.Equal(t, "active", row.Status, "status should remain active")
 		assert.Equal(t, "active", row.PreviousStatus, "previous_status should be 'active' (no recovery alert)")
 	})
+}
+
+// A failed recovery enqueue must roll back the heartbeat for a later retry.
+func TestRecordHeartbeat_RecoveryEnqueueIsAtomic(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "recovery-atomic@example.com")
+	monitor := createTestMonitor(t, q, user.ID, "recovery-atomic")
+
+	_, err := recordHeartbeatNow(ctx, q, monitor.ApiKey)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", monitor.ID)
+	require.NoError(t, err)
+
+	_, err = pool.Exec(ctx, `
+		CREATE FUNCTION reject_recovery_alert_for_test() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.alert_type = 'recovery' THEN
+				RAISE EXCEPTION 'simulated recovery queue failure';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql;
+
+		CREATE TRIGGER reject_recovery_alert_for_test
+		BEFORE INSERT ON alert_queue
+		FOR EACH ROW EXECUTE FUNCTION reject_recovery_alert_for_test();
+	`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), "DROP TRIGGER IF EXISTS reject_recovery_alert_for_test ON alert_queue")
+		_, _ = pool.Exec(context.Background(), "DROP FUNCTION IF EXISTS reject_recovery_alert_for_test()")
+	})
+
+	recoveryAt := time.Now().UTC().Truncate(time.Microsecond)
+	recoveryParams := sqlc.RecordHeartbeatParams{
+		ApiKey:      monitor.ApiKey,
+		HeartbeatAt: recoveryAt,
+	}
+	_, err = q.RecordHeartbeat(ctx, recoveryParams)
+	require.Error(t, err, "recovery enqueue failure must fail the heartbeat transaction")
+
+	var status string
+	require.NoError(t, pool.QueryRow(ctx, "SELECT status FROM monitors WHERE id = $1", monitor.ID).Scan(&status))
+	assert.Equal(t, "down", status, "failed recovery enqueue must roll back the status transition")
+
+	status, err = q.GetMonitorStatusByAPIKey(ctx, monitor.ApiKey)
+	require.NoError(t, err)
+	assert.Equal(t, sqlc.MonitorStatusDown, status, "the handler must be able to identify the rolled-back recovery path")
+
+	var recoveryAlerts int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM alert_queue WHERE monitor_id = $1 AND alert_type = 'recovery'",
+		monitor.ID,
+	).Scan(&recoveryAlerts))
+	assert.Zero(t, recoveryAlerts)
+
+	_, err = pool.Exec(ctx, "DROP TRIGGER reject_recovery_alert_for_test ON alert_queue")
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "DROP FUNCTION reject_recovery_alert_for_test()")
+	require.NoError(t, err)
+
+	row, err := q.RecordHeartbeat(ctx, recoveryParams)
+	require.NoError(t, err)
+	assert.Equal(t, "down", row.PreviousStatus)
+	assert.Equal(t, "active", row.Status)
+	assert.True(t, recoveryAt.Equal(row.LastPingAt.Time), "a successful retry must preserve the original heartbeat time")
+
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM alert_queue WHERE monitor_id = $1 AND alert_type = 'recovery'",
+		monitor.ID,
+	).Scan(&recoveryAlerts))
+	assert.Equal(t, 1, recoveryAlerts, "a later heartbeat must retry and durably enqueue recovery")
+}
+
+func TestRecordHeartbeat_ConcurrentRecoveryEnqueuesOnce(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "recovery-concurrent@example.com")
+	monitor := createTestMonitor(t, q, user.ID, "recovery-concurrent")
+	_, err := recordHeartbeatNow(ctx, q, monitor.ApiKey)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", monitor.ID)
+	require.NoError(t, err)
+
+	const heartbeats = 10
+	errs := make(chan error, heartbeats)
+	var wg sync.WaitGroup
+	wg.Add(heartbeats)
+	for range heartbeats {
+		go func() {
+			defer wg.Done()
+			_, heartbeatErr := recordHeartbeatNow(context.Background(), q, monitor.ApiKey)
+			errs <- heartbeatErr
+		}()
+	}
+	wg.Wait()
+	close(errs)
+
+	for heartbeatErr := range errs {
+		require.NoError(t, heartbeatErr)
+	}
+
+	var recoveryAlerts int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM alert_queue WHERE monitor_id = $1 AND alert_type = 'recovery'",
+		monitor.ID,
+	).Scan(&recoveryAlerts))
+	assert.Equal(t, 1, recoveryAlerts, "concurrent heartbeats must enqueue one recovery alert")
+	var recoveryEvents int
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT count(*) FROM monitor_events WHERE monitor_id = $1 AND event_type = 'recovery'",
+		monitor.ID,
+	).Scan(&recoveryEvents))
+	assert.Equal(t, 1, recoveryEvents, "concurrent heartbeats must record one recovery event")
 }
 
 // TestRecordHeartbeat_TriggerAt verifies the trigger_at formula:
@@ -627,14 +784,18 @@ func TestRecordHeartbeat_TriggerAt(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			row, err := q.RecordHeartbeat(ctx, m.ApiKey)
+			heartbeatAt := time.Now().UTC().Truncate(time.Microsecond)
+			row, err := q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{
+				ApiKey:      m.ApiKey,
+				HeartbeatAt: heartbeatAt,
+			})
 			require.NoError(t, err)
 			require.True(t, row.TriggerAt.Valid)
 			require.True(t, row.LastPingAt.Valid)
+			assert.True(t, heartbeatAt.Equal(row.LastPingAt.Time))
 
 			actualWait := row.TriggerAt.Time.Sub(row.LastPingAt.Time)
-			// Allow ~1s slop because trigger_at uses now() and last_ping_at uses now() in the same UPDATE.
-			assert.InDelta(t, tc.expectedWait.Seconds(), actualWait.Seconds(), 1.0,
+			assert.Equal(t, tc.expectedWait, actualWait,
 				"interval=%ds grace=%d expected wait=%s, got %s",
 				tc.intervalSec, tc.gracePeriod, tc.expectedWait, actualWait)
 		})
@@ -662,7 +823,7 @@ func TestUpdateMonitor_TriggerAt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := createTestMonitor(t, q, user.ID, tc.name)
 			// Activate via heartbeat so last_ping_at is set and the CASE branch fires.
-			_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+			_, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 			require.NoError(t, err)
 
 			updated, err := q.UpdateMonitor(ctx, sqlc.UpdateMonitorParams{
@@ -1086,7 +1247,7 @@ func TestFindMarkStaleAndEnqueueAlerts(t *testing.T) {
 	m := createTestMonitor(t, q, user.ID, "stale-mark-svc")
 
 	// Activate the monitor via heartbeat so status='active' and trigger_at is set.
-	_, err := q.RecordHeartbeat(ctx, m.ApiKey)
+	_, err := recordHeartbeatNow(ctx, q, m.ApiKey)
 	require.NoError(t, err)
 
 	// Set trigger_at to the past so the stale check picks it up.
@@ -1142,9 +1303,9 @@ func TestInsertAndListMonitorEvents(t *testing.T) {
 	}
 
 	rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    user.ID,
-		Limit:     10,
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   10,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
@@ -1169,12 +1330,29 @@ func TestListMonitorEvents_OwnershipScoping(t *testing.T) {
 
 	// Other user trying to list should get zero rows — JOIN filters them out.
 	rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    other.ID,
-		Limit:     10,
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(other.ID),
+		LimitCount:   10,
 	})
 	require.NoError(t, err)
 	assert.Empty(t, rows, "non-owner should see no events")
+
+	_, err = q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{
+		ID: m.ID, UserID: owner.ID, IsPublic: true,
+	})
+	require.NoError(t, err)
+
+	rows, err = q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m.ID, ViewerUserID: viewerID(other.ID), LimitCount: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "non-owner should see events after public access is enabled")
+
+	rows, err = q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID: m.ID, LimitCount: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "anonymous viewer should see events after public access is enabled")
 }
 
 func TestListMonitorEvents_BeforeCursor(t *testing.T) {
@@ -1201,9 +1379,9 @@ func TestListMonitorEvents_BeforeCursor(t *testing.T) {
 
 	// Page 1: limit=2 returns the two newest (tC, tB).
 	page1, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    user.ID,
-		Limit:     2,
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   2,
 	})
 	require.NoError(t, err)
 	require.Len(t, page1, 2)
@@ -1212,11 +1390,11 @@ func TestListMonitorEvents_BeforeCursor(t *testing.T) {
 
 	// Page 2: cursor at the page-1 boundary returns the older one (tA).
 	page2, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    user.ID,
-		Limit:     2,
-		Before:    pgtype.Timestamptz{Time: page1[1].OccurredAt, Valid: true},
-		BeforeID:  pgtype.UUID{Bytes: page1[1].ID, Valid: true},
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   2,
+		Before:       pgtype.Timestamptz{Time: page1[1].OccurredAt, Valid: true},
+		BeforeID:     pgtype.UUID{Bytes: page1[1].ID, Valid: true},
 	})
 	require.NoError(t, err)
 	require.Len(t, page2, 1)
@@ -1251,9 +1429,9 @@ func TestListMonitorEvents_BeforeCursor_SameOccurredAt(t *testing.T) {
 	// Page 1 (limit=2) must return both tShared rows (the two newest), ordered
 	// by id DESC for the tiebreak.
 	page1, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    user.ID,
-		Limit:     2,
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   2,
 	})
 	require.NoError(t, err)
 	require.Len(t, page1, 2)
@@ -1266,11 +1444,11 @@ func TestListMonitorEvents_BeforeCursor_SameOccurredAt(t *testing.T) {
 	// (timestamp), the second tShared row would be dropped — pre-fix bug.
 	// With `(before, before_id)` we correctly get tA next.
 	page2, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m.ID,
-		UserID:    user.ID,
-		Limit:     2,
-		Before:    pgtype.Timestamptz{Time: page1[1].OccurredAt, Valid: true},
-		BeforeID:  pgtype.UUID{Bytes: page1[1].ID, Valid: true},
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   2,
+		Before:       pgtype.Timestamptz{Time: page1[1].OccurredAt, Valid: true},
+		BeforeID:     pgtype.UUID{Bytes: page1[1].ID, Valid: true},
 	})
 	require.NoError(t, err)
 	require.Len(t, page2, 1, "the older single row must surface; tied tShared rows must not be skipped")
@@ -1282,11 +1460,11 @@ func TestListMonitorEvents_BeforeCursor_SameOccurredAt(t *testing.T) {
 	var beforeID pgtype.UUID
 	for i := 0; i < 4; i++ { // hard cap to avoid infinite loop on a regression
 		page, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-			MonitorID: m.ID,
-			UserID:    user.ID,
-			Limit:     1,
-			Before:    beforeTS,
-			BeforeID:  beforeID,
+			MonitorID:    m.ID,
+			ViewerUserID: viewerID(user.ID),
+			LimitCount:   1,
+			Before:       beforeTS,
+			BeforeID:     beforeID,
 		})
 		require.NoError(t, err)
 		if len(page) == 0 {
@@ -1337,14 +1515,14 @@ func TestBatchInsertDownEvents(t *testing.T) {
 	require.NoError(t, q.BatchInsertDownEvents(ctx, []uuid.UUID{m1.ID, m2.ID}))
 
 	rows1, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m1.ID, UserID: user.ID, Limit: 10,
+		MonitorID: m1.ID, ViewerUserID: viewerID(user.ID), LimitCount: 10,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows1, 1)
 	assert.Equal(t, "down", rows1[0].EventType)
 
 	rows2, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
-		MonitorID: m2.ID, UserID: user.ID, Limit: 10,
+		MonitorID: m2.ID, ViewerUserID: viewerID(user.ID), LimitCount: 10,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows2, 1)
@@ -1370,9 +1548,9 @@ func TestFindMarkStaleAndEnqueueAlerts_SkipLocked(t *testing.T) {
 	m1 := createTestMonitor(t, q, user.ID, "skip-locked-1")
 	m2 := createTestMonitor(t, q, user.ID, "skip-locked-2")
 
-	_, err := q.RecordHeartbeat(ctx, m1.ApiKey)
+	_, err := recordHeartbeatNow(ctx, q, m1.ApiKey)
 	require.NoError(t, err)
-	_, err = q.RecordHeartbeat(ctx, m2.ApiKey)
+	_, err = recordHeartbeatNow(ctx, q, m2.ApiKey)
 	require.NoError(t, err)
 
 	_, err = pool.Exec(ctx, "UPDATE monitors SET trigger_at = now() - interval '1 minute' WHERE id IN ($1, $2)", m1.ID, m2.ID)
@@ -1396,4 +1574,429 @@ func TestFindMarkStaleAndEnqueueAlerts_SkipLocked(t *testing.T) {
 	fetched, err := q.GetMonitorByID(ctx, m1.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "active", fetched.Status, "locked monitor should remain active")
+}
+
+func TestMonitorPublicAccessLifecycleAndOwnership(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "public-access-owner@example.com")
+	otherUser := createTestUser(t, q, "public-access-other@example.com")
+	monitor := createTestMonitor(t, q, owner.ID, "public-service")
+	originalAPIKey := monitor.ApiKey
+
+	settings, err := q.GetPublicAccessSettings(ctx, sqlc.GetPublicAccessSettingsParams{
+		ID: monitor.ID, UserID: owner.ID,
+	})
+	require.NoError(t, err)
+	assert.False(t, settings, "new monitors must be private by default")
+
+	_, err = q.GetPublicAccessSettings(ctx, sqlc.GetPublicAccessSettingsParams{
+		ID: monitor.ID, UserID: otherUser.ID,
+	})
+	assert.ErrorIs(t, err, pgx.ErrNoRows, "another user must not read public-access settings")
+
+	ownerPage, err := q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{
+		ID: monitor.ID, ViewerUserID: viewerID(owner.ID),
+	})
+	require.NoError(t, err)
+	assert.True(t, ownerPage.IsOwner.Valid && ownerPage.IsOwner.Bool)
+	assert.Equal(t, monitor.Name, ownerPage.Name)
+
+	_, err = q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: monitor.ID})
+	assert.ErrorIs(t, err, pgx.ErrNoRows, "anonymous viewers must not read a private monitor")
+	_, err = q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{
+		ID: monitor.ID, ViewerUserID: viewerID(otherUser.ID),
+	})
+	assert.ErrorIs(t, err, pgx.ErrNoRows, "non-owners must not read a private monitor")
+
+	enabled, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{
+		ID: monitor.ID, UserID: owner.ID, IsPublic: true,
+	})
+	require.NoError(t, err)
+	assert.True(t, enabled)
+
+	publicMonitor, err := q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: monitor.ID})
+	require.NoError(t, err)
+	assert.Equal(t, monitor.ID, publicMonitor.ID)
+	assert.Equal(t, monitor.Name, publicMonitor.Name)
+	assert.Equal(t, sqlc.MonitorStatusPending, publicMonitor.Status)
+	assert.False(t, publicMonitor.LastPingAt.Valid)
+	assert.False(t, publicMonitor.IsOwner.Valid && publicMonitor.IsOwner.Bool)
+	assert.WithinDuration(t, time.Now().UTC(), publicMonitor.ObservedAt, 5*time.Second)
+
+	nonOwnerPage, err := q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{
+		ID: monitor.ID, ViewerUserID: viewerID(otherUser.ID),
+	})
+	require.NoError(t, err)
+	assert.False(t, nonOwnerPage.IsOwner.Valid && nonOwnerPage.IsOwner.Bool)
+
+	newAPIKey, err := q.RotateAPIKey(ctx, sqlc.RotateAPIKeyParams{ID: monitor.ID, UserID: owner.ID})
+	require.NoError(t, err)
+	assert.NotEqual(t, originalAPIKey, newAPIKey)
+	settingsAfterAPIKeyRotation, err := q.GetPublicAccessSettings(ctx, sqlc.GetPublicAccessSettingsParams{
+		ID: monitor.ID, UserID: owner.ID,
+	})
+	require.NoError(t, err)
+	assert.True(t, settingsAfterAPIKeyRotation, "heartbeat-key rotation must preserve public access")
+
+	disabled, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{
+		ID: monitor.ID, UserID: owner.ID, IsPublic: false,
+	})
+	require.NoError(t, err)
+	assert.False(t, disabled)
+	_, err = q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: monitor.ID})
+	assert.ErrorIs(t, err, pgx.ErrNoRows)
+
+	reenabled, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{
+		ID: monitor.ID, UserID: owner.ID, IsPublic: true,
+	})
+	require.NoError(t, err)
+	assert.True(t, reenabled, "re-enabling restores the same primary-key URL")
+	reenabledPage, err := q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: monitor.ID})
+	require.NoError(t, err)
+	assert.Equal(t, monitor.ID, reenabledPage.ID)
+
+	_, err = q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{
+		ID: monitor.ID, UserID: otherUser.ID, IsPublic: false,
+	})
+	assert.ErrorIs(t, err, pgx.ErrNoRows, "non-owner must not mutate public access")
+}
+
+// ---------------------------------------------------------------------------
+// Service-reported message/status (migration 000014)
+// ---------------------------------------------------------------------------
+
+// TestInsertMonitorEvent_ServiceFields round-trips the service columns through
+// Postgres, including the partial cases where only one field was reported.
+func TestInsertMonitorEvent_ServiceFields(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-event@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-event-monitor")
+
+	tests := []struct {
+		name    string
+		message pgtype.Text
+		status  pgtype.Text
+	}{
+		{
+			name:    "both fields",
+			message: pgtype.Text{String: "db pool exhausted", Valid: true},
+			status:  pgtype.Text{String: "error", Valid: true},
+		},
+		{
+			name:    "message only",
+			message: pgtype.Text{String: "disk almost full", Valid: true},
+		},
+		{
+			name:   "status only",
+			status: pgtype.Text{String: "warning", Valid: true},
+		},
+		{
+			name:    "unicode is preserved byte for byte",
+			message: pgtype.Text{String: "café 😀 队列已满", Valid: true},
+			status:  pgtype.Text{String: "错误", Valid: true},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.NoError(t, q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
+				MonitorID:      m.ID,
+				EventType:      sqlc.MonitorEventCustom,
+				ServiceMessage: tt.message,
+				ServiceStatus:  tt.status,
+			}))
+
+			rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+				MonitorID:    m.ID,
+				ViewerUserID: viewerID(user.ID),
+				LimitCount:   1,
+			})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+
+			assert.Equal(t, sqlc.MonitorEventCustom, rows[0].EventType)
+			assert.Equal(t, tt.message.Valid, rows[0].ServiceMessage.Valid)
+			assert.Equal(t, tt.message.String, rows[0].ServiceMessage.String)
+			assert.Equal(t, tt.status.Valid, rows[0].ServiceStatus.Valid)
+			assert.Equal(t, tt.status.String, rows[0].ServiceStatus.String)
+		})
+	}
+}
+
+// TestInsertMonitorEvent_TransitionEventsHaveNullServiceFields protects the
+// pre-existing event types from regressing to empty strings.
+func TestInsertMonitorEvent_TransitionEventsHaveNullServiceFields(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-null@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-null-monitor")
+
+	require.NoError(t, q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
+		MonitorID: m.ID,
+		EventType: sqlc.MonitorEventFirstPing,
+	}))
+
+	rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+		MonitorID:    m.ID,
+		ViewerUserID: viewerID(user.ID),
+		LimitCount:   10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.False(t, rows[0].ServiceMessage.Valid, "transition events store NULL, not ''")
+	assert.False(t, rows[0].ServiceStatus.Valid)
+}
+
+// TestMonitorEvents_EventTypeCheckConstraint verifies migration 000014 widened
+// the CHECK to admit 'custom' without loosening it any further.
+func TestMonitorEvents_EventTypeCheckConstraint(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-check@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-check-monitor")
+
+	for _, valid := range []string{"first_ping", "down", "recovery", "custom"} {
+		_, err := pool.Exec(ctx,
+			"INSERT INTO monitor_events (monitor_id, event_type) VALUES ($1, $2)", m.ID, valid)
+		assert.NoError(t, err, "event_type %q should be accepted", valid)
+	}
+
+	_, err := pool.Exec(ctx,
+		"INSERT INTO monitor_events (monitor_id, event_type) VALUES ($1, $2)", m.ID, "bogus")
+	assert.Error(t, err, "unknown event_type must still be rejected")
+}
+
+// TestEnqueueAlert_ServiceFields round-trips the service columns on alert_queue.
+func TestEnqueueAlert_ServiceFields(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-alert@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-alert-monitor")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID:      m.ID,
+		AlertType:      sqlc.AlertTypeCustom,
+		ServiceMessage: pgtype.Text{String: "db pool exhausted", Valid: true},
+		ServiceStatus:  pgtype.Text{String: "error", Valid: true},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, sqlc.AlertTypeCustom, alert.AlertType)
+	assert.Equal(t, "pending", alert.Status)
+	assert.True(t, alert.ServiceMessage.Valid)
+	assert.Equal(t, "db pool exhausted", alert.ServiceMessage.String)
+	assert.True(t, alert.ServiceStatus.Valid)
+	assert.Equal(t, "error", alert.ServiceStatus.String)
+}
+
+// TestEnqueueAlert_DownHasNullServiceFields protects the existing alert types.
+func TestEnqueueAlert_DownHasNullServiceFields(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-alert-null@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-alert-null-monitor")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID: m.ID,
+		AlertType: sqlc.AlertTypeDown,
+	})
+	require.NoError(t, err)
+	assert.False(t, alert.ServiceMessage.Valid)
+	assert.False(t, alert.ServiceStatus.Valid)
+}
+
+// TestAlertQueue_AlertTypeCheckConstraint mirrors the monitor_events check.
+func TestAlertQueue_AlertTypeCheckConstraint(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-alert-check@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-alert-check-monitor")
+
+	for _, valid := range []string{"down", "recovery", "custom"} {
+		_, err := pool.Exec(ctx,
+			"INSERT INTO alert_queue (monitor_id, alert_type) VALUES ($1, $2)", m.ID, valid)
+		assert.NoError(t, err, "alert_type %q should be accepted", valid)
+	}
+
+	_, err := pool.Exec(ctx,
+		"INSERT INTO alert_queue (monitor_id, alert_type) VALUES ($1, $2)", m.ID, "bogus")
+	assert.Error(t, err, "unknown alert_type must still be rejected")
+}
+
+// TestCompleteAlert_PreservesServiceFields is the archival regression guard:
+// the CTE enumerates columns, so a missed column silently drops the reported
+// text when the alert moves to alert_history.
+func TestCompleteAlert_PreservesServiceFields(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-complete@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-complete-monitor")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID:      m.ID,
+		AlertType:      sqlc.AlertTypeCustom,
+		ServiceMessage: pgtype.Text{String: "db pool exhausted", Valid: true},
+		ServiceStatus:  pgtype.Text{String: "error", Valid: true},
+	})
+	require.NoError(t, err)
+
+	n, err := q.CompleteAlert(ctx, alert.ID)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
+
+	var message, status string
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT service_message, service_status FROM alert_history WHERE id = $1", alert.ID,
+	).Scan(&message, &status))
+
+	assert.Equal(t, "db pool exhausted", message, "message must survive archival")
+	assert.Equal(t, "error", status, "status must survive archival")
+}
+
+// TestFailAlertFinal_PreservesServiceFields covers the other archival path.
+func TestFailAlertFinal_PreservesServiceFields(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "svc-fail@example.com")
+	m := createTestMonitor(t, q, user.ID, "svc-fail-monitor")
+
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+		MonitorID:      m.ID,
+		AlertType:      sqlc.AlertTypeCustom,
+		ServiceMessage: pgtype.Text{String: "upstream slow", Valid: true},
+		ServiceStatus:  pgtype.Text{String: "warning", Valid: true},
+	})
+	require.NoError(t, err)
+
+	n, err := q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{
+		ID:          alert.ID,
+		ErrorDetail: pgtype.Text{String: "smtp unreachable", Valid: true},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
+
+	var message, status string
+	require.NoError(t, pool.QueryRow(ctx,
+		"SELECT service_message, service_status FROM alert_history WHERE id = $1", alert.ID,
+	).Scan(&message, &status))
+
+	assert.Equal(t, "upstream slow", message)
+	assert.Equal(t, "warning", status)
+}
+
+// 'custom' rows carry owner-only service text. Non-owner viewers (anonymous or
+// signed-in) of a public monitor must never receive them; the owner still does.
+func TestListMonitorEvents_CustomRowsAreOwnerOnly(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "custom-owner@example.com")
+	other := createTestUser(t, q, "custom-other@example.com")
+	m := createTestMonitor(t, q, owner.ID, "custom-visibility")
+	_, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{ID: m.ID, UserID: owner.ID, IsPublic: true})
+	require.NoError(t, err)
+
+	for _, ev := range []sqlc.InsertMonitorEventParams{
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventFirstPing},
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventCustom,
+			ServiceMessage: pgtype.Text{String: "db pool exhausted", Valid: true}},
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventCustom,
+			ServiceStatus: pgtype.Text{String: "degraded", Valid: true}},
+		{MonitorID: m.ID, EventType: sqlc.MonitorEventDown},
+	} {
+		require.NoError(t, q.InsertMonitorEvent(ctx, ev))
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	tests := []struct {
+		name       string
+		viewer     pgtype.UUID
+		wantTypes  []string
+		wantCustom int
+	}{
+		{"owner sees custom rows", viewerID(owner.ID),
+			[]string{"down", "custom", "custom", "first_ping"}, 2},
+		{"signed-in non-owner gets no custom rows", viewerID(other.ID),
+			[]string{"down", "first_ping"}, 0},
+		{"anonymous gets no custom rows", pgtype.UUID{},
+			[]string{"down", "first_ping"}, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+				MonitorID: m.ID, ViewerUserID: tt.viewer, LimitCount: 10,
+			})
+			require.NoError(t, err)
+			types := make([]string, len(rows))
+			custom := 0
+			for i, r := range rows {
+				types[i] = r.EventType
+				if r.EventType == sqlc.MonitorEventCustom {
+					custom++
+				} else {
+					assert.False(t, r.ServiceMessage.Valid, "transition rows carry no service text")
+					assert.False(t, r.ServiceStatus.Valid)
+				}
+			}
+			assert.Equal(t, tt.wantTypes, types)
+			assert.Equal(t, tt.wantCustom, custom)
+		})
+	}
+}
+
+// The custom-row filter is applied in SQL, so LIMIT counts only visible rows:
+// a non-owner paging 1-at-a-time through interleaved custom rows must still see
+// every visible row exactly once and get a full page whenever more exist.
+func TestListMonitorEvents_CustomFilterKeepsPaginationFull(t *testing.T) {
+	q, _ := testSetup(t)
+	ctx := context.Background()
+
+	owner := createTestUser(t, q, "custom-page-owner@example.com")
+	m := createTestMonitor(t, q, owner.ID, "custom-pagination")
+	_, err := q.SetPublicAccess(ctx, sqlc.SetPublicAccessParams{ID: m.ID, UserID: owner.ID, IsPublic: true})
+	require.NoError(t, err)
+
+	// Oldest → newest: first_ping, custom, custom, recovery, custom, down.
+	for _, et := range []string{"first_ping", "custom", "custom", "recovery", "custom", "down"} {
+		params := sqlc.InsertMonitorEventParams{MonitorID: m.ID, EventType: et}
+		if et == sqlc.MonitorEventCustom {
+			params.ServiceMessage = pgtype.Text{String: "hidden", Valid: true}
+		}
+		require.NoError(t, q.InsertMonitorEvent(ctx, params))
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	var seen []string
+	var before pgtype.Timestamptz
+	var beforeID pgtype.UUID
+	for i := 0; i < 5; i++ {
+		page, err := q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{
+			MonitorID: m.ID, LimitCount: 2, Before: before, BeforeID: beforeID,
+		})
+		require.NoError(t, err)
+		if len(page) == 0 {
+			break
+		}
+		for _, r := range page {
+			seen = append(seen, r.EventType)
+		}
+		if i == 0 {
+			assert.Len(t, page, 2, "first page is full despite custom rows interleaved")
+		}
+		last := page[len(page)-1]
+		before = pgtype.Timestamptz{Time: last.OccurredAt, Valid: true}
+		beforeID = pgtype.UUID{Bytes: last.ID, Valid: true}
+	}
+	assert.Equal(t, []string{"down", "recovery", "first_ping"}, seen)
 }

@@ -6,6 +6,7 @@ on:
     paths:
       - 'backend_go/**'
       - 'nginx/**'
+      - 'frontend/**'
       - 'db/**'
       - '.github/workflows/**'
   pull_request:
@@ -13,6 +14,7 @@ on:
     paths:
       - 'backend_go/**'
       - 'nginx/**'
+      - 'frontend/**'
       - 'db/**'
       - '.github/workflows/**'
 
@@ -24,7 +26,56 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      nginx: ${{ steps.filter.outputs.nginx }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed components
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            BASE_SHA=$(git rev-list --max-parents=0 "$HEAD_SHA")
+          fi
+
+          changed_files=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          printf '%s\n' "$changed_files"
+
+          backend=false
+          frontend=false
+          nginx=false
+
+          if grep -qE '^(backend_go/|db/|\.github/workflows/)' <<< "$changed_files"; then
+            backend=true
+          fi
+          if grep -qE '^(frontend/|\.github/workflows/)' <<< "$changed_files"; then
+            frontend=true
+          fi
+          if grep -qE '^(nginx/|\.github/workflows/)' <<< "$changed_files"; then
+            nginx=true
+          fi
+
+          {
+            echo "backend=$backend"
+            echo "frontend=$frontend"
+            echo "nginx=$nginx"
+          } >> "$GITHUB_OUTPUT"
+
   build:
+    needs: [changes]
+    if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -47,16 +98,16 @@ jobs:
         working-directory: backend_go
     steps:
       - name: Checkout Code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: Setup Go
-        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
         with:
           go-version: '1.25'
           cache-dependency-path: backend_go/go.sum
 
       - name: Lint
-        uses: golangci/golangci-lint-action@1e7e51e771db61008b38414a730f564565cf7c20 # v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           working-directory: backend_go
 
@@ -66,31 +117,55 @@ jobs:
           SESSION_SECRET: test
         run: go test -v -race -coverprofile=coverage.out ./...
 
-  build-images:
-    needs: [build]
-    if: github.event_name == 'push'
+  build-frontend:
+    needs: [changes]
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Enable pnpm via corepack
+        run: corepack enable && corepack prepare pnpm@10.33.0 --activate
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm run lint
+
+      - name: Test
+        run: pnpm test
+
+  build-app-image:
+    needs: [changes, build]
+    if: >-
+      always() && github.event_name == 'push' &&
+      needs.changes.outputs.backend == 'true' &&
+      needs.build.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
-    strategy:
-      matrix:
-        include:
-          - name: app
-            context: ./backend_go
-            suffix: ""
-          - name: nginx
-            context: ./nginx
-            suffix: "-nginx"
     steps:
       - name: Checkout Code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -99,25 +174,119 @@ jobs:
       - name: Set lowercase repo name
         run: echo "REPO=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
 
-      - name: Build and push ${{ matrix.name }} image
-        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7
+      - name: Build and push app image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
-          context: ${{ matrix.context }}
+          context: ./backend_go
+          file: ./backend_go/Dockerfile
           push: true
           tags: |
-            ${{ env.REGISTRY }}/${{ env.REPO }}${{ matrix.suffix }}:${{ github.ref_name == 'staging' && 'staging' || 'latest' }}
-            ${{ env.REGISTRY }}/${{ env.REPO }}${{ matrix.suffix }}:${{ github.ref_name == 'staging' && format('staging-sha-{0}', github.sha) || format('sha-{0}', github.sha) }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+            ${{ env.REGISTRY }}/${{ env.REPO }}:${{ github.ref_name == 'staging' && 'staging' || 'latest' }}
+            ${{ env.REGISTRY }}/${{ env.REPO }}:${{ github.ref_name == 'staging' && format('staging-sha-{0}', github.sha) || format('sha-{0}', github.sha) }}
+          cache-from: type=gha,scope=app
+          cache-to: type=gha,mode=max,scope=app
+
+  build-frontend-image:
+    needs: [changes, build-frontend]
+    if: >-
+      always() && github.event_name == 'push' &&
+      needs.changes.outputs.frontend == 'true' &&
+      needs.build-frontend.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set lowercase repo name
+        run: echo "REPO=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
+
+      - name: Build and push frontend image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.REPO }}-frontend:${{ github.ref_name == 'staging' && 'staging' || 'latest' }}
+            ${{ env.REGISTRY }}/${{ env.REPO }}-frontend:${{ github.ref_name == 'staging' && format('staging-sha-{0}', github.sha) || format('sha-{0}', github.sha) }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+  # nginx build is sequential after the frontend image because the Dockerfile
+  # does COPY --from=${FRONTEND_IMAGE}, so the frontend image must exist in
+  # the registry before this step pulls it.
+  build-nginx:
+    needs: [changes, build-frontend-image]
+    if: >-
+      always() && github.event_name == 'push' &&
+      (needs.changes.outputs.frontend == 'true' || needs.changes.outputs.nginx == 'true') &&
+      needs.build-frontend-image.result != 'failure' &&
+      needs.build-frontend-image.result != 'cancelled'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set lowercase repo name
+        run: echo "REPO=${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
+
+      - name: Build and push nginx image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: ./nginx/Dockerfile
+          push: true
+          build-args: |
+            FRONTEND_IMAGE=${{ env.REGISTRY }}/${{ env.REPO }}-frontend:${{ github.ref_name == 'staging' && 'staging' || 'latest' }}
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.REPO }}-nginx:${{ github.ref_name == 'staging' && 'staging' || 'latest' }}
+            ${{ env.REGISTRY }}/${{ env.REPO }}-nginx:${{ github.ref_name == 'staging' && format('staging-sha-{0}', github.sha) || format('sha-{0}', github.sha) }}
+          cache-from: type=gha,scope=nginx
+          cache-to: type=gha,mode=max,scope=nginx
 
   deploy-staging:
-    needs: [build-images]
-    if: github.ref == 'refs/heads/staging' && github.event_name == 'push'
+    needs: [changes, build-app-image, build-frontend-image, build-nginx]
+    if: >-
+      always() && github.ref == 'refs/heads/staging' && github.event_name == 'push' &&
+      needs.changes.result == 'success' &&
+      (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.nginx == 'true') &&
+      needs.build-app-image.result != 'failure' && needs.build-app-image.result != 'cancelled' &&
+      needs.build-frontend-image.result != 'failure' && needs.build-frontend-image.result != 'cancelled' &&
+      needs.build-nginx.result != 'failure' && needs.build-nginx.result != 'cancelled'
     uses: ./.github/workflows/utilities.yml
     with:
       run_health_check: true
       deploy_monitoring: false
       image_prefix: "staging-"
+      deploy_app: ${{ needs.changes.outputs.backend == 'true' }}
+      deploy_nginx: ${{ needs.changes.outputs.frontend == 'true' || needs.changes.outputs.nginx == 'true' }}
+      has_nginx: true
       rollback_on_failure: true
       environment_name: staging
     secrets:
@@ -148,13 +317,20 @@ jobs:
       MONITORING_VM_IP: ${{ secrets.VIET_VM_IP }}
 
   deploy-canary:
-    needs: [build-images]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [changes, build-app-image, build-frontend-image, build-nginx]
+    if: >-
+      always() && github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+      needs.changes.outputs.backend == 'true' &&
+      needs.build-app-image.result != 'failure' && needs.build-app-image.result != 'cancelled' &&
+      needs.build-frontend-image.result != 'failure' && needs.build-frontend-image.result != 'cancelled' &&
+      needs.build-nginx.result != 'failure' && needs.build-nginx.result != 'cancelled'
     uses: ./.github/workflows/utilities.yml
     with:
       run_health_check: true
       deploy_monitoring: true
+      deploy_app: true
       deploy_nginx: false
+      has_nginx: false
       environment_name: production
     secrets:
       VM_IP: ${{ secrets.MATT_VM_IP }}
@@ -184,12 +360,21 @@ jobs:
       MONITORING_VM_IP: ${{ secrets.VIET_VM_IP }}
 
   deploy-remaining:
-    needs: [deploy-canary]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: [changes, build-app-image, build-frontend-image, build-nginx, deploy-canary]
+    if: >-
+      always() && github.ref == 'refs/heads/main' && github.event_name == 'push' &&
+      (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.nginx == 'true') &&
+      needs.build-app-image.result != 'failure' && needs.build-app-image.result != 'cancelled' &&
+      needs.build-frontend-image.result != 'failure' && needs.build-frontend-image.result != 'cancelled' &&
+      needs.build-nginx.result != 'failure' && needs.build-nginx.result != 'cancelled' &&
+      (needs.changes.outputs.backend != 'true' || needs.deploy-canary.result == 'success')
     uses: ./.github/workflows/utilities.yml
     with:
       run_health_check: true
       deploy_monitoring: true
+      deploy_app: ${{ needs.changes.outputs.backend == 'true' }}
+      deploy_nginx: ${{ needs.changes.outputs.frontend == 'true' || needs.changes.outputs.nginx == 'true' }}
+      has_nginx: true
       environment_name: production
     secrets:
       VM_IP: ${{ secrets.VIET_VM_IP }}

@@ -1,0 +1,122 @@
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  font-weight: 500;
+  line-height: 1;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sm {
+  padding: 8px 16px;
+  font-size: 13px;
+}
+
+.md {
+  padding: 10px 20px;
+  font-size: 14px;
+}
+
+.lg {
+  padding: 14px 24px;
+  font-size: 15px;
+  gap: var(--space-md);
+}
+
+.primary {
+  background: var(--accent-green);
+  color: #000;
+  font-weight: 600;
+}
+
+.primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.secondary {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border-muted);
+}
+
+.secondary:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+
+.danger {
+  background: var(--accent-red);
+  color: var(--white);
+  font-weight: 600;
+}
+
+.danger:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.ghost {
+  background: transparent;
+  color: var(--text-muted);
+  border-color: var(--border-muted);
+}
+
+.ghost:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.copy {
+  background: var(--surface);
+  color: var(--text-muted);
+  border-color: var(--border-muted);
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.copy:hover:not(:disabled) {
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+}
+
+.kebab {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+  padding: 4px 8px;
+  font-size: 18px;
+  border-radius: var(--radius-sm);
+}
+
+.kebab:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: var(--card-border);
+  color: var(--text);
+}
+
+.oauth {
+  width: 100%;
+  padding: 14px 24px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-lg);
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.oauth:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
