@@ -5,6 +5,7 @@ import {
   Route,
   Routes,
   useNavigate,
+  useLocation,
 } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import Login from './routes/Login'
@@ -46,6 +47,11 @@ function UnauthorizedRedirect() {
   return null
 }
 
+function DocsRedirect({ section }: { section: string }) {
+  const { hash } = useLocation()
+  return <Navigate to={`/docs${hash || `#${section}`}`} replace />
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -53,8 +59,9 @@ function App() {
         <UnauthorizedRedirect />
         <Routes>
           <Route path="/" element={<Login />} />
-          <Route path="/docs" element={<Navigate to="/docs/error-codes" replace />} />
-          <Route path="/docs/error-codes" element={<Docs />} />
+          <Route path="/docs" element={<Docs />} />
+          <Route path="/docs/error-codes" element={<DocsRedirect section="error-codes" />} />
+          <Route path="/docs/heartbeat-request" element={<DocsRedirect section="heartbeat-request" />} />
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/monitor/:id" element={<MonitorEvents />} />
           <Route path="/auth/return" element={<AuthReturn />} />

@@ -62,10 +62,6 @@
   line-height: 1.45;
   color: var(--text-muted);
 }
-.reportedStatus {
-  margin: 0;
-  font-weight: 600;
-}
 .reportedMessage {
   margin: 2px 0 0;
   /* Free text from the user's service: preserve its line breaks, and break
