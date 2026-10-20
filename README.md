@@ -26,7 +26,7 @@ DogGO is a web-based service that monitors services and background jobs using au
 - **Multi-channel alerts:** Notifications on monitor down and recovery events are dispatched via Email (SMTP), Discord (bot DMs and channel messages), and Slack (per-workspace bot tokens).
 - **Custom alerts and event history:** Services can report custom alerts through the heartbeat endpoint, including service messages and status text. Owners can view these alongside monitor status transitions in the event log.
 - **Platform-outage recovery:** DogGO records monitoring coverage gaps after platform outages, displays downtime notices, and gives affected monitors a fresh heartbeat window before resuming stale checks.
-- **Public documentation:** An error-handling guide at `/docs/error-codes`, available without signing in, explains HTTP errors, heartbeat retries, rate limits, and behavior during DogGO outages.
+- **Public documentation:** The guide at `/docs`, available without signing in, explains heartbeat requests, HTTP errors, retries, rate limits, and behavior during DogGO outages.
 - **DB-driven stale checking:** A dedicated `stalechecker` process polls Postgres for monitors whose grace period has expired, marking them "down" and enqueueing alerts atomically. Supports multiple concurrent instances via `FOR UPDATE SKIP LOCKED`.
 - **API key security:** Keys are shown only once on creation or rotation and never returned on read operations.
 - **CI/CD pipeline:** Automated lint, test, and Docker builds via GitHub Actions, with separate staging, production canary, and subsequent VM deployment jobs. Deployments include smoke tests.
@@ -91,15 +91,15 @@ docker compose run --rm frontend pnpm test
 ## Demo
 Website: [doggo.ink](https://doggo.ink)
 
+[Demo Video](https://drive.google.com/file/d/1jbty2lORUAJ5WIUEOPyi8whReCeiH6Ii/view)
+
 | Feature | Screenshot |
 |---------|------------|
-| Dashboard | ![Dashboard](https://github.com/user-attachments/assets/abd2adcb-f577-47c5-b465-1471ca84174a) |
-| Add Service | ![Add Service](https://github.com/user-attachments/assets/afbff7ad-7efe-41a2-b48b-8e77b8ba814d) |
-| Edit Service & Alert Channels | ![Edit Service](https://github.com/user-attachments/assets/4811698f-3783-417a-8a0a-85926600ec0b) |
-| Monitor Status & Event History | Screenshot needed: capture a monitor page with its status, heartbeat timestamps, and populated event log, including a service message. |
-| Public Monitor View | Screenshot needed: open a public monitor while signed out to show the read-only view. |
-| Public Documentation | Screenshot needed: capture `/docs/error-codes`, showing the navigation and error-handling guidance. |
-| Delivered Alerts | Screenshot needed: show a down, recovery, or custom alert received through email, Discord, or Slack; redact personal information. |
+| Dashboard | ![Dashboard](https://github.com/user-attachments/assets/a2778e38-aa92-469c-996d-63b46d5feb8f) |
+| Add Service | ![Add Service](https://github.com/user-attachments/assets/b2abf92b-caa5-48ff-bbf4-76e9eeda6580) |
+| Edit Service & Alert Channels | ![Edit Service](https://github.com/user-attachments/assets/0a90196b-07c2-4013-8af5-a8da0e86741d) |
+| Analytics | ![Analytics](https://github.com/user-attachments/assets/f26f1427-5659-41cf-8c6e-7a437b96d049) |
+| Public Documentation | Screenshot needed: capture `/docs`, showing the navigation and documentation. |
 
 ## Technical Stack
 | Category | Technology |
@@ -116,7 +116,17 @@ Website: [doggo.ink](https://doggo.ink)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `POST` | `/api/heartbeat` | Record a heartbeat or report a custom alert using a bearer API key |
+| `POST` | `/api/heartbeat` | Record a heartbeat or report a service issue |
+
+### Request fields
+
+| Location | Field | Type | Required | Description |
+|----------|-------|------|----------|-------------|
+| Header | `Authorization` | String | Yes | Monitor UUID API key as `Bearer <api_key>` |
+| JSON body | `status` | String | No | Free-text service status, such as `degraded` |
+| JSON body | `message` | String | No | Free-text description of a service issue |
+
+The body is optional. Either nonempty field creates an event and alerts the monitor's channels. Values over 2,000 bytes are truncated. See the [full API docs](https://doggo.ink/docs) for examples, responses, and error handling.
 
 ## What's Next
 - A cenrtalized database
