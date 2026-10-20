@@ -40,11 +40,14 @@ type Props = {
 function DocsLayout({ children }: Props) {
   const articleRef = useRef<HTMLElement>(null)
   const [activeSection, setActiveSection] = useState(SECTION_IDS[0])
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [showBackToTop, setShowBackToTop] = useState(false)
 
   useEffect(() => {
     let frame = 0
     const updateActiveSection = () => {
       frame = 0
+      setShowBackToTop(window.scrollY > 240)
       const sections = SECTION_IDS.map((id) => articleRef.current?.querySelector<HTMLElement>(`#${id}`))
         .filter((section): section is HTMLElement => !!section)
       let current = sections[0]?.id
@@ -70,6 +73,12 @@ function DocsLayout({ children }: Props) {
     }
   }, [])
 
+  function backToTop() {
+    setMobileNavOpen(false)
+    setActiveSection(SECTION_IDS[0])
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
   return (
     <div className={styles.view}>
       <header className={styles.header}>
@@ -77,15 +86,24 @@ function DocsLayout({ children }: Props) {
         <Link to="/dashboard">Open dashboard</Link>
       </header>
       <div className={styles.layout}>
-        <nav className={styles.contents} aria-label="Documentation sections">
+        <nav className={styles.contents} aria-label="Documentation sections" data-open={mobileNavOpen}>
           <p>Documentation</p>
-          <ul className={styles.topics}>
+          <button
+            type="button"
+            className={styles.mobileContentsToggle}
+            aria-expanded={mobileNavOpen}
+            aria-controls="docs-sections"
+            onClick={() => setMobileNavOpen((open) => !open)}
+          >
+            On this page <span aria-hidden="true">▾</span>
+          </button>
+          <ul id="docs-sections" className={styles.topics}>
             {TOPICS.map((t) => (
               <li key={t.id}>
-                <a href={`#${t.id}`} aria-current={activeSection === t.id ? 'location' : undefined}>{t.title}</a>
+                <a href={`#${t.id}`} onClick={() => setMobileNavOpen(false)} aria-current={activeSection === t.id ? 'location' : undefined}>{t.title}</a>
                 <ul className={styles.sections}>
                   {t.sections.map((sec) => (
-                    <li key={sec.href}><a href={sec.href} aria-current={activeSection === sec.href.slice(1) ? 'location' : undefined}>{sec.label}</a></li>
+                    <li key={sec.href}><a href={sec.href} onClick={() => setMobileNavOpen(false)} aria-current={activeSection === sec.href.slice(1) ? 'location' : undefined}>{sec.label}</a></li>
                   ))}
                 </ul>
               </li>
@@ -94,6 +112,11 @@ function DocsLayout({ children }: Props) {
         </nav>
         <main ref={articleRef} className={styles.article}>{children}</main>
       </div>
+      {showBackToTop ? (
+        <Link to="/docs" className={styles.backToTop} onClick={backToTop} aria-label="Back to top of documentation">
+          ↑ <span>Back to top</span>
+        </Link>
+      ) : null}
     </div>
   )
 }

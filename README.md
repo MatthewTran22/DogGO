@@ -14,76 +14,99 @@ Push-based monitoring written in Go
 
 
 ## Project Description
-DogGO is a web-based service designed to monitor public and private services and background jobs through a heartbeat pattern. Monitored services send periodic HTTPS pings to DogGO’s endpoint. These pings are accompanied by an API key unique to each monitor. The system marks the services as “down” and notifies users via Email, Discord, and/or Slack if a ping misses its set grace period. DogGO uses OAuth login from providers such as Google, GitHub, and Discord. Through the dashboard, users are able to manage their monitors, view status, and configure multi-channel alerts.
+DogGO is a web-based service that monitors services and background jobs using authenticated heartbeat pings. When a heartbeat is not received before its expiration time, DogGO marks the service as down and sends an alert through email, Discord, or Slack. Users can sign in with OAuth to manage monitors, view their status, and configure alert channels.
 
-## Proof of Concept Scope
-### What This PoC Demonstrates
+## Prototype Scope
+### What Works End to End
 
 - **Heartbeat monitoring:** Servers register with DogGo and send periodic pings via an authenticated API endpoint. If a ping is missed beyond the configured grace period, the monitor is marked "down."
 - **OAuth login:** Users authenticate via Google, GitHub, or Discord using the `goth` library.
-- **Dashboard:** A web-based UI for creating, editing, deleting, and viewing monitors with real-time status, search, sort, and pagination.
-- **Unified monitor pages:** Each monitor has a stable analytics URL based on its primary UUID. Owners can keep it private or grant read-only public access while retaining exclusive control of its settings.
+- **Dashboard:** A web-based UI for creating, editing, deleting, and viewing monitors, with status refreshed every 10 seconds, search, and sorting. The API supports pagination; dashboard page-navigation controls are not yet implemented.
+- **Unified monitor pages:** Each monitor has a stable URL for viewing its status and event history. Owners can keep it private or enable read-only public access while retaining exclusive control of its settings. Public views exclude custom events and service-reported messages and status text.
 - **Multi-channel alerts:** Notifications on monitor down and recovery events are dispatched via Email (SMTP), Discord (bot DMs and channel messages), and Slack (per-workspace bot tokens).
+- **Custom alerts and event history:** Services can report custom alerts through the heartbeat endpoint, including service messages and status text. Owners can view these alongside monitor status transitions in the event log.
+- **Platform-outage recovery:** DogGO records monitoring coverage gaps after platform outages, displays downtime notices, and gives affected monitors a fresh heartbeat window before resuming stale checks.
+- **Public documentation:** The guide at `/docs`, available without signing in, explains heartbeat requests, HTTP errors, retries, rate limits, and behavior during DogGO outages.
 - **DB-driven stale checking:** A dedicated `stalechecker` process polls Postgres for monitors whose grace period has expired, marking them "down" and enqueueing alerts atomically. Supports multiple concurrent instances via `FOR UPDATE SKIP LOCKED`.
 - **API key security:** Keys are shown only once on creation or rotation and never returned on read operations.
-- **CI/CD pipeline:** Automated lint, test, Docker build, canary deploy with smoke tests, and matrix rollout to multiple VMs via GitHub Actions.
+- **CI/CD pipeline:** Automated lint, test, and Docker builds via GitHub Actions, with separate staging, production canary, and subsequent VM deployment jobs. Deployments include smoke tests.
+- **k6 load testing:** Staging heartbeat tests measured latency, failures, and capacity limits. The [load-test report](https://github.com/SJSU-CMPE-195/DogGO/blob/load-testing-k6/docs/load-testing-k6-findings.md) records a 45-minute ramp peaking at 50 requests/second with no failed requests, and timeout onset around 65–70 requests/second in higher-load runs. Results apply to the tested staging VM and heartbeat traffic; dashboard and login traffic were not tested.
 
-### Not Yet Included
+### Incomplete and Remaining for the Expo
 
-- A centralized database
-- Load balancing
-- An optimized monitoring core that can utilize multiple VMs
+- **Uptime visualization:** Monitor pages currently show a placeholder for the uptime chart.
+- **Dashboard pagination:** Add page-navigation controls for the existing paginated monitor-list API.
+- **Selected-account sharing:** View-only access for specific accounts is in progress on a separate feature branch and is not included in this prototype branch.
+
+## System Architecture
+<img width="1714" height="854" alt="image" src="https://github.com/user-attachments/assets/b5bcdc6d-b62d-49ff-93c6-b6098d06c34d" />
 
 ## Prerequisites
 
-- [Go](https://go.dev/dl/) v1.25+
-wh- [Docker](https://docs.docker.com/get-docker/)
 - [Git](https://git-scm.com/downloads)
+- [Docker](https://docs.docker.com/get-docker/) with Docker Compose v2
+- [Go](https://go.dev/dl/) v1.25+
+- [Node.js](https://nodejs.org/) v20+
+- [pnpm](https://pnpm.io/installation) v10.33.0
 - OAuth credentials for at least one provider (Google, GitHub, or Discord)
 
 ## Installation
 
 ```bash
-# Clone the repository
-git clone https://github.com/MatthewTran22/group-project-watchemgo.git
-cd group-project-watchemgo
+# 1. Clone the repository
+git clone https://github.com/vietnguyen2358/DogGO.git
+cd DogGO
 
-# Create the root .env file used by Docker Compose and the Go services
+# 2. Create the root environment file
 cp .env.example .env
-# Edit .env and fill in:
-#   SESSION_SECRET       — a random secret string for session cookies
-#   POSTGRES_PASSWORD    — password for the local Postgres database
-#   At least one OAuth provider's CLIENT_ID, CLIENT_SECRET, and CALLBACK_URL
+
+# 3. Verify the configuration
+docker compose config --quiet
 ```
 
-## Running the PoC
+## Running the Prototype
 
 ```bash
-# Start the full stack (app + Postgres + Nginx) via Docker Compose
+# 1. Start the full stack via Docker Compose
 docker compose up --build
 
-# The app will be available at http://localhost:8080
-# Nginx (with SSL termination) runs on https://localhost:443
+# 2. Open http://localhost/
+```
 
-# To run tests (no Postgres needed)
+## Testing
+
+> [!WARNING]
+> Backend database tests clear all data from the local PostgreSQL database.
+
+```bash
+# 1. Backend: auth, API handlers, heartbeats, alerts, workers, and database queries
 cd backend_go
 SESSION_SECRET=test go test -v -race ./...
+cd ..
+
+# 2. Frontend: routes, API hooks, modals, and status components
+docker compose run --rm frontend pnpm test
 ```
 
 ## Demo
 Website: [doggo.ink](https://doggo.ink)
+
+[Demo Video](https://drive.google.com/file/d/1jbty2lORUAJ5WIUEOPyi8whReCeiH6Ii/view)
+
 | Feature | Screenshot |
 |---------|------------|
-| Dashboard | ![Dashboard](https://github.com/user-attachments/assets/abd2adcb-f577-47c5-b465-1471ca84174a) |
-| Add Service | ![Add Service](https://github.com/user-attachments/assets/afbff7ad-7efe-41a2-b48b-8e77b8ba814d) |
-| Edit Service & Alert Channels | ![Edit Service](https://github.com/user-attachments/assets/4811698f-3783-417a-8a0a-85926600ec0b) |
+| Dashboard | ![Dashboard](https://github.com/user-attachments/assets/a2778e38-aa92-469c-996d-63b46d5feb8f) |
+| Add Service | ![Add Service](https://github.com/user-attachments/assets/b2abf92b-caa5-48ff-bbf4-76e9eeda6580) |
+| Edit Service & Alert Channels | ![Edit Service](https://github.com/user-attachments/assets/0a90196b-07c2-4013-8af5-a8da0e86741d) |
+| Analytics | ![Analytics](https://github.com/user-attachments/assets/f26f1427-5659-41cf-8c6e-7a437b96d049) |
+| API Documentation | ![API Docs](https://github.com/user-attachments/assets/71237e9e-5954-4b72-9808-4ac7c7b4c7dd) |
 
 ## Technical Stack
 | Category | Technology |
 |----------|------------|
-| Backend | Go 1.23 (`net/http`, sqlc, golang-migrate) |
-| Frontend | HTML, CSS, vanilla JavaScript |
-| Database | PostgreSQL (pgxpool) |
+| Backend | Go 1.25 (`net/http`, sqlc, golang-migrate) |
+| Frontend | React 19.2, TypeScript 6.0 |
+| Database | PostgreSQL 17 (pgxpool) |
 | Auth | OAuth 2.0 via goth (Google, GitHub, Discord) |
 | Notifications | SMTP, Discord Bot API, Slack API |
 | Infrastructure | Docker, Nginx, GitHub Actions CI/CD |
@@ -91,17 +114,22 @@ Website: [doggo.ink](https://doggo.ink)
 
 ## API Reference
 
-<!-- <details> -->
-<!-- <summary>Click to expand API endpoints</summary> -->
-
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/api/heartbeat` | Record a heartbeat (`Authorization: Bearer <api_key>`) |
+| `POST` | `/api/heartbeat` | Record a heartbeat or report a service issue |
 
-<!-- </details> -->
+### Request fields
 
-## What's Next (195B)
-- A cenrtalized database
+| Location | Field | Type | Required | Description |
+|----------|-------|------|----------|-------------|
+| Header | `Authorization` | String | Yes | Monitor UUID API key as `Bearer <api_key>` |
+| JSON body | `status` | String | No | Free-text service status, such as `degraded` |
+| JSON body | `message` | String | No | Free-text description of a service issue |
+
+The body is optional. Either nonempty field creates an event and alerts the monitor's channels. Values over 2,000 bytes are truncated. See the [full API docs](https://doggo.ink/docs) for examples, responses, and error handling.
+
+## What's Next
+- A centralized database
 - Load balancing
 - An optimized monitoring core that can utilize multiple VMs
 - Get 20 real users (Rn we are at 5)
@@ -112,4 +140,4 @@ This project is licensed under the <FILL IN> License - see the [LICENSE](LICENSE
 
 ---
 
-*CMPE 195A/B - Senior Design Project | San Jose State University | Spring 2026*
+*CMPE 195A/B - Senior Design Project | San Jose State University | Fall 2026*

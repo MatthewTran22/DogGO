@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import App from './App'
 
 describe('App', () => {
@@ -41,6 +41,36 @@ describe('App', () => {
     for (const [name] of links) expect(nav.getByRole('link', { name })).toBeVisible()
     expect(screen.getByRole('table', { name: 'Optional fields' })).toBeVisible()
     expect(screen.getByRole('table', { name: 'Client-Side Errors' })).toBeVisible()
+  })
+
+  it('opens and closes the compact section navigation', () => {
+    window.history.replaceState({}, '', '/docs')
+    render(<App />)
+
+    // jsdom does not apply mobile media queries. Exercise the control's
+    // behavior directly; responsive visibility belongs to browser checks.
+    const toggle = screen.getByText('On this page', { selector: 'button' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const sectionLink = within(screen.getByRole('navigation', { name: 'Documentation sections' })).getByRole('link', { name: 'Error Handling' })
+    sectionLink.addEventListener('click', (event) => event.preventDefault(), { once: true })
+    fireEvent.click(sectionLink)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('returns to the top-level docs URL from a section', async () => {
+    window.history.replaceState({}, '', '/docs#error-codes')
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 500 })
+    render(<App />)
+    fireEvent.scroll(window)
+
+    const backToTop = await screen.findByRole('link', { name: 'Back to top of documentation' })
+    fireEvent.click(backToTop)
+    await waitFor(() => expect(window.location.href).toMatch(/\/docs$/))
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 })
   })
 
   it.each([
