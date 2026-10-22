@@ -123,16 +123,16 @@ type NotificationService struct {
 }
 
 // NewNotificationService creates a NotificationService with the given alerters.
-// Nil arguments are skipped unless mock mode logs delivery without a sender.
+// Nil arguments are silently skipped.
 func NewNotificationService(smtp Alerter, discord *DiscordAlerter, slack *SlackAlerter) *NotificationService {
 	svc := &NotificationService{}
-	if smtp != nil || mockmode.Enabled() {
+	if smtp != nil {
 		svc.alerters = append(svc.alerters, smtpChannel{smtp})
 	}
-	if discord != nil || mockmode.Enabled() {
+	if discord != nil {
 		svc.alerters = append(svc.alerters, discordChannel{discord})
 	}
-	if slack != nil || mockmode.Enabled() {
+	if slack != nil {
 		svc.alerters = append(svc.alerters, slackChannel{slack})
 	}
 	return svc
@@ -142,6 +142,18 @@ func NewNotificationService(smtp Alerter, discord *DiscordAlerter, slack *SlackA
 // skipping any channels listed in completed (already sent on a prior attempt).
 // Returns the names of newly succeeded channels and a joined error for failures.
 func (s *NotificationService) dispatch(ctx context.Context, ac AlertContext, kind string, send func(channelAlerter, context.Context, AlertContext) error, completed map[string]bool) (succeeded []string, err error) {
+	if mockmode.Enabled() {
+		for _, channel := range []struct {
+			name    string
+			enabled bool
+		}{{"email", ac.NotifyEmail}, {"discord", ac.NotifyDiscord}, {"slack", ac.NotifySlack}} {
+			if channel.enabled && !completed[channel.name] {
+				log.Printf("MOCK ALERT channel=%s type=%s monitor=%q status=%q message=%q (no external delivery)", channel.name, kind, ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage)
+				succeeded = append(succeeded, channel.name)
+			}
+		}
+		return succeeded, nil
+	}
 	var errs []error
 	for _, a := range s.alerters {
 		if completed[a.Name()] {
@@ -149,11 +161,6 @@ func (s *NotificationService) dispatch(ctx context.Context, ac AlertContext, kin
 			continue
 		}
 		if !a.Enabled(ac) {
-			continue
-		}
-		if mockmode.Enabled() {
-			log.Printf("MOCK ALERT channel=%s type=%s monitor=%q status=%q message=%q (no external delivery)", a.Name(), kind, ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage)
-			succeeded = append(succeeded, a.Name())
 			continue
 		}
 		if sendErr := send(a, ctx, ac); sendErr != nil {
