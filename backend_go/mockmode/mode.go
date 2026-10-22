@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 )
 
@@ -20,15 +19,10 @@ func Validate() error {
 	if value != "true" {
 		return fmt.Errorf("MOCK_MODE must be true or false")
 	}
-	u, err := url.Parse(os.Getenv("DATABASE_URL"))
-	if err != nil || u.Path != "/doggo_mock" {
-		return fmt.Errorf("MOCK_MODE requires the isolated doggo_mock database")
-	}
 	return nil
 }
 
 // LocalOnly rejects non-loopback Host headers, including DNS rebinding hosts.
-// Compose also publishes only the proxy, bound to 127.0.0.1.
 func LocalOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host

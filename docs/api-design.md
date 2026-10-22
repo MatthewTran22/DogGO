@@ -2,8 +2,9 @@
 
 ## Local demo mode
 
-Demo login is disabled unless `MOCK_MODE=true` is explicitly set. The isolated
-mock setup sets that flag; existing environments need no changes. In that mode,
+Demo login is disabled unless `MOCK_MODE=true` is explicitly set in the normal
+local configuration. It uses the configured local database and the same Compose
+services; existing environments need no changes when the flag is absent. In that mode,
 `GET /api/config` includes `"mock_mode":"true"`, and `POST /api/mock/login`
 uses the existing login callback with a demo identity to create/reuse the local
 account and return 204 with a signed session.

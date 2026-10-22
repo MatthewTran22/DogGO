@@ -8,8 +8,10 @@
 
 ## Build & Test Commands
 
-Credential-free local demo: `sh scripts/mock.sh` (Docker only). See
-the notes in `impl.yaml`; run the demo API suite from `backend_go/` with
+Local demo: add `MOCK_MODE=true` to the normal local `.env`, then use the same
+Docker Compose commands. No OAuth credentials are needed; the usual local
+database and session settings still apply. See the notes in `impl.yaml`;
+run the demo API suite from `backend_go/` with
 `MOCK_MODE=true go test -race -run TestMock .`.
 
 ```bash

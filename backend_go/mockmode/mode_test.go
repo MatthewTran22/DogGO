@@ -17,19 +17,15 @@ func TestMockModeDisabledWhenUnset(t *testing.T) {
 	}
 }
 
-func TestFlagRequiresExplicitOptInAndIsolatedDatabase(t *testing.T) {
+func TestFlagRequiresExplicitOptIn(t *testing.T) {
 	t.Setenv("MOCK_MODE", "false")
 	if Enabled() || Validate() != nil {
 		t.Fatal("mock mode must be off by default")
 	}
 	t.Setenv("MOCK_MODE", "true")
-	t.Setenv("DATABASE_URL", "postgres://localhost/production")
-	if Validate() == nil {
-		t.Fatal("must reject a non-demo database")
-	}
-	t.Setenv("DATABASE_URL", "postgres://localhost/doggo_mock")
+	t.Setenv("DATABASE_URL", "postgres://localhost/watchemgo")
 	if !Enabled() || Validate() != nil {
-		t.Fatal("explicit flag with demo database must enable mock mode")
+		t.Fatal("explicit flag must enable mock mode with the normal local database")
 	}
 	t.Setenv("MOCK_MODE", "yes")
 	if Validate() == nil {

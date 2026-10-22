@@ -38,39 +38,41 @@ run:
 mock_mode:
   available: true
   commands:
-    - "sh scripts/mock.sh"
+    - "docker compose build frontend && docker compose up --build -d"
 
 demo:
   video: "https://drive.google.com/file/d/1jbty2lORUAJ5WIUEOPyi8whReCeiH6Ii/view"
   screenshots: ["https://github.com/user-attachments/assets/a2778e38-aa92-469c-996d-63b46d5feb8f", "https://github.com/user-attachments/assets/b2abf92b-caa5-48ff-bbf4-76e9eeda6580", "https://github.com/user-attachments/assets/0a90196b-07c2-4013-8af5-a8da0e86741d", "https://github.com/user-attachments/assets/f26f1427-5659-41cf-8c6e-7a437b96d049", "https://github.com/user-attachments/assets/71237e9e-5954-4b72-9808-4ac7c7b4c7dd"]
 
 notes: |-
-  For a credential-free local demo, run the mock_mode command and open
-  http://localhost:8080, then choose Open local demo. Only Docker Compose v2
-  is required; no .env setup, Go, Node, or OAuth credentials are needed.
+  For a local demo without OAuth credentials, run setup, choose local values
+  for POSTGRES_PASSWORD and SESSION_SECRET in .env, and add MOCK_MODE=true.
+  Keep the example REDIS_URL and RATE_LIMIT values. Run the mock_mode command
+  and open http://localhost, then choose Open local demo. Only Docker Compose v2
+  is required; Go, Node, and OAuth credentials are not needed.
   In mock mode, OAuth sign-in/account linking and third-party messages
   (email, Slack, and Discord) are disabled. Sign-in uses a local demo account,
   and alerts are written only to alertworker logs. To test OAuth and third-party
   messages, create an account at https://doggo.ink and use the hosted service.
   Monitoring, PostgreSQL, Redis, heartbeats, event history and workers are real,
-  using the normal SQL queries. Image builds need internet. Port 8080 must be free.
-  The script reuses docker-compose.yml with its own doggo-mock project,
-  database volume and temporary local-only configuration; it does not read or
-  overwrite your normal .env. The demo account starts empty and is reused on login.
+  using the normal SQL queries. Image builds need internet. The normal Compose
+  ports must be free. Mock mode uses the same .env, services, ports and database
+  as local development; use a local development database. The demo account
+  starts empty and is reused on login, with its data stored in that database.
 
   To test heartbeat → Down → recovery:
   1. Add a service with a 10-second interval, 1 missed interval of grace, and
      Email enabled. Copy the API key shown after creation.
   2. Send a heartbeat, replacing YOUR_MONITOR_API_KEY with that key:
-     curl -i -X POST http://localhost:8080/api/heartbeat -H 'Authorization: Bearer YOUR_MONITOR_API_KEY'
+     curl -i -X POST http://localhost/api/heartbeat -H 'Authorization: Bearer YOUR_MONITOR_API_KEY'
   3. The monitor becomes Active. Stop sending pings; after its 20-second deadline
      plus worker/UI polling, it becomes Down. Refresh the page if needed.
   4. Send the command again. The monitor returns to Active and records recovery.
-  5. Run sh scripts/mock.sh logs and look for MOCK ALERT with type=down or
+  5. Run docker compose logs -f alertworker and look for MOCK ALERT with type=down or
      type=recovery. Ctrl-C stops following logs without stopping the stack.
 
   To send a service report:
-  curl -i -X POST http://localhost:8080/api/heartbeat -H 'Authorization: Bearer YOUR_MONITOR_API_KEY' -H 'Content-Type: application/json' -d '{"status":"degraded","message":"Local demo report"}'
+  curl -i -X POST http://localhost/api/heartbeat -H 'Authorization: Bearer YOUR_MONITOR_API_KEY' -H 'Content-Type: application/json' -d '{"status":"degraded","message":"Local demo report"}'
 
   Editing, deletion, key rotation, public visibility and /docs use the normal UI
   and APIs. Keys are shown only on creation or rotation. Google is the demo
@@ -79,16 +81,15 @@ notes: |-
   Alerts pass through the real queue and worker; the existing dispatch loop
   writes logs and records completion without contacting providers.
 
-  Stop while preserving demo data: sh scripts/mock.sh down
-  Delete only the demo project's containers and database volume: sh scripts/mock.sh reset
-  Restart: sh scripts/mock.sh
-  Restarts and rebuilds preserve monitors; reset removes them.
+  Stop while preserving local data: docker compose down
+  Restart: run the mock_mode command again.
+  Restarts and rebuilds preserve monitors. There is no separate mock database
+  or reset command; docker compose down --volumes removes all local app data.
 
-  Mock Compose sets MOCK_MODE=true; no special build is needed. When MOCK_MODE
+  Set MOCK_MODE=true in .env; no special build is needed. When MOCK_MODE
   is unset, empty or false, mock mode is disabled; existing .env files need no
-  changes. Mock mode requires the doggo_mock database name, accepts only localhost/loopback Host
-  headers. The web UI uses 127.0.0.1:8080; API, database and metrics ports bind
-  to dynamically assigned localhost ports. It is for local evaluation.
+  changes. Mock mode accepts only localhost/loopback Host headers and is for
+  local evaluation. Compose uses its normal ports and network bindings.
   Local HTTP session/CSRF cookies retain CSRF checks, including demo sign-in.
   Normal mode keeps secure cookies and OAuth.
 
