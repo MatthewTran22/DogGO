@@ -3,12 +3,12 @@ services:
     build: ./backend_go
     restart: always
     env_file:
-      - .env
+      - ${APP_ENV_FILE:-.env}
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
     ports:
-      - "8080:8080"
-      - "9090:9090"
+      - "${API_PORT_BINDING:-8080:8080}"
+      - "${API_METRICS_PORT_BINDING:-9090:9090}"
     depends_on:
       - postgres
     networks:
@@ -17,18 +17,18 @@ services:
   frontend:
     build:
       context: ./frontend
-    image: watchemgo-frontend:local
+    image: ${FRONTEND_IMAGE:-watchemgo-frontend:local}
 
   nginx:
     build:
       context: .
       dockerfile: nginx/Dockerfile
       args:
-        FRONTEND_IMAGE: watchemgo-frontend:local
+        FRONTEND_IMAGE: ${FRONTEND_IMAGE:-watchemgo-frontend:local}
     restart: always
     ports:
-      - "80:80"
-      - "9300:9300"
+      - "${WEB_PORT_BINDING:-80:80}"
+      - "${PROXY_METRICS_PORT_BINDING:-9300:9300}"
     environment:
       REDIS_URL: ${REDIS_URL:?REDIS_URL is required}
       RATE_LIMIT: ${RATE_LIMIT:?RATE_LIMIT is required}
@@ -46,10 +46,10 @@ services:
     restart: always
     command: ["./stalechecker"]
     env_file:
-      - .env
+      - ${APP_ENV_FILE:-.env}
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
-      POLL_INTERVAL: "10s"
+      POLL_INTERVAL: ${STALE_CHECK_INTERVAL:-10s}
     depends_on:
       - postgres
     networks:
@@ -60,10 +60,10 @@ services:
     restart: always
     command: ["./alertworker"]
     env_file:
-      - .env
+      - ${APP_ENV_FILE:-.env}
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
-      POLL_INTERVAL: "5s"
+      POLL_INTERVAL: ${ALERT_POLL_INTERVAL:-5s}
     depends_on:
       - postgres
     networks:
@@ -79,7 +79,7 @@ services:
     image: postgres:17-alpine
     restart: always
     ports:
-      - "5432:5432"
+      - "${DB_PORT_BINDING:-5432:5432}"
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-watchemgo}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
@@ -94,3 +94,4 @@ networks:
 
 volumes:
   pgdata:
+    name: ${POSTGRES_VOLUME_NAME:-${COMPOSE_PROJECT_NAME}_pgdata}

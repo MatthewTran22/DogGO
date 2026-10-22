@@ -54,8 +54,8 @@ notes: |-
   messages, create an account at https://doggo.ink and use the hosted service.
   Monitoring, PostgreSQL, Redis, heartbeats, event history and workers are real,
   using the normal SQL queries. Image builds need internet. Port 8080 must be free.
-  The script uses docker-compose.mock.yml with its own doggo-mock project,
-  database volume and local-only example credentials; it does not read or
+  The script reuses docker-compose.yml with its own doggo-mock project,
+  database volume and temporary local-only configuration; it does not read or
   overwrite your normal .env. The demo account starts empty and is reused on login.
 
   To test heartbeat → Down → recovery:
@@ -87,7 +87,8 @@ notes: |-
   Mock Compose sets MOCK_MODE=true; no special build is needed. When MOCK_MODE
   is unset, empty or false, mock mode is disabled; existing .env files need no
   changes. Mock mode requires the doggo_mock database name, accepts only localhost/loopback Host
-  headers and publishes only 127.0.0.1:8080. It is for local evaluation.
+  headers. The web UI uses 127.0.0.1:8080; API, database and metrics ports bind
+  to dynamically assigned localhost ports. It is for local evaluation.
   Local HTTP session/CSRF cookies retain CSRF checks, including demo sign-in.
   Normal mode keeps secure cookies and OAuth.
 

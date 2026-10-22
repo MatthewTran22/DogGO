@@ -30,6 +30,10 @@ func TestMockDispatchUsesNormalChannelRetryTracking(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, sent)
 	}
+}
+
+func TestMockDispatchSkipsConfiguredSenders(t *testing.T) {
+	t.Setenv("MOCK_MODE", "true")
 	smtp := &mockSMTPAlerter{}
 	configured := NewNotificationService(smtp, nil, nil)
 	sent, err := configured.SendDownAlert(context.Background(), AlertContext{NotifyEmail: true}, nil)
