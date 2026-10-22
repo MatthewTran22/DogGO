@@ -102,5 +102,7 @@ notes: |-
   it as DATABASE_URL and supplies the dummy SESSION_SECRET=test value.
   Automated tests need no real OAuth, Slack, Discord, or SMTP credentials,
   and no Redis service. Frontend tests need no credentials or running backend.
+  Run the opt-in mock API suite from backend_go/ with:
+  MOCK_MODE=true go test -race -tags mock -run TestMock .
   Builds and first-time tests need network access.
   Allow up to 20 seconds for status changes to appear on the dashboard.

@@ -9,7 +9,8 @@
 ## Build & Test Commands
 
 Credential-free local demo: `sh scripts/mock.sh` (Docker only). See
-the notes in `impl.yaml`; test demo-only Go code with `go test -race -tags mock ./...`.
+the notes in `impl.yaml`; run the demo API suite from `backend_go/` with
+`MOCK_MODE=true go test -race -tags mock -run TestMock .`.
 
 ```bash
 # Run all services locally (watchemgo + stalechecker + alertworker + ratelimiter + redis + postgres)
