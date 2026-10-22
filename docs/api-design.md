@@ -2,8 +2,8 @@
 
 ## Local demo mode
 
-Normal builds do not expose demo login. The isolated mock setup enables
-`MOCK_MODE=true` in a build with the `mock` tag. In that mode,
+Demo login is disabled unless `MOCK_MODE=true` is explicitly set. The isolated
+mock setup sets that flag; existing environments need no changes. In that mode,
 `GET /api/config` includes `"mock_mode":"true"`, and `POST /api/mock/login`
 creates/reuses the local demo account and returns 204 with a signed session.
 The POST requires the normal CSRF header, using the local HTTP cookie

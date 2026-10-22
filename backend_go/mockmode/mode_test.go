@@ -3,10 +3,21 @@ package mockmode
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 )
 
-func TestFlagRequiresMockBuildAndIsolatedDatabase(t *testing.T) {
+func TestMockModeDisabledWhenUnset(t *testing.T) {
+	t.Setenv("MOCK_MODE", "") // Restore any original value after the test.
+	if err := os.Unsetenv("MOCK_MODE"); err != nil {
+		t.Fatal(err)
+	}
+	if Enabled() || Validate() != nil {
+		t.Fatal("an absent flag must disable mock mode without requiring configuration")
+	}
+}
+
+func TestFlagRequiresExplicitOptInAndIsolatedDatabase(t *testing.T) {
 	t.Setenv("MOCK_MODE", "false")
 	if Enabled() || Validate() != nil {
 		t.Fatal("mock mode must be off by default")
@@ -17,12 +28,8 @@ func TestFlagRequiresMockBuildAndIsolatedDatabase(t *testing.T) {
 		t.Fatal("must reject a non-demo database")
 	}
 	t.Setenv("DATABASE_URL", "postgres://localhost/doggo_mock")
-	if compiled {
-		if !Enabled() || Validate() != nil {
-			t.Fatal("mock build should accept the explicit flag with demo database")
-		}
-	} else if Enabled() || Validate() == nil {
-		t.Fatal("normal builds must reject the mock flag")
+	if !Enabled() || Validate() != nil {
+		t.Fatal("explicit flag with demo database must enable mock mode")
 	}
 	t.Setenv("MOCK_MODE", "yes")
 	if Validate() == nil {

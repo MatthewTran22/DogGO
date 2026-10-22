@@ -15,10 +15,7 @@ services:
     image: doggo-mock-frontend:local
 
   watchemgo:
-    build:
-      context: ./backend_go
-      args:
-        GO_BUILD_TAGS: mock
+    build: ./backend_go
     image: doggo-mock-backend:local
     environment: *app-environment
     depends_on:

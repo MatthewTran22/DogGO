@@ -84,9 +84,9 @@ notes: |-
   Restart: sh scripts/mock.sh
   Restarts and rebuilds preserve monitors; reset removes them.
 
-  Mock Compose builds Go binaries with -tags mock and sets MOCK_MODE=true.
-  Normal builds reject that flag; it defaults off in .env.example. Mock mode
-  requires the doggo_mock database name, accepts only localhost/loopback Host
+  Mock Compose sets MOCK_MODE=true; no special build is needed. When MOCK_MODE
+  is unset, empty or false, mock mode is disabled; existing .env files need no
+  changes. Mock mode requires the doggo_mock database name, accepts only localhost/loopback Host
   headers and publishes only 127.0.0.1:8080. It is for local evaluation.
   Local HTTP session/CSRF cookies retain CSRF checks, including demo sign-in.
   Normal mode keeps secure cookies and OAuth.
@@ -103,6 +103,6 @@ notes: |-
   Automated tests need no real OAuth, Slack, Discord, or SMTP credentials,
   and no Redis service. Frontend tests need no credentials or running backend.
   Run the opt-in mock API suite from backend_go/ with:
-  MOCK_MODE=true go test -race -tags mock -run TestMock .
+  MOCK_MODE=true go test -race -run TestMock .
   Builds and first-time tests need network access.
   Allow up to 20 seconds for status changes to appear on the dashboard.

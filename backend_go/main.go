@@ -534,7 +534,7 @@ func registerMockRoutes(mux *http.ServeMux, store auth.UserStore) {
 }
 
 // Uses the same account upsert and signed session as OAuth. The route is only
-// registered when the mock build and MOCK_MODE flag are both enabled.
+// registered when MOCK_MODE=true.
 func mockLoginHandler(store auth.UserStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, err := auth.UpsertUser(r.Context(), store, auth.OAuthIdentity{

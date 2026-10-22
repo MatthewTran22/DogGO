@@ -7,11 +7,10 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-ARG GO_BUILD_TAGS=""
-RUN CGO_ENABLED=0 GOOS=linux go build -tags="$GO_BUILD_TAGS" -ldflags="-s -w" -o watchemgo .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o watchemgo .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o smoketest ./cmd/smoketest
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o stalechecker ./cmd/stalechecker
-RUN CGO_ENABLED=0 GOOS=linux go build -tags="$GO_BUILD_TAGS" -ldflags="-s -w" -o alertworker ./cmd/alertworker
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o alertworker ./cmd/alertworker
 
 # Runtime stage
 FROM alpine:latest

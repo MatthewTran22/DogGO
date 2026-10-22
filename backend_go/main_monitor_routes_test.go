@@ -58,7 +58,7 @@ func TestMockLoginNotRegisteredByDefault(t *testing.T) {
 
 func TestMockMode(t *testing.T) {
 	if !mockmode.Enabled() {
-		t.Skip("requires MOCK_MODE=true and -tags mock")
+		t.Skip("requires MOCK_MODE=true")
 	}
 	t.Run("BlocksExternalConnections", func(t *testing.T) {
 		h := mockExternalAuthDisabled(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))

@@ -1,5 +1,5 @@
-// Package mockmode gates the credential-free local demo. Normal builds cannot
-// enable it, even if an operator accidentally sets MOCK_MODE=true.
+// Package mockmode gates the credential-free local demo. It is disabled unless
+// explicitly enabled with MOCK_MODE=true.
 package mockmode
 
 import (
@@ -10,7 +10,7 @@ import (
 	"os"
 )
 
-func Enabled() bool { return compiled && os.Getenv("MOCK_MODE") == "true" }
+func Enabled() bool { return os.Getenv("MOCK_MODE") == "true" }
 
 func Validate() error {
 	value := os.Getenv("MOCK_MODE")
@@ -19,9 +19,6 @@ func Validate() error {
 	}
 	if value != "true" {
 		return fmt.Errorf("MOCK_MODE must be true or false")
-	}
-	if !compiled {
-		return fmt.Errorf("MOCK_MODE requires a local build with -tags mock; use scripts/mock.sh")
 	}
 	u, err := url.Parse(os.Getenv("DATABASE_URL"))
 	if err != nil || u.Path != "/doggo_mock" {
