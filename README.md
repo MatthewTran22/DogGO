@@ -43,6 +43,14 @@ DogGO is a web-based service that monitors services and background jobs using au
 
 ## Prerequisites
 
+For a local demo without OAuth credentials, only Git and Docker Compose v2 are
+needed. After cloning, run `sh scripts/mock.sh`, open
+<http://localhost:8080>, and choose **Open local demo**. The real monitoring stack
+runs locally and captures alerts in logs. See the [notes in impl.yaml](impl.yaml)
+for the heartbeat walkthrough and shutdown/reset commands.
+
+For normal development with real provider connections:
+
 - [Git](https://git-scm.com/downloads)
 - [Docker](https://docs.docker.com/get-docker/) with Docker Compose v2
 - [Go](https://go.dev/dl/) v1.25+

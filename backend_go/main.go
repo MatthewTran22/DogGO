@@ -26,12 +26,16 @@ import (
 	"watchemgo/encrypt"
 	"watchemgo/handlers"
 	"watchemgo/metrics"
+	"watchemgo/mockmode"
 	"watchemgo/notify"
 	"watchemgo/recovery"
 )
 
 func main() {
 	_ = godotenv.Load("../.env")
+	if err := mockmode.Validate(); err != nil {
+		log.Fatal(err)
+	}
 
 	auth.InitAuth()
 
@@ -58,14 +62,14 @@ func main() {
 	queries := sqlc.New(pool)
 
 	var discordClient *notify.DiscordClient
-	if discordToken := os.Getenv("DISCORD_BOT_TOKEN"); discordToken != "" {
+	if discordToken := os.Getenv("DISCORD_BOT_TOKEN"); discordToken != "" && !mockmode.Enabled() {
 		discordHTTP := notify.NewDiscordHTTP(discordToken)
 		discordClient = notify.NewDiscordClient(discordHTTP)
 		log.Println("Discord client configured")
 	}
 
 	var slackClient *notify.SlackClient
-	if slackID := os.Getenv("SLACK_CLIENT_ID"); slackID != "" {
+	if slackID := os.Getenv("SLACK_CLIENT_ID"); slackID != "" && !mockmode.Enabled() {
 		slackHTTP := notify.NewSlackHTTP()
 		slackClient = notify.NewSlackClient(slackHTTP)
 		log.Println("Slack client configured")
@@ -98,6 +102,7 @@ func main() {
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
 	mux.HandleFunc("GET /api/config", configHandler)
+	registerMockRoutes(mux, &pgUserStore{pool: pool})
 
 	// API routes
 	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
@@ -152,6 +157,9 @@ func main() {
 	// CSRF protection — exempt heartbeat (uses Bearer auth, not session cookies)
 	// and OAuth callbacks (cross-site redirects from providers).
 	handler := auth.CSRFProtect(mux, "/api/heartbeat", "/auth/")
+	if mockmode.Enabled() {
+		handler = mockmode.LocalOnly(mockExternalAuthDisabled(handler))
+	}
 
 	srv := &http.Server{
 		Addr:           ":" + port,
@@ -519,6 +527,9 @@ func meHandler(w http.ResponseWriter, r *http.Request) {
 
 func configHandler(w http.ResponseWriter, _ *http.Request) {
 	cfg := map[string]string{}
+	if mockmode.Enabled() {
+		cfg["mock_mode"] = "true"
+	}
 	if id := os.Getenv("DISCORD_CLIENT_ID"); id != "" {
 		cfg["discord_client_id"] = id
 	}

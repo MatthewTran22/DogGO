@@ -125,6 +125,12 @@
 - `WaitForReady` dynamically determines the latest migration version from the embedded FS and polls `schema_migrations` (version + dirty) — no hardcoded table names tied to specific migrations.
 
 ## CI/CD & Deployment
+- Local mock mode uses the separate `docker-compose.mock.yml` project via
+  `sh scripts/mock.sh`. `MOCK_MODE=true` is accepted only in `-tags mock` builds
+  and requires database `doggo_mock`. It reuses real SQL/workers, replaces OAuth
+  with a CSRF-protected demo session, and replaces alert transports with logs.
+  Only loopback port 8080 is published; normal deployment images keep mock mode
+  disabled. See the notes in `impl.yaml` for commands and isolation details.
 - Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests + auto-rollback).
 - Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM, smoke tests + auto-rollback).
 - `utilities.yml` reusable workflow: accepts `image_prefix`, `rollback_on_failure`, `run_health_check`, `deploy_monitoring`, and `deploy_nginx` inputs. Deploys watchemgo + stalechecker + alertworker + (optional nginx + redis) + optional monitoring stack (Prometheus + Grafana).

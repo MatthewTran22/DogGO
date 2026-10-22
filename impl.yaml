@@ -36,17 +36,71 @@ run:
   - "docker compose up -d watchemgo stalechecker alertworker nginx"
 
 mock_mode:
-  available: false
-  commands: []
+  available: true
+  commands:
+    - "sh scripts/mock.sh"
 
 demo:
   video: "https://drive.google.com/file/d/1jbty2lORUAJ5WIUEOPyi8whReCeiH6Ii/view"
   screenshots: ["https://github.com/user-attachments/assets/a2778e38-aa92-469c-996d-63b46d5feb8f", "https://github.com/user-attachments/assets/b2abf92b-caa5-48ff-bbf4-76e9eeda6580", "https://github.com/user-attachments/assets/0a90196b-07c2-4013-8af5-a8da0e86741d", "https://github.com/user-attachments/assets/f26f1427-5659-41cf-8c6e-7a437b96d049", "https://github.com/user-attachments/assets/71237e9e-5954-4b72-9808-4ac7c7b4c7dd"]
 
-notes: >-
-  Requires Docker Compose v2. Set POSTGRES_PASSWORD, SESSION_SECRET, REDIS_URL,
+notes: |-
+  For a credential-free local demo, run the mock_mode command and open
+  http://localhost:8080, then choose Open local demo. Only Docker Compose v2
+  is required; no .env setup, Go, Node, or OAuth credentials are needed.
+  In mock mode, OAuth sign-in/account linking and third-party messages
+  (email, Slack, and Discord) are disabled. Sign-in uses a local demo account,
+  and alerts are written only to alertworker logs. To test OAuth and third-party
+  messages, create an account at https://doggo.ink and use the hosted service.
+  Monitoring, PostgreSQL, Redis, heartbeats, event history and workers are real,
+  using the normal SQL queries. Image builds need internet. Port 8080 must be free.
+  The script uses docker-compose.mock.yml with its own doggo-mock project,
+  database volume and local-only example credentials; it does not read or
+  overwrite your normal .env. The demo account starts empty and is reused on login.
+
+  To test heartbeat → Down → recovery:
+  1. Add a service with a 10-second interval, 1 missed interval of grace, and
+     Email enabled. Copy the API key shown after creation.
+  2. Send a heartbeat, replacing YOUR_MONITOR_API_KEY with that key:
+     curl -i -X POST http://localhost:8080/api/heartbeat -H 'Authorization: Bearer YOUR_MONITOR_API_KEY'
+  3. The monitor becomes Active. Stop sending pings; after its 20-second deadline
+     plus worker/UI polling, it becomes Down. Refresh the page if needed.
+  4. Send the command again. The monitor returns to Active and records recovery.
+  5. Run sh scripts/mock.sh logs and look for MOCK ALERT with type=down or
+     type=recovery. Ctrl-C stops following logs without stopping the stack.
+
+  To send a service report:
+  curl -i -X POST http://localhost:8080/api/heartbeat -H 'Authorization: Bearer YOUR_MONITOR_API_KEY' -H 'Content-Type: application/json' -d '{"status":"degraded","message":"Local demo report"}'
+
+  Editing, deletion, key rotation, public visibility and /docs use the normal UI
+  and APIs. Keys are shown only on creation or rotation. Google is the demo
+  account's internal provider label; no Google sign-in occurs. External account
+  linking and Slack/Discord discovery are disabled. Use Email for the demo.
+  Alerts pass through the real queue and worker, but all delivery transports
+  write logs and record completion without contacting providers.
+
+  Stop while preserving demo data: sh scripts/mock.sh down
+  Delete only the demo project's containers and database volume: sh scripts/mock.sh reset
+  Restart: sh scripts/mock.sh
+  Restarts and rebuilds preserve monitors; reset removes them.
+
+  Mock Compose builds Go binaries with -tags mock and sets MOCK_MODE=true.
+  Normal builds reject that flag; it defaults off in .env.example. Mock mode
+  requires the doggo_mock database name, accepts only localhost/loopback Host
+  headers and publishes only 127.0.0.1:8080. It is for local evaluation.
+  Local HTTP session/CSRF cookies retain CSRF checks, including demo sign-in.
+  Normal mode keeps secure cookies and OAuth.
+
+  For normal mode, set POSTGRES_PASSWORD, SESSION_SECRET, REDIS_URL,
   and RATE_LIMIT in .env. OAuth login and alert delivery require their matching
   provider credentials. Backend tests require Go 1.25 or newer, a C compiler,
   and TEST_DATABASE_URL pointing to a disposable PostgreSQL 17 database because
-  tests migrate and truncate it. Builds and first-time tests need network access.
+  tests migrate and truncate it. Create a separate local database such as
+  doggo_test and use your local database username/password; never use app or
+  production data. Export TEST_DATABASE_URL in your shell before running the
+  test command; setting it in .env alone does not export it. The command passes
+  it as DATABASE_URL and supplies the dummy SESSION_SECRET=test value.
+  Automated tests need no real OAuth, Slack, Discord, or SMTP credentials,
+  and no Redis service. Frontend tests need no credentials or running backend.
+  Builds and first-time tests need network access.
   Allow up to 20 seconds for status changes to appear on the dashboard.

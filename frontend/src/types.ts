@@ -116,6 +116,7 @@ export type SessionUser = {
 
 // GET /api/config — keys are only present if the corresponding env var is set.
 export type AppConfig = {
+  mock_mode?: 'true'
   discord_client_id?: string
   slack_client_id?: string
 }

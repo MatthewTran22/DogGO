@@ -8,6 +8,9 @@
 
 ## Build & Test Commands
 
+Credential-free local demo: `sh scripts/mock.sh` (Docker only). See
+the notes in `impl.yaml`; test demo-only Go code with `go test -race -tags mock ./...`.
+
 ```bash
 # Run all services locally (watchemgo + stalechecker + alertworker + ratelimiter + redis + postgres)
 # Requires a root .env copied from .env.example

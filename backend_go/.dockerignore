@@ -1,0 +1,7 @@
+.env
+.env.*
+watchemgo
+stalechecker
+alertworker
+smoketest
+*.log

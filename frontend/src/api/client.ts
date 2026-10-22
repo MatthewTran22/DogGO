@@ -23,8 +23,12 @@ export class ApiError extends Error {
 export const UNAUTHORIZED_EVENT = 'watchemgo:unauthorized'
 
 function readCsrfToken(): string {
+  const localHttp = window.location.protocol === 'http:' &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
+  const cookieName = localHttp && document.cookie.includes('doggo_mock_csrf_token=')
+    ? 'doggo_mock_csrf_token' : CSRF_COOKIE
   const match = document.cookie.match(
-    new RegExp(`(^| )${CSRF_COOKIE}=([^;]+)`),
+    new RegExp(`(^| )${cookieName}=([^;]+)`),
   )
   return match ? decodeURIComponent(match[2]) : ''
 }

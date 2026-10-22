@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"os"
 
+	"watchemgo/mockmode"
+
 	"github.com/gorilla/sessions"
 	"github.com/markbates/goth"
 	"github.com/markbates/goth/gothic"
@@ -23,10 +25,13 @@ func InitAuth() {
 	store.MaxAge(86400 * 7)
 	store.Options.Path = "/"
 	store.Options.HttpOnly = true
-	store.Options.Secure = true
+	store.Options.Secure = !mockmode.Enabled()
 	store.Options.SameSite = http.SameSiteLaxMode
 
 	gothic.Store = store
+	if mockmode.Enabled() {
+		return // Local demo sign-in uses this session store, not OAuth providers.
+	}
 
 	googleProvider := google.New(
 		os.Getenv("GOOGLE_CLIENT_ID"),
