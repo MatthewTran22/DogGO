@@ -103,7 +103,6 @@ func main() {
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
 	mux.HandleFunc("GET /api/config", configHandler)
-	registerMockRoutes(mux, &pgUserStore{pool: pool})
 
 	// API routes
 	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
@@ -151,7 +150,9 @@ func main() {
 	mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", auth.RequireUser(slack.Uninstall))
 
 	// Auth routes
-	mux.HandleFunc("/auth/{provider}/callback", callbackHandler(pool, discord))
+	login := callbackHandler(pool, discord, &pgUserStore{pool: pool})
+	mux.HandleFunc("/auth/{provider}/callback", login)
+	registerMockRoutes(mux, login)
 	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
 	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
 
@@ -373,23 +374,24 @@ func sessionUser(r *http.Request) (auth.SessionUser, bool) {
 	return auth.ParseSession(r)
 }
 
-func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.HandlerFunc {
-	store := &pgUserStore{pool: pool}
+func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store auth.UserStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		provider := r.PathValue("provider")
-
-		gothUser, err := gothic.CompleteUserAuth(w, withProvider(r, provider))
-		if err != nil {
-			log.Printf("oauth callback error: %v", err)
-			http.Error(w, "authentication failed", http.StatusInternalServerError)
-			return
-		}
-
-		// Check for an existing session — if the user is already logged in,
-		// this is an account-linking flow rather than a login/signup.
-		if sess, ok := sessionUser(r); ok {
-			handleLinkProvider(w, r, pool, discord, sess, gothUser)
-			return
+		var gothUser goth.User
+		if mockmode.Enabled() {
+			gothUser = goth.User{Provider: "google", UserID: "doggo-local-demo", Email: "demo@example.test", Name: "Local demo"}
+		} else {
+			var err error
+			gothUser, err = gothic.CompleteUserAuth(w, withProvider(r, r.PathValue("provider")))
+			if err != nil {
+				log.Printf("oauth callback error: %v", err)
+				http.Error(w, "authentication failed", http.StatusInternalServerError)
+				return
+			}
+			// An existing session makes this account linking rather than sign-in.
+			if sess, ok := sessionUser(r); ok {
+				handleLinkProvider(w, r, pool, discord, sess, gothUser)
+				return
+			}
 		}
 
 		dbUser, err := auth.UpsertUser(r.Context(), store, auth.OAuthIdentity{
@@ -405,7 +407,9 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.
 			return
 		}
 
-		storeOAuthTokens(r.Context(), pool, discord, dbUser.ID, gothUser)
+		if !mockmode.Enabled() {
+			storeOAuthTokens(r.Context(), pool, discord, dbUser.ID, gothUser)
+		}
 
 		// Use DB values for name/email (user may have edited them in settings).
 		// Fall back to OAuth values for new accounts where DB fields match OAuth.
@@ -422,6 +426,10 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.
 			return
 		}
 
+		if mockmode.Enabled() {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 	}
 }
@@ -526,36 +534,10 @@ func meHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func registerMockRoutes(mux *http.ServeMux, store auth.UserStore) {
+func registerMockRoutes(mux *http.ServeMux, login http.HandlerFunc) {
 	if mockmode.Enabled() {
-		mux.HandleFunc("POST /api/mock/login", mockLoginHandler(store))
+		mux.HandleFunc("POST /api/mock/login", login)
 		log.Println("MOCK MODE: local demo login enabled; external authentication is disabled")
-	}
-}
-
-// Uses the same account upsert and signed session as OAuth. The route is only
-// registered when MOCK_MODE=true.
-func mockLoginHandler(store auth.UserStore) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		user, err := auth.UpsertUser(r.Context(), store, auth.OAuthIdentity{
-			Provider: "google", ProviderID: "doggo-local-demo",
-			Email: "demo@example.test", Name: "Local demo",
-		})
-		if err != nil {
-			log.Printf("mock login: %v", err)
-			http.Error(w, "could not create demo session", http.StatusInternalServerError)
-			return
-		}
-		_, err = auth.SaveSession(r, w, auth.SessionUser{
-			UserID: user.ID.String(), Email: user.Email, Name: user.Name.String,
-			AvatarURL: user.AvatarUrl.String, Provider: "google",
-		})
-		if err != nil {
-			log.Printf("mock session: %v", err)
-			http.Error(w, "could not save demo session", http.StatusInternalServerError)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
 	}
 }
 

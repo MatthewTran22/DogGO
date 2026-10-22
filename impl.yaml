@@ -76,8 +76,8 @@ notes: |-
   and APIs. Keys are shown only on creation or rotation. Google is the demo
   account's internal provider label; no Google sign-in occurs. External account
   linking and Slack/Discord discovery are disabled. Use Email for the demo.
-  Alerts pass through the real queue and worker, but all delivery transports
-  write logs and record completion without contacting providers.
+  Alerts pass through the real queue and worker; the existing dispatch loop
+  writes logs and records completion without contacting providers.
 
   Stop while preserving demo data: sh scripts/mock.sh down
   Delete only the demo project's containers and database volume: sh scripts/mock.sh reset

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/markbates/goth"
+	"github.com/markbates/goth/gothic"
 	"github.com/stretchr/testify/assert"
 
 	"watchemgo/auth"
@@ -56,6 +59,44 @@ func TestMockLoginNotRegisteredByDefault(t *testing.T) {
 	}
 }
 
+func TestCallbackRequiresOAuthWhenMockDisabled(t *testing.T) {
+	t.Setenv("MOCK_MODE", "false")
+	t.Setenv("SESSION_SECRET", "local-test-secret")
+	auth.InitAuth()
+	original := gothic.CompleteUserAuth
+	t.Cleanup(func() { gothic.CompleteUserAuth = original })
+	user := sqlc.User{ID: uuid.New(), Email: "saved@example.test"}
+	callback := callbackHandler(nil, nil, demoStore{user})
+	for _, authenticated := range []bool{false, true} {
+		gothic.CompleteUserAuth = func(_ http.ResponseWriter, r *http.Request) (goth.User, error) {
+			assert.Equal(t, "github", r.URL.Query().Get("provider"))
+			if !authenticated {
+				return goth.User{}, errors.New("OAuth denied")
+			}
+			return goth.User{Provider: "github", UserID: "oauth-user"}, nil
+		}
+		r := httptest.NewRequest("GET", "/auth/github/callback", nil)
+		r.SetPathValue("provider", "github")
+		w := httptest.NewRecorder()
+		callback(w, r)
+		if !authenticated {
+			assert.Equal(t, http.StatusInternalServerError, w.Code)
+			assert.Empty(t, w.Result().Cookies())
+			continue
+		}
+		assert.Equal(t, http.StatusTemporaryRedirect, w.Code)
+		probe := httptest.NewRequest("GET", "/api/me", nil)
+		for _, cookie := range w.Result().Cookies() {
+			probe.AddCookie(cookie)
+		}
+		session, ok := auth.ParseSession(probe)
+		assert.True(t, ok)
+		assert.Equal(t, user.ID.String(), session.UserID)
+		assert.Equal(t, user.Email, session.Email)
+		assert.Equal(t, "github", session.Provider)
+	}
+}
+
 func TestMockMode(t *testing.T) {
 	if !mockmode.Enabled() {
 		t.Skip("requires MOCK_MODE=true")
@@ -80,7 +121,7 @@ func TestMockMode(t *testing.T) {
 		auth.InitAuth()
 		user := sqlc.User{ID: uuid.New(), Email: "demo@example.test", Name: pgtype.Text{String: "Demo", Valid: true}}
 		mux := http.NewServeMux()
-		registerMockRoutes(mux, demoStore{user})
+		registerMockRoutes(mux, callbackHandler(nil, nil, demoStore{user}))
 		h := auth.CSRFProtect(mux)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("POST", "/api/mock/login", nil))
@@ -109,6 +150,15 @@ func TestMockMode(t *testing.T) {
 		session, ok := auth.ParseSession(probe)
 		if !ok || session.UserID != user.ID.String() {
 			t.Fatal("demo did not create a real signed app session")
+		}
+		// Signing in again must reuse the demo session, not enter OAuth linking.
+		for _, cookie := range w.Result().Cookies() {
+			r.AddCookie(cookie)
+		}
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("repeat demo sign-in failed: %d %s", w.Code, w.Body.String())
 		}
 	})
 }

@@ -68,7 +68,7 @@ func main() {
 func buildNotifier() *notify.NotificationService {
 	if mockmode.Enabled() {
 		log.Println("MOCK MODE: alerts are logged locally; no external notifications will be sent")
-		return notify.NewLogNotificationService()
+		return notify.NewNotificationService(nil, nil, nil)
 	}
 	var smtpAlerter notify.Alerter
 	if host := os.Getenv("SMTP_HOST"); host != "" {

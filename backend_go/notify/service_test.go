@@ -14,12 +14,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestLogTransportUsesNormalChannelRetryTracking(t *testing.T) {
-	svc := NewLogNotificationService()
+func TestMockDispatchUsesNormalChannelRetryTracking(t *testing.T) {
+	t.Setenv("MOCK_MODE", "true")
+	svc := NewNotificationService(nil, nil, nil)
 	ac := AlertContext{MonitorName: "Demo", NotifyEmail: true, NotifyDiscord: true, NotifySlack: true}
-	sent, err := svc.SendDownAlert(context.Background(), ac, map[string]bool{"email": true})
-	if err != nil || len(sent) != 2 || sent[0] != "discord" || sent[1] != "slack" {
-		t.Fatalf("unexpected mock dispatch result: %v, %v", sent, err)
+	for _, send := range []func(context.Context, AlertContext, map[string]bool) ([]string, error){
+		svc.SendDownAlert, svc.SendRecoveryAlert, svc.SendCustomAlert, svc.SendMonitoringGapAlert,
+	} {
+		sent, err := send(context.Background(), ac, map[string]bool{"email": true})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"discord", "slack"}, sent)
+		// Disabled channels must remain disabled even with no real senders.
+		sent, err = send(context.Background(), AlertContext{}, nil)
+		require.NoError(t, err)
+		assert.Empty(t, sent)
 	}
 }
 

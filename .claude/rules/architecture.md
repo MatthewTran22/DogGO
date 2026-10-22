@@ -128,8 +128,9 @@
 - Local mock mode uses the separate `docker-compose.mock.yml` project via
   `sh scripts/mock.sh`. `MOCK_MODE=true` enables it at runtime and requires
   database `doggo_mock`; unset, empty or false leaves it disabled. It reuses real
-  SQL/workers, replaces OAuth
-  with a CSRF-protected demo session, and replaces alert transports with logs.
+  SQL/workers and uses the existing login callback with a demo identity and
+  CSRF-protected session. The existing alert dispatch loop logs and completes
+  enabled channels without invoking provider senders.
   Only loopback port 8080 is published. Existing deployments need no new env
   variable. See the notes in `impl.yaml` for commands and isolation details.
 - Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests + auto-rollback).

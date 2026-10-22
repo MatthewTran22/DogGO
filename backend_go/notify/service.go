@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+
+	"watchemgo/mockmode"
 )
 
 // AlertContext holds all the information needed to dispatch alerts across
@@ -115,60 +117,22 @@ func (s slackChannel) SendCustom(ctx context.Context, ac AlertContext) error {
 func (s slackChannel) Enabled(ac AlertContext) bool { return ac.NotifySlack }
 func (s slackChannel) Name() string                 { return "slack" }
 
-// NewLogNotificationService reuses normal dispatch and retry handling while
-// replacing outbound transports with local log entries. No provider is called.
-func NewLogNotificationService() *NotificationService {
-	return &NotificationService{alerters: []channelAlerter{
-		logChannel{"email"}, logChannel{"discord"}, logChannel{"slack"},
-	}}
-}
-
-type logChannel struct{ name string }
-
-func (c logChannel) Name() string { return c.name }
-func (c logChannel) Enabled(ac AlertContext) bool {
-	switch c.name {
-	case "email":
-		return ac.NotifyEmail
-	case "discord":
-		return ac.NotifyDiscord
-	default:
-		return ac.NotifySlack
-	}
-}
-func (c logChannel) record(kind string, ac AlertContext) error {
-	log.Printf("MOCK ALERT channel=%s type=%s monitor=%q status=%q message=%q (no external delivery)", c.name, kind, ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage)
-	return nil
-}
-func (c logChannel) SendDown(_ context.Context, ac AlertContext) error {
-	return c.record("down", ac)
-}
-func (c logChannel) SendRecovery(_ context.Context, ac AlertContext) error {
-	return c.record("recovery", ac)
-}
-func (c logChannel) SendCustom(_ context.Context, ac AlertContext) error {
-	return c.record("custom", ac)
-}
-func (c logChannel) SendMonitoringGap(_ context.Context, ac AlertContext) error {
-	return c.record("monitoring_gap", ac)
-}
-
 // NotificationService dispatches alerts to all configured channels.
 type NotificationService struct {
 	alerters []channelAlerter
 }
 
 // NewNotificationService creates a NotificationService with the given alerters.
-// Nil arguments are silently skipped.
+// Nil arguments are skipped unless mock mode logs delivery without a sender.
 func NewNotificationService(smtp Alerter, discord *DiscordAlerter, slack *SlackAlerter) *NotificationService {
 	svc := &NotificationService{}
-	if smtp != nil {
+	if smtp != nil || mockmode.Enabled() {
 		svc.alerters = append(svc.alerters, smtpChannel{smtp})
 	}
-	if discord != nil {
+	if discord != nil || mockmode.Enabled() {
 		svc.alerters = append(svc.alerters, discordChannel{discord})
 	}
-	if slack != nil {
+	if slack != nil || mockmode.Enabled() {
 		svc.alerters = append(svc.alerters, slackChannel{slack})
 	}
 	return svc
@@ -185,6 +149,11 @@ func (s *NotificationService) dispatch(ctx context.Context, ac AlertContext, kin
 			continue
 		}
 		if !a.Enabled(ac) {
+			continue
+		}
+		if mockmode.Enabled() {
+			log.Printf("MOCK ALERT channel=%s type=%s monitor=%q status=%q message=%q (no external delivery)", a.Name(), kind, ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage)
+			succeeded = append(succeeded, a.Name())
 			continue
 		}
 		if sendErr := send(a, ctx, ac); sendErr != nil {
