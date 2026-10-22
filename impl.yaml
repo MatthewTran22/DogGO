@@ -21,7 +21,7 @@ build:
   - "docker compose build frontend && docker compose build"
 
 test:
-  - '(cd backend_go && DATABASE_URL="${TEST_DATABASE_URL:?Set TEST_DATABASE_URL to a disposable PostgreSQL 17 database}" SESSION_SECRET=test go test -v -race ./...)'
+  - '(cd backend_go && DATABASE_URL="${DATABASE_URL:-postgres://watchemgo:localdev@localhost:5432/doggo_test?sslmode=disable}" SESSION_SECRET=test go test -v -race ./...)'
   - "docker compose run --rm --no-deps frontend pnpm test"
 
 run:
@@ -96,12 +96,12 @@ notes: |-
   For normal mode, set POSTGRES_PASSWORD, SESSION_SECRET, REDIS_URL,
   and RATE_LIMIT in .env. OAuth login and alert delivery require their matching
   provider credentials. Backend tests require Go 1.25 or newer, a C compiler,
-  and TEST_DATABASE_URL pointing to a disposable PostgreSQL 17 database because
-  tests migrate and truncate it. Create a separate local database such as
-  doggo_test and use your local database username/password; never use app or
-  production data. Export TEST_DATABASE_URL in your shell before running the
-  test command; setting it in .env alone does not export it. The command passes
-  it as DATABASE_URL and supplies the dummy SESSION_SECRET=test value.
+  and a disposable PostgreSQL 17 database because tests migrate and truncate it.
+  The test command defaults to database doggo_test on localhost:5432 with user
+  watchemgo and password localdev. Create that separate database first. If your
+  local connection differs, export DATABASE_URL pointing to a disposable test
+  database before running the command; never use app or production data.
+  The command also supplies the dummy SESSION_SECRET=test value.
   Automated tests need no real OAuth, Slack, Discord, or SMTP credentials,
   and no Redis service. Frontend tests need no credentials or running backend.
   Run the opt-in mock API suite from backend_go/ with:
