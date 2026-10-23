@@ -11,10 +11,7 @@ func Enabled() bool { return os.Getenv("MOCK_MODE") == "true" }
 
 func Validate() error {
 	value := os.Getenv("MOCK_MODE")
-	if value == "" || value == "false" {
-		return nil
-	}
-	if value != "true" {
+	if value != "" && value != "true" && value != "false" {
 		return fmt.Errorf("MOCK_MODE must be true or false")
 	}
 	return nil
