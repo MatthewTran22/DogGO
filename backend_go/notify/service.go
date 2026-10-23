@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log"
+
+	"watchemgo/mockmode"
 )
 
 // AlertContext holds all the information needed to dispatch alerts across
@@ -140,6 +142,18 @@ func NewNotificationService(smtp Alerter, discord *DiscordAlerter, slack *SlackA
 // skipping any channels listed in completed (already sent on a prior attempt).
 // Returns the names of newly succeeded channels and a joined error for failures.
 func (s *NotificationService) dispatch(ctx context.Context, ac AlertContext, kind string, send func(channelAlerter, context.Context, AlertContext) error, completed map[string]bool) (succeeded []string, err error) {
+	if mockmode.Enabled() {
+		for _, channel := range []struct {
+			name    string
+			enabled bool
+		}{{"email", ac.NotifyEmail}, {"discord", ac.NotifyDiscord}, {"slack", ac.NotifySlack}} {
+			if channel.enabled && !completed[channel.name] {
+				log.Printf("MOCK ALERT channel=%s type=%s monitor=%q status=%q message=%q (no external delivery)", channel.name, kind, ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage)
+				succeeded = append(succeeded, channel.name)
+			}
+		}
+		return succeeded, nil
+	}
 	var errs []error
 	for _, a := range s.alerters {
 		if completed[a.Name()] {

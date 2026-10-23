@@ -4,6 +4,7 @@ import Logo from './Logo'
 import { DropdownMenu, MenuItem } from './DropdownMenu'
 import type { SessionUser } from '../types'
 import styles from './Header.module.css'
+import { useConfig } from '../api/hooks/useSession'
 
 type Props = {
   user?: SessionUser
@@ -13,6 +14,7 @@ type Props = {
 
 function Header({ user, onOpenSettings, onSignOut }: Props) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const config = useConfig()
 
   return (
     <header className={styles.header}>
@@ -20,6 +22,7 @@ function Header({ user, onOpenSettings, onSignOut }: Props) {
         <Logo />
       </Link>
       <Link to="/docs" className={styles.docsLink}>Docs</Link>
+      {config.data?.mock_mode === 'true' ? <span>Local demo · alerts in logs</span> : null}
       {user ? <div className={styles.pillWrapper}>
         <button
           type="button"

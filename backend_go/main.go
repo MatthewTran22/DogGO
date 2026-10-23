@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -26,12 +27,16 @@ import (
 	"watchemgo/encrypt"
 	"watchemgo/handlers"
 	"watchemgo/metrics"
+	"watchemgo/mockmode"
 	"watchemgo/notify"
 	"watchemgo/recovery"
 )
 
 func main() {
 	_ = godotenv.Load("../.env")
+	if err := mockmode.Validate(); err != nil {
+		log.Fatal(err)
+	}
 
 	auth.InitAuth()
 
@@ -58,14 +63,14 @@ func main() {
 	queries := sqlc.New(pool)
 
 	var discordClient *notify.DiscordClient
-	if discordToken := os.Getenv("DISCORD_BOT_TOKEN"); discordToken != "" {
+	if discordToken := os.Getenv("DISCORD_BOT_TOKEN"); discordToken != "" && !mockmode.Enabled() {
 		discordHTTP := notify.NewDiscordHTTP(discordToken)
 		discordClient = notify.NewDiscordClient(discordHTTP)
 		log.Println("Discord client configured")
 	}
 
 	var slackClient *notify.SlackClient
-	if slackID := os.Getenv("SLACK_CLIENT_ID"); slackID != "" {
+	if slackID := os.Getenv("SLACK_CLIENT_ID"); slackID != "" && !mockmode.Enabled() {
 		slackHTTP := notify.NewSlackHTTP()
 		slackClient = notify.NewSlackClient(slackHTTP)
 		log.Println("Slack client configured")
@@ -145,13 +150,18 @@ func main() {
 	mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", auth.RequireUser(slack.Uninstall))
 
 	// Auth routes
-	mux.HandleFunc("/auth/{provider}/callback", callbackHandler(pool, discord))
+	login := callbackHandler(pool, discord, &pgUserStore{pool: pool})
+	mux.HandleFunc("/auth/{provider}/callback", login)
+	registerMockRoutes(mux, login)
 	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
 	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
 
 	// CSRF protection — exempt heartbeat (uses Bearer auth, not session cookies)
 	// and OAuth callbacks (cross-site redirects from providers).
 	handler := auth.CSRFProtect(mux, "/api/heartbeat", "/auth/")
+	if mockmode.Enabled() {
+		handler = mockExternalAuthDisabled(handler)
+	}
 
 	srv := &http.Server{
 		Addr:           ":" + port,
@@ -364,23 +374,24 @@ func sessionUser(r *http.Request) (auth.SessionUser, bool) {
 	return auth.ParseSession(r)
 }
 
-func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.HandlerFunc {
-	store := &pgUserStore{pool: pool}
+func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store auth.UserStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		provider := r.PathValue("provider")
-
-		gothUser, err := gothic.CompleteUserAuth(w, withProvider(r, provider))
-		if err != nil {
-			log.Printf("oauth callback error: %v", err)
-			http.Error(w, "authentication failed", http.StatusInternalServerError)
-			return
-		}
-
-		// Check for an existing session — if the user is already logged in,
-		// this is an account-linking flow rather than a login/signup.
-		if sess, ok := sessionUser(r); ok {
-			handleLinkProvider(w, r, pool, discord, sess, gothUser)
-			return
+		var gothUser goth.User
+		if mockmode.Enabled() {
+			gothUser = goth.User{Provider: "google", UserID: "doggo-local-demo", Email: "demo@example.test", Name: "Local demo"}
+		} else {
+			var err error
+			gothUser, err = gothic.CompleteUserAuth(w, withProvider(r, r.PathValue("provider")))
+			if err != nil {
+				log.Printf("oauth callback error: %v", err)
+				http.Error(w, "authentication failed", http.StatusInternalServerError)
+				return
+			}
+			// An existing session makes this account linking rather than sign-in.
+			if sess, ok := sessionUser(r); ok {
+				handleLinkProvider(w, r, pool, discord, sess, gothUser)
+				return
+			}
 		}
 
 		dbUser, err := auth.UpsertUser(r.Context(), store, auth.OAuthIdentity{
@@ -396,7 +407,9 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.
 			return
 		}
 
-		storeOAuthTokens(r.Context(), pool, discord, dbUser.ID, gothUser)
+		if !mockmode.Enabled() {
+			storeOAuthTokens(r.Context(), pool, discord, dbUser.ID, gothUser)
+		}
 
 		// Use DB values for name/email (user may have edited them in settings).
 		// Fall back to OAuth values for new accounts where DB fields match OAuth.
@@ -413,6 +426,10 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler) http.
 			return
 		}
 
+		if mockmode.Enabled() {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
 	}
 }
@@ -517,8 +534,28 @@ func meHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func registerMockRoutes(mux *http.ServeMux, login http.HandlerFunc) {
+	if mockmode.Enabled() {
+		mux.HandleFunc("POST /api/mock/login", login)
+		log.Println("MOCK MODE: local demo login enabled; external authentication is disabled")
+	}
+}
+
+func mockExternalAuthDisabled(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (strings.HasPrefix(r.URL.Path, "/auth/") && !strings.HasSuffix(r.URL.Path, "/logout")) || strings.HasPrefix(r.URL.Path, "/api/slack/") || strings.HasPrefix(r.URL.Path, "/api/discord/") || (r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/user/providers/")) {
+			http.Error(w, "External account connections are disabled in mock mode; use email alerts to see delivery in the local alertworker logs.", http.StatusServiceUnavailable)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func configHandler(w http.ResponseWriter, _ *http.Request) {
 	cfg := map[string]string{}
+	if mockmode.Enabled() {
+		cfg["mock_mode"] = "true"
+	}
 	if id := os.Getenv("DISCORD_CLIENT_ID"); id != "" {
 		cfg["discord_client_id"] = id
 	}

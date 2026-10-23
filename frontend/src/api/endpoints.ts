@@ -41,6 +41,9 @@ export const deleteAccount = () =>
 
 // ── Linked OAuth providers ──────────────────────────────────────────────────
 
+export const signInToMock = () =>
+  apiFetch<void>('/api/mock/login', { method: 'POST', skipUnauthorizedRedirect: true })
+
 export const listProviders = () =>
   apiFetch<LinkedProvider[]>('/api/user/providers')
 

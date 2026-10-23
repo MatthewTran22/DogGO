@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strings"
+
+	"watchemgo/mockmode"
 )
 
 const csrfCookieName = "__Host-csrf_token"
@@ -18,9 +20,15 @@ const csrfTokenBytes = 32
 // cookie value. Paths in skipPrefixes are exempt (e.g., unauthenticated
 // endpoints that use Bearer tokens instead of session cookies).
 func CSRFProtect(next http.Handler, skipPrefixes ...string) http.Handler {
+	cookieName, secure := csrfCookieName, true
+	if mockmode.Enabled() {
+		// __Host- cookies require HTTPS. The isolated demo uses plain localhost
+		// HTTP, but still enforces the same double-submit CSRF check.
+		cookieName, secure = "doggo_mock_csrf_token", false
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Ensure CSRF cookie exists on every response.
-		cookie, err := r.Cookie(csrfCookieName)
+		cookie, err := r.Cookie(cookieName)
 		if err != nil || cookie.Value == "" {
 			token, genErr := generateCSRFToken()
 			if genErr != nil {
@@ -28,11 +36,11 @@ func CSRFProtect(next http.Handler, skipPrefixes ...string) http.Handler {
 				return
 			}
 			http.SetCookie(w, &http.Cookie{
-				Name:     csrfCookieName,
+				Name:     cookieName,
 				Value:    token,
 				Path:     "/",
 				HttpOnly: false, // JS must read this cookie
-				Secure:   true,
+				Secure:   secure,
 				SameSite: http.SameSiteStrictMode,
 			})
 			cookie = &http.Cookie{Value: token}
