@@ -160,7 +160,7 @@ func main() {
 	// and OAuth callbacks (cross-site redirects from providers).
 	handler := auth.CSRFProtect(mux, "/api/heartbeat", "/auth/")
 	if mockmode.Enabled() {
-		handler = mockmode.LocalOnly(mockExternalAuthDisabled(handler))
+		handler = mockExternalAuthDisabled(handler)
 	}
 
 	srv := &http.Server{

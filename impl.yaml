@@ -88,8 +88,8 @@ notes: |-
 
   Set MOCK_MODE=true in .env; no special build is needed. When MOCK_MODE
   is unset, empty or false, mock mode is disabled; existing .env files need no
-  changes. Mock mode accepts only localhost/loopback Host headers and is for
-  local evaluation. Compose uses its normal ports and network bindings.
+  changes. Mock mode is for local evaluation and does not restrict Host headers.
+  Compose uses its normal ports and network bindings.
   Local HTTP session/CSRF cookies retain CSRF checks, including demo sign-in.
   Normal mode keeps secure cookies and OAuth.
 
