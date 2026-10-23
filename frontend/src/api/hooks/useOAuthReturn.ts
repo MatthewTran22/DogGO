@@ -3,6 +3,13 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { queryKeys } from '../queryKeys'
 
+export type PendingMonitor = {
+  add?: boolean
+  editId?: string | null
+  name?: string
+  channel?: 'email' | 'discord' | 'slack' | 'google'
+}
+
 const PENDING_MONITOR_KEY = 'wemgo_pending_monitor'
 
 // Handles ?linked=<provider>, ?link_error=<reason>, ?return_to=<route>
@@ -62,16 +69,16 @@ export function useOAuthReturn() {
   }, [params, setParams, navigate, qc])
 }
 
-export function getPendingMonitor<T = unknown>(): T | null {
+export function getPendingMonitor(): PendingMonitor | null {
   try {
     const raw = sessionStorage.getItem(PENDING_MONITOR_KEY)
-    return raw ? (JSON.parse(raw) as T) : null
+    return raw ? (JSON.parse(raw) as PendingMonitor) : null
   } catch {
     return null
   }
 }
 
-export function setPendingMonitor(value: unknown) {
+export function setPendingMonitor(value: PendingMonitor) {
   try {
     sessionStorage.setItem(PENDING_MONITOR_KEY, JSON.stringify(value))
   } catch {

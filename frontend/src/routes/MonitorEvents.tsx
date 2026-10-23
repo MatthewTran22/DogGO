@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import Header from '../components/Header'
 import Button from '../components/Button'
+import { writeClipboard } from '../components/clipboard'
 import { FormError } from '../components/Field'
 import CoverageGapNotice from '../components/CoverageGapNotice'
 import StatusBadge from '../components/StatusBadge'
@@ -13,7 +14,7 @@ import {
   useSetPublicAccess,
 } from '../api/hooks/useMonitorPage'
 import { useMe } from '../api/hooks/useSession'
-import { ApiError } from '../api/client'
+import { ApiError, apiErrorMessage } from '../api/client'
 import { absolutePublicUrl } from './publicUrl'
 import styles from './MonitorEvents.module.css'
 
@@ -25,30 +26,6 @@ function formatTimestamp(value: string | null) {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date)
-}
-
-async function writeClipboard(text: string) {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // Fall back for browsers that expose the async API but deny it.
-  }
-
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.setAttribute('readonly', '')
-  textarea.style.position = 'fixed'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.select()
-  try {
-    return document.execCommand('copy')
-  } finally {
-    textarea.remove()
-  }
 }
 
 function MonitorEvents() {
@@ -99,11 +76,7 @@ function MonitorEvents() {
   }
 
   const accessError =
-    setPublicAccess.error instanceof ApiError
-      ? setPublicAccess.error.message
-      : setPublicAccess.error
-        ? 'Could not update public access.'
-        : undefined
+    apiErrorMessage(setPublicAccess.error, 'Could not update public access.')
 
   return (
     <div className={styles.page}>

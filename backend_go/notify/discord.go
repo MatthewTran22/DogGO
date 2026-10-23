@@ -73,6 +73,29 @@ func (d *DiscordHTTP) readError(resp *http.Response) error {
 	return fmt.Errorf("discord API error (status %d): %s", resp.StatusCode, string(body))
 }
 
+// doJSON owns response cleanup and decoding. Payload construction and auth
+// stay at the call site; only user-token 401s can trigger OAuth refresh.
+func (d *DiscordHTTP) doJSON(req *http.Request, result any, maxBytes int64) error {
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnauthorized && strings.HasPrefix(req.Header.Get("Authorization"), "Bearer ") {
+		return ErrDiscordUnauthorized
+	}
+	if resp.StatusCode != http.StatusOK {
+		return d.readError(resp)
+	}
+	if result == nil {
+		return nil
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBytes)).Decode(result); err != nil {
+		return fmt.Errorf("failed to decode Discord response: %w", err)
+	}
+	return nil
+}
+
 // ── DiscordAlerter ──────────────────────────────────────────────────────────
 
 // DiscordAlerter sends alert notifications via the Discord Bot API.
@@ -191,21 +214,11 @@ func (d *DiscordAlerter) createDMChannel(ctx context.Context, userID string) (st
 	}
 	d.setHeaders(req)
 
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("discord DM create request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", d.readError(resp)
-	}
-
 	var result struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return "", fmt.Errorf("failed to decode DM channel response: %w", err)
+	if err := d.doJSON(req, &result, 1<<20); err != nil {
+		return "", fmt.Errorf("discord DM create request failed: %w", err)
 	}
 	return result.ID, nil
 }
@@ -244,14 +257,8 @@ func (d *DiscordAlerter) sendMessage(ctx context.Context, channelID, content str
 	}
 	d.setHeaders(req)
 
-	resp, err := d.client.Do(req)
-	if err != nil {
+	if err := d.doJSON(req, nil, 0); err != nil {
 		return fmt.Errorf("discord send message failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return d.readError(resp)
 	}
 	return nil
 }
@@ -395,19 +402,9 @@ func (c *DiscordClient) fetchGuilds(ctx context.Context) ([]Guild, error) {
 	}
 	c.setHeaders(req)
 
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("discord guilds request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, c.readError(resp)
-	}
-
 	var guilds []Guild
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&guilds); err != nil {
-		return nil, fmt.Errorf("failed to decode guilds response: %w", err)
+	if err := c.doJSON(req, &guilds, 5<<20); err != nil {
+		return nil, fmt.Errorf("discord guilds request failed: %w", err)
 	}
 	return guilds, nil
 }
@@ -424,19 +421,9 @@ func (c *DiscordClient) fetchGuildChannels(ctx context.Context, guildID string) 
 	}
 	c.setHeaders(req)
 
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("discord guild channels request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, c.readError(resp)
-	}
-
 	var channels []Channel
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&channels); err != nil {
-		return nil, fmt.Errorf("failed to decode channels response: %w", err)
+	if err := c.doJSON(req, &channels, 5<<20); err != nil {
+		return nil, fmt.Errorf("discord guild channels request failed: %w", err)
 	}
 	return channels, nil
 }
@@ -480,22 +467,9 @@ func (c *DiscordClient) ListUserGuilds(ctx context.Context, accessToken string) 
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("discord user guilds request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, ErrDiscordUnauthorized
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, c.readError(resp)
-	}
-
 	var guilds []Guild
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&guilds); err != nil {
-		return nil, fmt.Errorf("failed to decode user guilds response: %w", err)
+	if err := c.doJSON(req, &guilds, 5<<20); err != nil {
+		return nil, fmt.Errorf("discord user guilds request failed: %w", err)
 	}
 	return guilds, nil
 }
@@ -524,19 +498,9 @@ func (d *DiscordHTTP) RefreshToken(ctx context.Context, refreshToken, clientID, 
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("discord token refresh request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, d.readError(resp)
-	}
-
 	var tokens TokenResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tokens); err != nil {
-		return nil, fmt.Errorf("failed to decode token refresh response: %w", err)
+	if err := d.doJSON(req, &tokens, 1<<20); err != nil {
+		return nil, fmt.Errorf("discord token refresh request failed: %w", err)
 	}
 	return &tokens, nil
 }

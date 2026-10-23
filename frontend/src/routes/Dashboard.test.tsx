@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, waitFor, within } from '@testing-library/react'
 import Dashboard from './Dashboard'
 import * as endpoints from '../api/endpoints'
 import { ApiError } from '../api/client'
+import { getPendingMonitor, setPendingMonitor } from '../api/hooks/useOAuthReturn'
 import { createRouterWrapper } from '../test/queryWrapper'
 import type { Monitor, SessionUser, ListServersResponse } from '../types'
 
@@ -157,4 +158,59 @@ it('describes separate gaps as uncertain coverage while preserving monitor statu
   expect(within(card).queryByRole('status')).not.toBeInTheDocument()
   expect(within(getByRole('link', { name: 'View long-interval monitor' })).getByText('Active')).toBeInTheDocument()
   expect(queryByText(/was unavailable from/)).not.toBeInTheDocument()
+})
+
+describe('OAuth modal restoration', () => {
+  function renderReturn(state: { reopenMonitor?: boolean; openSettings?: string; linkError?: string }) {
+    vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
+    vi.spyOn(endpoints, 'listProviders').mockResolvedValue([])
+    const { wrapper: Wrapper } = createRouterWrapper([{ pathname: '/dashboard', state }])
+    return render(<Wrapper><Dashboard /></Wrapper>)
+  }
+
+  it('restores an edit channel after the monitor list arrives', async () => {
+    setPendingMonitor({ add: false, editId: 'm1', name: 'web-server', channel: 'discord' })
+    let resolveList!: (value: ListServersResponse) => void
+    vi.spyOn(endpoints, 'listServers').mockReturnValue(new Promise((resolve) => { resolveList = resolve }))
+    const { findByText, findByLabelText, queryByText } = renderReturn({ reopenMonitor: true })
+    await findByText('Your Services')
+    expect(getPendingMonitor()?.editId).toBe('m1')
+    expect(queryByText('Add Service')).not.toBeInTheDocument()
+    resolveList({ ...emptyList(), servers: [monitor], total: 1, monitor_count: 1 })
+    expect(await findByLabelText('Discord')).toBeChecked()
+    expect(await findByLabelText('Service Name')).toHaveValue('web-server')
+    expect(getPendingMonitor()).toBeNull()
+  })
+
+  it('clears an add-flow error and draft after closing', async () => {
+    setPendingMonitor({ add: true, name: 'saved draft', channel: 'google' })
+    vi.spyOn(endpoints, 'listServers').mockResolvedValue(emptyList())
+    const { findByLabelText, getByRole, getByText, queryByText } = renderReturn({ reopenMonitor: true, linkError: 'provider_taken' })
+    expect(await findByLabelText('Service Name')).toHaveValue('saved draft')
+    expect(getByText('That account is already linked to a different user.')).toBeInTheDocument()
+    fireEvent.click(getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(getByRole('button', { name: /Add Service/i }))
+    expect(await findByLabelText('Service Name')).toHaveValue('')
+    expect(queryByText('That account is already linked to a different user.')).not.toBeInTheDocument()
+  })
+
+  it('falls back to a fresh add form if the pending monitor is missing', async () => {
+    setPendingMonitor({ editId: 'missing', name: 'old name', channel: 'discord' })
+    vi.spyOn(endpoints, 'listServers').mockResolvedValue(emptyList())
+    const { findByText, findByLabelText } = renderReturn({ reopenMonitor: true })
+    expect(await findByText('Add Service')).toBeInTheDocument()
+    expect(await findByLabelText('Service Name')).toHaveValue('')
+    expect(getPendingMonitor()).toBeNull()
+  })
+
+  it('keeps settings errors out of a subsequently opened add form', async () => {
+    sessionStorage.clear()
+    vi.spyOn(endpoints, 'listServers').mockResolvedValue(emptyList())
+    const { findByText, getByRole, findByLabelText, queryByText } = renderReturn({ openSettings: 'accounts', linkError: 'provider_taken' })
+    expect(await findByText('That account is already linked to a different user.')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.click(getByRole('button', { name: /Add Service/i }))
+    expect(await findByLabelText('Service Name')).toHaveValue('')
+    expect(queryByText('That account is already linked to a different user.')).not.toBeInTheDocument()
+  })
 })

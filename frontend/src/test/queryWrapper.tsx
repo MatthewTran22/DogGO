@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
-import type { ReactNode } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 
 export function createQueryWrapper() {
   const qc = new QueryClient({
@@ -15,7 +15,7 @@ export function createQueryWrapper() {
   return { wrapper: Wrapper, qc }
 }
 
-export function createRouterWrapper(initialEntries: string[] = ['/']) {
+export function createRouterWrapper(initialEntries: ComponentProps<typeof MemoryRouter>['initialEntries'] = ['/']) {
   const qc = new QueryClient({
     defaultOptions: {
       queries: { retry: false, retryDelay: 0 },

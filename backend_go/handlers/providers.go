@@ -55,15 +55,8 @@ var validProviders = map[string]bool{
 // List returns the providers linked to the authenticated user.
 // GET /api/user/providers
 func (h *ProviderHandler) List(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	_, userID, ok := accountUser(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -74,10 +67,7 @@ func (h *ProviderHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(providers); err != nil {
-		log.Printf("ProviderHandler.List: failed to write response: %v", err)
-	}
+	writeJSON(w, http.StatusOK, providers)
 }
 
 // Unlink removes a provider from the authenticated user's account.
@@ -194,15 +184,8 @@ func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 // GetProfile returns the authenticated user's profile (name, email).
 // GET /api/user
 func (h *ProviderHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	_, userID, ok := accountUser(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -213,27 +196,17 @@ func (h *ProviderHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{
+	writeJSON(w, http.StatusOK, map[string]string{
 		"name":  dbUser.Name.String,
 		"email": dbUser.Email,
-	}); err != nil {
-		log.Printf("ProviderHandler.GetProfile: failed to write response: %v", err)
-	}
+	})
 }
 
 // UpdateProfile updates the authenticated user's name and email.
 // PUT /api/user
 func (h *ProviderHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	user, userID, ok := accountUser(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -295,28 +268,18 @@ func (h *ProviderHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{
+	writeJSON(w, http.StatusOK, map[string]string{
 		"name":  updated.Name.String,
 		"email": updated.Email,
-	}); err != nil {
-		log.Printf("ProviderHandler.UpdateProfile: failed to write response: %v", err)
-	}
+	})
 }
 
 // DeleteAccount permanently deletes the authenticated user's account.
 // All monitors, providers, and slack installations are cascade-deleted by the DB.
 // DELETE /api/user
 func (h *ProviderHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	_, userID, ok := accountUser(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -335,4 +298,20 @@ func (h *ProviderHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) 
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// Account endpoints retain their existing 500 response for malformed stored IDs.
+// Monitor endpoints use userID, which treats the same case as a 401.
+func accountUser(w http.ResponseWriter, r *http.Request) (auth.SessionUser, uuid.UUID, bool) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		http.Error(w, "not authenticated", http.StatusUnauthorized)
+		return user, uuid.Nil, false
+	}
+	id, err := uuid.Parse(user.UserID)
+	if err != nil {
+		http.Error(w, "invalid user id", http.StatusInternalServerError)
+		return user, uuid.Nil, false
+	}
+	return user, id, true
 }

@@ -691,3 +691,48 @@ func TestDiscordAlerter_CustomAlertCannotPing(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscordUnauthorizedOnlyRefreshesUserTokens(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	h := NewDiscordHTTP("bot-token")
+	h.SetBaseURL(server.URL)
+	c := NewDiscordClient(h)
+	_, err := c.fetchGuilds(context.Background())
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrDiscordUnauthorized)
+	_, err = c.ListUserGuilds(context.Background(), "")
+	assert.ErrorIs(t, err, ErrDiscordUnauthorized, "an empty user token must not switch to bot auth")
+	_, err = h.RefreshToken(context.Background(), "refresh", "id", "secret")
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrDiscordUnauthorized)
+}
+
+func TestDiscordResponseBodyLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		limit  int
+		suffix string
+	}{
+		{"guilds", 5 << 20, "[]"},
+		{"dm", 1 << 20, `{"id":"123"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(strings.Repeat(" ", tc.limit) + tc.suffix))
+			}))
+			defer server.Close()
+			h := NewDiscordHTTP("token")
+			h.SetBaseURL(server.URL)
+			var err error
+			if tc.name == "guilds" {
+				_, err = NewDiscordClient(h).fetchGuilds(context.Background())
+			} else {
+				_, err = NewDiscordAlerter(h).createDMChannel(context.Background(), "123")
+			}
+			require.Error(t, err, "valid JSON beyond the response limit must not be read")
+		})
+	}
+}

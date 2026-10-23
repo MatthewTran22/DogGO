@@ -1,7 +1,7 @@
 import type { ChangeEvent } from 'react'
 import styles from './ChannelCheckboxes.module.css'
 
-type Channels = {
+export type Channels = {
   email: boolean
   discord: boolean
   slack: boolean

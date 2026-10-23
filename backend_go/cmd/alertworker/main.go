@@ -151,14 +151,20 @@ func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier,
 		return
 	}
 
-	ac := notify.NewAlertContext(info)
-
-	// Unlike every other AlertContext field, the service-reported text comes
-	// from the alert row rather than the monitor's notification config — it is
-	// per-alert data, captured from the heartbeat that raised it. Empty for
-	// down/recovery, where both columns are NULL.
-	ac.ServiceMessage = alert.ServiceMessage.String
-	ac.ServiceStatus = alert.ServiceStatus.String
+	ac := notify.AlertContext{
+		MonitorName:      info.MonitorName,
+		Email:            info.Email,
+		NotifyEmail:      info.NotifyEmail,
+		NotifyDiscord:    info.NotifyDiscord,
+		DiscordChannelID: info.DiscordChannelID.String,
+		DiscordUserID:    info.DiscordUserID.String,
+		NotifySlack:      info.NotifySlack,
+		SlackChannelID:   info.SlackChannelID.String,
+		SlackBotToken:    info.SlackBotToken.String,
+		// Service-reported text belongs to this alert, not the monitor config.
+		ServiceMessage: alert.ServiceMessage.String,
+		ServiceStatus:  alert.ServiceStatus.String,
+	}
 
 	// Build set of channels already sent on prior attempts so we don't
 	// re-send to them (prevents duplicate notifications on retry).

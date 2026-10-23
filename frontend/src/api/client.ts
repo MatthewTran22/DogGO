@@ -19,6 +19,10 @@ export class ApiError extends Error {
   }
 }
 
+export function apiErrorMessage(error: unknown, fallback: string): string | undefined {
+  return error instanceof ApiError ? error.message : error ? fallback : undefined
+}
+
 // Custom event the router listens for to redirect on 401.
 export const UNAUTHORIZED_EVENT = 'watchemgo:unauthorized'
 

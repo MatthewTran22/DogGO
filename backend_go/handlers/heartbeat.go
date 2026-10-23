@@ -57,14 +57,12 @@ func (s ServiceMonitorMSG) reported() bool {
 type HeartbeatQuerier interface {
 	GetMonitorStatusByAPIKey(ctx context.Context, apiKey uuid.UUID) (string, error)
 	RecordHeartbeat(ctx context.Context, arg sqlc.RecordHeartbeatParams) (sqlc.RecordHeartbeatRow, error)
-	InsertMonitorEvent(ctx context.Context, arg sqlc.InsertMonitorEventParams) error
-	EnqueueAlert(ctx context.Context, arg sqlc.EnqueueAlertParams) (sqlc.AlertQueue, error)
 }
 
 // HeartbeatHandler holds dependencies for the heartbeat endpoint.
 type HeartbeatHandler struct {
 	Queries   HeartbeatQuerier
-	Pool      TxBeginner    // nil-safe: if nil, service-message writes run without a transaction (tests).
+	Pool      TxBeginner    // Required for atomic service-message event and alert writes.
 	MaxJitter time.Duration // Maximum random delay before DB write to spread thundering-herd bursts. Zero disables jitter.
 }
 
@@ -188,12 +186,7 @@ func (h *HeartbeatHandler) recordServiceMessage(monitorID uuid.UUID, svcMsg Serv
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	var err error
-	if h.Pool != nil {
-		err = h.recordServiceMessageInTx(ctx, monitorID, svcMsg)
-	} else {
-		err = writeServiceMessage(ctx, h.Queries, monitorID, svcMsg)
-	}
+	err := h.recordServiceMessageInTx(ctx, monitorID, svcMsg)
 	if err != nil {
 		log.Printf("ERROR heartbeat: failed to record %s event and alert for monitor %s — both rolled back: %v", sqlc.MonitorEventCustom, monitorID, err)
 		metrics.MonitorEventInsertFailedTotal.WithLabelValues(sqlc.MonitorEventCustom).Inc()
@@ -208,15 +201,7 @@ func (h *HeartbeatHandler) recordServiceMessageInTx(ctx context.Context, monitor
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	if err := writeServiceMessage(ctx, sqlc.New(tx), monitorID, svcMsg); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-// writeServiceMessage inserts the 'custom' event and enqueues the 'custom'
-// alert on q, which is either a transaction-bound *sqlc.Queries or a mock.
-func writeServiceMessage(ctx context.Context, q HeartbeatQuerier, monitorID uuid.UUID, svcMsg ServiceMonitorMSG) error {
+	q := sqlc.New(tx)
 	msg, status := nullableText(svcMsg.Message), nullableText(svcMsg.Status)
 	if err := q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
 		MonitorID:      monitorID,
@@ -226,13 +211,16 @@ func writeServiceMessage(ctx context.Context, q HeartbeatQuerier, monitorID uuid
 	}); err != nil {
 		return err
 	}
-	_, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
+	_, err = q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
 		MonitorID:      monitorID,
 		AlertType:      sqlc.AlertTypeCustom,
 		ServiceMessage: msg,
 		ServiceStatus:  status,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // decodeServiceMessage reads the optional ServiceMonitorMSG body. The body is

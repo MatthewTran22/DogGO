@@ -3,7 +3,7 @@ import Modal, { ModalActions } from '../Modal'
 import Button from '../Button'
 import { Field, FormError, TextInput } from '../Field'
 import { useDeleteServer } from '../../api/hooks/useServers'
-import { ApiError } from '../../api/client'
+import { apiErrorMessage } from '../../api/client'
 import type { Monitor } from '../../types'
 import styles from './ResultModal.module.css'
 
@@ -25,11 +25,7 @@ function DeleteServiceModal({ open, onClose, service }: Props) {
   }
 
   const submitError =
-    del.error instanceof ApiError
-      ? del.error.message
-      : del.error
-        ? 'Failed to delete service.'
-        : undefined
+    apiErrorMessage(del.error, 'Failed to delete service.')
 
   return (
     <Modal open={open} onClose={onClose} title="Delete Service" titleTone="danger">

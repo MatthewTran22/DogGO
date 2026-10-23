@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import Button from './Button'
+import { writeClipboard } from './clipboard'
 import styles from './CodeBlock.module.css'
 
 type Props = {
@@ -20,11 +21,10 @@ function CodeBlock({
   const text = value ?? (typeof children === 'string' ? children : '')
 
   async function onCopy() {
-    try {
-      await navigator.clipboard.writeText(text)
+    if (await writeClipboard(text)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    } catch {
+    } else {
       setCopied(false)
     }
   }

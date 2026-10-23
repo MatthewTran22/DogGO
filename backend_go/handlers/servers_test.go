@@ -185,7 +185,7 @@ func TestCreate_Success(t *testing.T) {
 			return want, nil
 		},
 	}
-	h := &ServerHandler{Queries: mock}
+	h := &ServerHandler{Queries: mock, Pool: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := httptest.NewRecorder()
@@ -260,7 +260,7 @@ func TestCreate_TrimsWhitespace(t *testing.T) {
 			return want, nil
 		},
 	}
-	h := &ServerHandler{Queries: mock}
+	h := &ServerHandler{Queries: mock, Pool: mock}
 
 	body := serverRequest{Name: "  prod-api  ", IntervalSec: 60, GracePeriod: 3}
 	req := authReq(http.MethodPost, "/api/servers", body)
@@ -277,7 +277,7 @@ func TestCreate_DBError(t *testing.T) {
 			return sqlc.Monitor{}, fmt.Errorf("connection refused")
 		},
 	}
-	h := &ServerHandler{Queries: mock}
+	h := &ServerHandler{Queries: mock, Pool: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := httptest.NewRecorder()
@@ -315,34 +315,69 @@ func limitCheckRow(limit int32, limitValid bool, count int32) *mockRow {
 }
 
 // createMonitorRow returns a mockRow that scans CreateMonitor results.
-func createMonitorRow() *mockRow {
+func createMonitorRow(m sqlc.Monitor) *mockRow {
 	return &mockRow{scanFn: func(dest ...any) error {
-		*dest[0].(*uuid.UUID) = uuid.New()                    // id
-		*dest[1].(*uuid.UUID) = uuid.New()                    // api_key
-		*dest[2].(*uuid.UUID) = testUserID                    // user_id
-		*dest[3].(*string) = "prod-api"                       // name
-		*dest[4].(*int32) = 60                                // interval_sec
-		*dest[5].(*int32) = 3                                 // grace_period
-		*dest[6].(*string) = "pending"                        // status
-		*dest[7].(*pgtype.Timestamptz) = pgtype.Timestamptz{} // last_ping_at
-		*dest[8].(*time.Time) = time.Now()                    // created_at
-		*dest[9].(*bool) = true                               // notify_email
-		*dest[10].(*bool) = false                             // notify_discord
-		*dest[11].(*pgtype.Text) = pgtype.Text{}              // discord_channel_id
-		*dest[12].(*bool) = false                             // notify_slack
-		*dest[13].(*pgtype.Text) = pgtype.Text{}              // slack_channel_id
-		*dest[14].(*pgtype.Text) = pgtype.Text{}              // slack_workspace_id
+		*dest[0].(*uuid.UUID) = m.ID
+		*dest[1].(*uuid.UUID) = m.ApiKey
+		*dest[2].(*uuid.UUID) = m.UserID
+		*dest[3].(*string) = m.Name
+		*dest[4].(*int32) = m.IntervalSec
+		*dest[5].(*int32) = m.GracePeriod
+		*dest[6].(*string) = m.Status
+		*dest[7].(*pgtype.Timestamptz) = m.LastPingAt
+		*dest[8].(*time.Time) = m.CreatedAt
+		*dest[9].(*bool) = m.NotifyEmail
+		*dest[10].(*bool) = m.NotifyDiscord
+		*dest[11].(*pgtype.Text) = m.DiscordChannelID
+		*dest[12].(*bool) = m.NotifySlack
+		*dest[13].(*pgtype.Text) = m.SlackChannelID
+		*dest[14].(*pgtype.Text) = m.SlackWorkspaceID
+		*dest[15].(*pgtype.Timestamptz) = m.TriggerAt
+		*dest[16].(*bool) = m.IsPublic
+		*dest[17].(*pgtype.Timestamptz) = m.MonitoringGapStartedAt
+		*dest[18].(*pgtype.Timestamptz) = m.MonitoringGapEndedAt
 		return nil
 	}}
+}
+
+// Keep typed fixtures and assertions while exercising the real sqlc transaction path.
+func (m *mockQuerier) Begin(context.Context) (pgx.Tx, error) {
+	return &mockTx{queryRowWithArgsFn: func(ctx context.Context, query string, args []any) pgx.Row {
+		return &mockRow{scanFn: func(dest ...any) error {
+			switch {
+			case strings.HasPrefix(query, "-- name: CheckMonitorLimit "):
+				row, err := m.CheckMonitorLimit(ctx, args[0].(uuid.UUID))
+				if err != nil {
+					return err
+				}
+				return limitCheckRow(row.MonitorLimit.Int32, row.MonitorLimit.Valid, row.MonitorCount).Scan(dest...)
+			case strings.HasPrefix(query, "-- name: CreateMonitor "):
+				row, err := m.CreateMonitor(ctx, sqlc.CreateMonitorParams{
+					UserID: args[0].(uuid.UUID), Name: args[1].(string),
+					IntervalSec: args[2].(int32), GracePeriod: args[3].(int32),
+					NotifyEmail: args[4].(bool), NotifyDiscord: args[5].(bool),
+					DiscordChannelID: args[6].(pgtype.Text), NotifySlack: args[7].(bool),
+					SlackChannelID: args[8].(pgtype.Text), SlackWorkspaceID: args[9].(pgtype.Text),
+				})
+				if err != nil {
+					return err
+				}
+				return createMonitorRow(row).Scan(dest...)
+			default:
+				return fmt.Errorf("unexpected transaction query: %s", query)
+			}
+		}}
+	}}, nil
 }
 
 // mockTx satisfies pgx.Tx for test purposes. Only Commit, Rollback, and
 // QueryRow are implemented; other promoted methods panic if called (test bug).
 type mockTx struct {
-	pgx.Tx     // embed to satisfy interface; unused methods panic
-	calls      int
-	queryRowFn func(call int) pgx.Row
-	commitFn   func() error // nil = success
+	pgx.Tx             // embed to satisfy interface; unused methods panic
+	calls              int
+	queryRowFn         func(call int) pgx.Row
+	queryRowWithArgsFn func(context.Context, string, []any) pgx.Row
+	commitFn           func() error // nil = success
 }
 
 func (m *mockTx) Commit(_ context.Context) error {
@@ -352,7 +387,10 @@ func (m *mockTx) Commit(_ context.Context) error {
 	return nil
 }
 func (m *mockTx) Rollback(_ context.Context) error { return nil }
-func (m *mockTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
+func (m *mockTx) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	if m.queryRowWithArgsFn != nil {
+		return m.queryRowWithArgsFn(ctx, query, args)
+	}
 	m.calls++
 	return m.queryRowFn(m.calls)
 }
@@ -375,7 +413,7 @@ func TestCreate_UnderLimit(t *testing.T) {
 			return want, nil
 		},
 	}
-	h := &ServerHandler{Queries: mock}
+	h := &ServerHandler{Queries: mock, Pool: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := httptest.NewRecorder()
@@ -388,7 +426,7 @@ func TestCreate_AtLimit(t *testing.T) {
 	mock := &mockQuerier{
 		checkMonitorLimitFn: limitedUser(5, 5),
 	}
-	h := &ServerHandler{Queries: mock}
+	h := &ServerHandler{Queries: mock, Pool: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := httptest.NewRecorder()
@@ -402,7 +440,7 @@ func TestCreate_OverLimit(t *testing.T) {
 	mock := &mockQuerier{
 		checkMonitorLimitFn: limitedUser(5, 7),
 	}
-	h := &ServerHandler{Queries: mock}
+	h := &ServerHandler{Queries: mock, Pool: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := httptest.NewRecorder()
@@ -420,7 +458,7 @@ func TestCreate_UnlimitedUser(t *testing.T) {
 			return want, nil
 		},
 	}
-	h := &ServerHandler{Queries: mock}
+	h := &ServerHandler{Queries: mock, Pool: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := httptest.NewRecorder()
@@ -435,7 +473,7 @@ func TestCreate_LimitCheckDBError(t *testing.T) {
 			return sqlc.CheckMonitorLimitRow{}, fmt.Errorf("connection refused")
 		},
 	}
-	h := &ServerHandler{Queries: mock}
+	h := &ServerHandler{Queries: mock, Pool: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := httptest.NewRecorder()
@@ -449,7 +487,7 @@ func TestCreate_ZeroLimit(t *testing.T) {
 	mock := &mockQuerier{
 		checkMonitorLimitFn: limitedUser(0, 0),
 	}
-	h := &ServerHandler{Queries: mock}
+	h := &ServerHandler{Queries: mock, Pool: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := httptest.NewRecorder()
@@ -467,7 +505,7 @@ func TestCreate_TxPath_Success(t *testing.T) {
 		case 1:
 			return limitCheckRow(5, true, 2)
 		case 2:
-			return createMonitorRow()
+			return createMonitorRow(sampleMonitor(testUserID))
 		default:
 			t.Fatalf("unexpected QueryRow call %d", call)
 			return nil
@@ -525,7 +563,7 @@ func TestCreate_TxPath_CommitError(t *testing.T) {
 			case 1:
 				return limitCheckRow(5, true, 2)
 			case 2:
-				return createMonitorRow()
+				return createMonitorRow(sampleMonitor(testUserID))
 			default:
 				t.Fatalf("unexpected QueryRow call %d", call)
 				return nil
@@ -701,18 +739,27 @@ func TestList_SortDispatch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			called := ""
+			row := sampleCreatedRow(testUserID, 1)
+			row.Status = "active"
+			row.TriggerAt = pgtype.Timestamptz{Time: time.Now().Add(-time.Hour), Valid: true}
+			row.MonitoringGapStartedAt = row.TriggerAt
+			row.LastPingAt = row.TriggerAt
+			row.SlackWorkspaceName = pgtype.Text{String: "Operations", Valid: true}
+			row.SlackWorkspaceID = pgtype.Text{String: "T123", Valid: true}
+			row.SlackChannelID = pgtype.Text{String: "C123", Valid: true}
+			row.NotifySlack = true
 			mock := &mockQuerier{
 				listByCreatedFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDByCreatedParams) ([]sqlc.ListMonitorsByUserIDByCreatedRow, error) {
 					called = "created"
-					return []sqlc.ListMonitorsByUserIDByCreatedRow{}, nil
+					return []sqlc.ListMonitorsByUserIDByCreatedRow{sqlc.ListMonitorsByUserIDByCreatedRow(row)}, nil
 				},
 				listByNameFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDByNameParams) ([]sqlc.ListMonitorsByUserIDByNameRow, error) {
 					called = "name"
-					return []sqlc.ListMonitorsByUserIDByNameRow{}, nil
+					return []sqlc.ListMonitorsByUserIDByNameRow{sqlc.ListMonitorsByUserIDByNameRow(row)}, nil
 				},
 				listByStatusFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDByStatusParams) ([]sqlc.ListMonitorsByUserIDByStatusRow, error) {
 					called = "status"
-					return []sqlc.ListMonitorsByUserIDByStatusRow{}, nil
+					return []sqlc.ListMonitorsByUserIDByStatusRow{sqlc.ListMonitorsByUserIDByStatusRow(row)}, nil
 				},
 			}
 			h := &ServerHandler{Queries: mock}
@@ -727,6 +774,26 @@ func TestList_SortDispatch(t *testing.T) {
 
 			assert.Equal(t, http.StatusOK, rec.Code)
 			assert.Equal(t, tt.wantSort, called, "expected %s query to be called", tt.wantSort)
+			var body struct {
+				Servers []map[string]any `json:"servers"`
+				Total   int64            `json:"total"`
+			}
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Len(t, body.Servers, 1)
+			got := body.Servers[0]
+			assert.Equal(t, int64(1), body.Total)
+			assert.Equal(t, row.ID.String(), got["id"])
+			assert.Equal(t, testUserID.String(), got["user_id"])
+			assert.Equal(t, "test-server", got["name"])
+			assert.Equal(t, "unknown", got["status"])
+			assert.NotNil(t, got["last_ping_at"])
+			assert.NotNil(t, got["monitoring_gap_started_at"])
+			assert.Nil(t, got["monitoring_gap_ended_at"])
+			assert.Equal(t, "Operations", got["slack_workspace_name"])
+			assert.Equal(t, "T123", got["slack_workspace_id"])
+			assert.Equal(t, "C123", got["slack_channel_id"])
+			assert.Equal(t, true, got["notify_slack"])
+			assert.NotContains(t, got, "api_key")
 		})
 	}
 }
@@ -1412,7 +1479,7 @@ func TestCreate_NotifyEmail_FromChannels(t *testing.T) {
 					return want, nil
 				},
 			}
-			h := &ServerHandler{Queries: mock}
+			h := &ServerHandler{Queries: mock, Pool: mock}
 
 			body := serverRequest{
 				Name:           "test",

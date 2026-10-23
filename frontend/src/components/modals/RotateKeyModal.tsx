@@ -4,7 +4,7 @@ import Button from '../Button'
 import CodeBlock from '../CodeBlock'
 import { Field, FormError } from '../Field'
 import { useRotateApiKey } from '../../api/hooks/useServers'
-import { ApiError } from '../../api/client'
+import { apiErrorMessage } from '../../api/client'
 import type { Monitor } from '../../types'
 import styles from './ResultModal.module.css'
 
@@ -37,11 +37,7 @@ function RotateKeyModal({ open, onClose, service }: Props) {
   }
 
   const submitError =
-    rotate.error instanceof ApiError
-      ? rotate.error.message
-      : rotate.error
-        ? 'Failed to rotate key.'
-        : undefined
+    apiErrorMessage(rotate.error, 'Failed to rotate key.')
 
   return (
     <Modal

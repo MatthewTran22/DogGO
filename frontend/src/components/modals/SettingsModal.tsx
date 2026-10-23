@@ -6,7 +6,7 @@ import ProviderIcon from '../ProviderIcon'
 import UnlinkConfirmModal from './UnlinkConfirmModal'
 import { useUserProfile, useUpdateProfile, useDeleteAccount } from '../../api/hooks/useUser'
 import { useProviders, useUnlinkProvider } from '../../api/hooks/useProviders'
-import { ApiError } from '../../api/client'
+import { apiErrorMessage } from '../../api/client'
 import type { Provider } from '../../types'
 import styles from './SettingsModal.module.css'
 
@@ -80,25 +80,13 @@ function SettingsModal({
   }
 
   const profileError =
-    updateProfile.error instanceof ApiError
-      ? updateProfile.error.message
-      : updateProfile.error
-        ? 'Failed to save profile.'
-        : undefined
+    apiErrorMessage(updateProfile.error, 'Failed to save profile.')
 
   const deleteError =
-    deleteAccount.error instanceof ApiError
-      ? deleteAccount.error.message
-      : deleteAccount.error
-        ? 'Failed to delete account.'
-        : undefined
+    apiErrorMessage(deleteAccount.error, 'Failed to delete account.')
 
   const unlinkError =
-    unlinkProvider.error instanceof ApiError
-      ? unlinkProvider.error.message
-      : unlinkProvider.error
-        ? 'Failed to disconnect provider.'
-        : undefined
+    apiErrorMessage(unlinkProvider.error, 'Failed to disconnect provider.')
 
   const accountsLinkError =
     linkError === 'provider_taken'

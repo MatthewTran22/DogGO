@@ -663,3 +663,30 @@ func TestDeleteAccount_DBError(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
+
+// Malformed stored session IDs are server errors on account endpoints.
+func TestProviderHandlers_InvalidSession(t *testing.T) {
+	h := &ProviderHandler{}
+	for name, handler := range map[string]http.HandlerFunc{
+		"list": h.List, "profile": h.GetProfile, "update": h.UpdateProfile, "delete": h.DeleteAccount, "unlink": h.Unlink,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/api/user", nil)
+			r = r.WithContext(auth.ContextWithUser(r.Context(), auth.SessionUser{UserID: "bad-id"}))
+			r.SetPathValue("provider", "google")
+			w := httptest.NewRecorder()
+			handler(w, r)
+			assert.Equal(t, http.StatusInternalServerError, w.Code)
+			assert.Equal(t, "invalid user id\n", w.Body.String())
+		})
+	}
+	t.Run("unlink validates provider first", func(t *testing.T) {
+		r := httptest.NewRequest(http.MethodDelete, "/api/user/providers/invalid", nil)
+		r = r.WithContext(auth.ContextWithUser(r.Context(), auth.SessionUser{UserID: "bad-id"}))
+		r.SetPathValue("provider", "invalid")
+		w := httptest.NewRecorder()
+		h.Unlink(w, r)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Equal(t, "invalid provider\n", w.Body.String())
+	})
+}

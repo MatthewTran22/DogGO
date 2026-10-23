@@ -21,14 +21,16 @@ import { ApiError } from '../api/client'
 import type { Monitor } from '../types'
 import styles from './Dashboard.module.css'
 
-type PendingStash = {
-  add?: boolean
-  editId?: string | null
-  name?: string
-  channel?: 'email' | 'discord' | 'slack' | 'google'
-}
-
 type SortValue = 'created' | 'name' | 'status'
+
+type ActiveModal =
+  | { kind: 'add'; linkError?: string | null }
+  | { kind: 'edit'; service: Monitor; linkError?: string | null }
+  | { kind: 'pending-edit'; id: string; linkError?: string | null }
+  | { kind: 'delete' | 'rotate'; service: Monitor }
+  | { kind: 'quick' }
+  | { kind: 'settings'; initialTab?: SettingsTab; linkError?: string | null }
+  | null
 
 function Dashboard() {
   const navigate = useNavigate()
@@ -41,55 +43,24 @@ function Dashboard() {
 
   const servers = useServers({ page, sort, search })
 
-  // OAuth-return: useOAuthReturn navigates here with state.openSettings set
-  // to the tab the modal should open on, OR with state.reopenMonitor when
-  // the user kicked off the OAuth flow from inside the Add/Edit Service
-  // modal. Both are captured once at mount via lazy useState so they survive
-  // the state-clearing effect below.
-  const [oauthInitialTab, setOauthInitialTab] = useState<SettingsTab | null>(
-    () => {
-      const s = location.state as { openSettings?: SettingsTab } | null
-      return s?.openSettings ?? null
-    },
-  )
-  const [reopenMonitor] = useState<boolean>(() => {
-    const s = location.state as { reopenMonitor?: boolean } | null
-    return Boolean(s?.reopenMonitor)
-  })
-  // Scope link errors to the originating flow so the message doesn't leak
-  // across modals (e.g. Settings showing an error from a monitors-flow attempt).
-  const [linkErrorForMonitor, setLinkErrorForMonitor] = useState<string | null>(
-    () => {
-      const s = location.state as {
-        reopenMonitor?: boolean
-        linkError?: string | null
-      } | null
-      return s?.reopenMonitor ? (s.linkError ?? null) : null
-    },
-  )
-  const [linkErrorForSettings, setLinkErrorForSettings] = useState<
-    string | null
-  >(() => {
-    const s = location.state as {
+  // Capture the OAuth destination before the router state is cleared.
+  const [modal, setModal] = useState<ActiveModal>(() => {
+    const state = location.state as {
+      reopenMonitor?: boolean
       openSettings?: SettingsTab
       linkError?: string | null
     } | null
-    return s?.openSettings ? (s.linkError ?? null) : null
+    if (state?.reopenMonitor) {
+      const editId = getPendingMonitor()?.editId
+      return editId
+        ? { kind: 'pending-edit', id: editId, linkError: state.linkError }
+        : { kind: 'add', linkError: state.linkError }
+    }
+    return state?.openSettings
+      ? { kind: 'settings', initialTab: state.openSettings, linkError: state.linkError }
+      : null
   })
-  const [pendingEditId, setPendingEditId] = useState<string | null>(() => {
-    if (!reopenMonitor) return null
-    const stash = getPendingMonitor<PendingStash>()
-    return stash?.editId ?? null
-  })
-
-  const [addOpen, setAddOpen] = useState(
-    () => reopenMonitor && pendingEditId === null,
-  )
-  const [quickOpen, setQuickOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(oauthInitialTab !== null)
-  const [editTarget, setEditTarget] = useState<Monitor | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<Monitor | null>(null)
-  const [rotateTarget, setRotateTarget] = useState<Monitor | null>(null)
+  const closeModal = () => setModal(null)
 
   // Clear the router state so a hard refresh of /dashboard after an OAuth
   // return doesn't reopen the modal again.
@@ -108,17 +79,17 @@ function Dashboard() {
     setPage(1)
   }, [search, sort])
 
-  // Resolve the pending edit target once servers load. If the monitor isn't
-  // found, fall back to opening the Add modal so the user isn't stranded.
+  // Wait for the list before mounting Edit; hidden forms must not consume
+  // its OAuth stash. Keep the existing Add fallback for a missing monitor.
   useEffect(() => {
-    if (!pendingEditId || !servers.data) return
-    const match = servers.data.servers.find((s) => s.id === pendingEditId)
+    if (modal?.kind !== 'pending-edit' || !servers.data) return
+    const match = servers.data.servers.find((s) => s.id === modal.id)
     if (!match) clearPendingMonitor()
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setEditTarget(match ?? null)
-    setAddOpen(match ? false : true)
-    setPendingEditId(null)
-  }, [pendingEditId, servers.data])
+    setModal(match
+      ? { kind: 'edit', service: match, linkError: modal.linkError }
+      : { kind: 'add', linkError: modal.linkError })
+  }, [modal, servers.data])
 
   // If /api/me returns 401, the global handler in App.tsx redirects to /.
   // Render nothing in the meantime to avoid a flash of the dashboard chrome.
@@ -148,7 +119,7 @@ function Dashboard() {
     <div className={styles.view}>
       <Header
         user={me.data}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => setModal({ kind: 'settings' })}
         onSignOut={handleSignOut}
       />
       <SectionHeader
@@ -158,8 +129,8 @@ function Dashboard() {
         onSearchChange={setSearch}
         sort={sort}
         onSortChange={setSort}
-        onQuickStart={() => setQuickOpen(true)}
-        onAdd={() => setAddOpen(true)}
+        onQuickStart={() => setModal({ kind: 'quick' })}
+        onAdd={() => setModal({ kind: 'add' })}
       />
       <DashboardCoverageGapNotice monitors={list} />
       {servers.isLoading ? (
@@ -195,58 +166,44 @@ function Dashboard() {
               key={service.id}
               service={service}
               onOpen={(selected) => navigate(`/monitor/${selected.id}`)}
-              onEdit={setEditTarget}
-              onRotate={setRotateTarget}
-              onDelete={setDeleteTarget}
+              onEdit={(service) => setModal({ kind: 'edit', service })}
+              onRotate={(service) => setModal({ kind: 'rotate', service })}
+              onDelete={(service) => setModal({ kind: 'delete', service })}
             />
           ))}
         </div>
       )}
 
-      <AddServiceModal
-        key={`add-${addOpen}`}
-        open={addOpen}
-        onClose={() => {
-          setAddOpen(false)
-          setLinkErrorForMonitor(null)
-        }}
-        linkError={linkErrorForMonitor}
-      />
-      <EditServiceModal
-        key={`edit-${editTarget?.id ?? 'closed'}`}
-        open={editTarget !== null}
-        onClose={() => {
-          setEditTarget(null)
-          setLinkErrorForMonitor(null)
-        }}
-        service={editTarget}
-        linkError={linkErrorForMonitor}
-      />
-      <DeleteServiceModal
-        key={`delete-${deleteTarget?.id ?? 'closed'}`}
-        open={deleteTarget !== null}
-        onClose={() => setDeleteTarget(null)}
-        service={deleteTarget}
-      />
-      <RotateKeyModal
-        key={`rotate-${rotateTarget?.id ?? 'closed'}`}
-        open={rotateTarget !== null}
-        onClose={() => setRotateTarget(null)}
-        service={rotateTarget}
-      />
-      <QuickStartModal open={quickOpen} onClose={() => setQuickOpen(false)} />
-      <SettingsModal
-        key={`settings-${settingsOpen}`}
-        open={settingsOpen}
-        initialTab={oauthInitialTab ?? undefined}
-        linkError={linkErrorForSettings}
-        onClose={() => {
-          setSettingsOpen(false)
-          setOauthInitialTab(null)
-          setLinkErrorForSettings(null)
-        }}
-        onSignedOut={() => navigate('/', { replace: true })}
-      />
+      {modal?.kind === 'add' && (
+        <AddServiceModal open onClose={closeModal} linkError={modal.linkError} />
+      )}
+      {modal?.kind === 'edit' && (
+        <EditServiceModal
+          key={modal.service.id}
+          open
+          onClose={closeModal}
+          service={modal.service}
+          linkError={modal.linkError}
+        />
+      )}
+      {modal?.kind === 'delete' && (
+        <DeleteServiceModal key={modal.service.id} open onClose={closeModal} service={modal.service} />
+      )}
+      {modal?.kind === 'rotate' && (
+        <RotateKeyModal key={modal.service.id} open onClose={closeModal} service={modal.service} />
+      )}
+      {modal?.kind === 'quick' && (
+        <QuickStartModal open onClose={closeModal} />
+      )}
+      {modal?.kind === 'settings' && (
+        <SettingsModal
+          open
+          initialTab={modal.initialTab}
+          linkError={modal.linkError}
+          onClose={closeModal}
+          onSignedOut={() => navigate('/', { replace: true })}
+        />
+      )}
     </div>
   )
 }
