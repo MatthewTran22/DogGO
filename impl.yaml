@@ -21,7 +21,7 @@ build:
   - "docker compose build frontend && docker compose build"
 
 test:
-  - '(cd backend_go && DATABASE_URL="${TEST_DATABASE_URL:?Set TEST_DATABASE_URL to a disposable PostgreSQL 17 database}" SESSION_SECRET=test go test -v -race ./...)'
+  - '(cd backend_go && DATABASE_URL="${DATABASE_URL:-postgres://watchemgo:localdev@localhost:5432/doggo_test?sslmode=disable}" SESSION_SECRET=test go test -v -race ./...)'
   - "docker compose run --rm --no-deps frontend pnpm test"
 
 run:
@@ -36,17 +36,75 @@ run:
   - "docker compose up -d watchemgo stalechecker alertworker nginx"
 
 mock_mode:
-  available: false
-  commands: []
+  available: true
+  commands:
+    - "docker compose build frontend && docker compose up --build -d"
 
 demo:
   video: "https://drive.google.com/file/d/1jbty2lORUAJ5WIUEOPyi8whReCeiH6Ii/view"
   screenshots: ["https://github.com/user-attachments/assets/a2778e38-aa92-469c-996d-63b46d5feb8f", "https://github.com/user-attachments/assets/b2abf92b-caa5-48ff-bbf4-76e9eeda6580", "https://github.com/user-attachments/assets/0a90196b-07c2-4013-8af5-a8da0e86741d", "https://github.com/user-attachments/assets/f26f1427-5659-41cf-8c6e-7a437b96d049", "https://github.com/user-attachments/assets/71237e9e-5954-4b72-9808-4ac7c7b4c7dd"]
 
-notes: >-
-  Requires Docker Compose v2. Set POSTGRES_PASSWORD, SESSION_SECRET, REDIS_URL,
+notes: |-
+  For a local demo without OAuth credentials, run setup, choose local values
+  for POSTGRES_PASSWORD and SESSION_SECRET in .env, and add MOCK_MODE=true.
+  Keep the example REDIS_URL and RATE_LIMIT values. Run the mock_mode command
+  and open http://localhost, then choose Open local demo. Only Docker Compose v2
+  is required; Go, Node, and OAuth credentials are not needed.
+  In mock mode, OAuth sign-in/account linking and third-party messages
+  (email, Slack, and Discord) are disabled. Sign-in uses a local demo account,
+  and alerts are written only to alertworker logs. To test OAuth and third-party
+  messages, create an account at https://doggo.ink and use the hosted service.
+  Monitoring, PostgreSQL, Redis, heartbeats, event history and workers are real,
+  using the normal SQL queries. Image builds need internet. The normal Compose
+  ports must be free. Mock mode uses the same .env, services, ports and database
+  as local development; use a local development database. The demo account
+  starts empty and is reused on login, with its data stored in that database.
+
+  To test heartbeat → Down → recovery:
+  1. Add a service with a 10-second interval, 1 missed interval of grace, and
+     Email enabled. Copy the API key shown after creation.
+  2. Send a heartbeat, replacing YOUR_MONITOR_API_KEY with that key:
+     curl -i -X POST http://localhost/api/heartbeat -H 'Authorization: Bearer YOUR_MONITOR_API_KEY'
+  3. The monitor becomes Active. Stop sending pings; after its 20-second deadline
+     plus worker/UI polling, it becomes Down. Refresh the page if needed.
+  4. Send the command again. The monitor returns to Active and records recovery.
+  5. Run docker compose logs -f alertworker and look for MOCK ALERT with type=down or
+     type=recovery. Ctrl-C stops following logs without stopping the stack.
+
+  To send a service report:
+  curl -i -X POST http://localhost/api/heartbeat -H 'Authorization: Bearer YOUR_MONITOR_API_KEY' -H 'Content-Type: application/json' -d '{"status":"degraded","message":"Local demo report"}'
+
+  Editing, deletion, key rotation, public visibility and /docs use the normal UI
+  and APIs. Keys are shown only on creation or rotation. Google is the demo
+  account's internal provider label; no Google sign-in occurs. External account
+  linking and Slack/Discord discovery are disabled. Use Email for the demo.
+  Alerts pass through the real queue and worker; the existing dispatch loop
+  writes logs and records completion without contacting providers.
+
+  Stop while preserving local data: docker compose down
+  Restart: run the mock_mode command again.
+  Restarts and rebuilds preserve monitors. There is no separate mock database
+  or reset command; docker compose down --volumes removes all local app data.
+
+  Set MOCK_MODE=true in .env; no special build is needed. When MOCK_MODE
+  is unset, empty or false, mock mode is disabled; existing .env files need no
+  changes. Mock mode is for local evaluation and does not restrict Host headers.
+  Compose uses its normal ports and network bindings.
+  Local HTTP session/CSRF cookies retain CSRF checks, including demo sign-in.
+  Normal mode keeps secure cookies and OAuth.
+
+  For normal mode, set POSTGRES_PASSWORD, SESSION_SECRET, REDIS_URL,
   and RATE_LIMIT in .env. OAuth login and alert delivery require their matching
   provider credentials. Backend tests require Go 1.25 or newer, a C compiler,
-  and TEST_DATABASE_URL pointing to a disposable PostgreSQL 17 database because
-  tests migrate and truncate it. Builds and first-time tests need network access.
+  and a disposable PostgreSQL 17 database because tests migrate and truncate it.
+  The test command defaults to database doggo_test on localhost:5432 with user
+  watchemgo and password localdev. Create that separate database first. If your
+  local connection differs, export DATABASE_URL pointing to a disposable test
+  database before running the command; never use app or production data.
+  The command also supplies the dummy SESSION_SECRET=test value.
+  Automated tests need no real OAuth, Slack, Discord, or SMTP credentials,
+  and no Redis service. Frontend tests need no credentials or running backend.
+  Run the opt-in mock API suite from backend_go/ with:
+  MOCK_MODE=true go test -race -run TestMock .
+  Builds and first-time tests need network access.
   Allow up to 20 seconds for status changes to appear on the dashboard.

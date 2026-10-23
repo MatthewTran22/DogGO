@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, waitFor } from '@testing-library/react'
+import { fireEvent, render, waitFor } from '@testing-library/react'
 import Login from './Login'
 import * as endpoints from '../api/endpoints'
 import { ApiError } from '../api/client'
@@ -7,6 +7,18 @@ import { createRouterWrapper } from '../test/queryWrapper'
 import type { SessionUser } from '../types'
 
 describe('Login', () => {
+  it('offers demo sign-in only when the server enables mock mode', async () => {
+    vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'unauthorized'))
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ mock_mode: 'true' })
+    const login = vi.spyOn(endpoints, 'signInToMock').mockResolvedValue(undefined)
+    const { wrapper: Wrapper } = createRouterWrapper(['/'])
+    const { findByRole, queryByRole } = render(<Wrapper><Login /></Wrapper>)
+    const button = await findByRole('button', { name: 'Open local demo' })
+    expect(queryByRole('button', { name: /Sign in with Google/i })).not.toBeInTheDocument()
+    fireEvent.click(button)
+    await waitFor(() => expect(login).toHaveBeenCalledOnce())
+  })
+
   it('renders the three OAuth buttons when /api/me returns 401', async () => {
     vi.spyOn(endpoints, 'getMe').mockRejectedValue(
       new ApiError(401, 'unauthorized'),

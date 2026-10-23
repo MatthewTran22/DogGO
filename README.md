@@ -43,6 +43,15 @@ DogGO is a web-based service that monitors services and background jobs using au
 
 ## Prerequisites
 
+For a local demo without OAuth credentials, only Git and Docker Compose v2 are
+needed. Follow the local setup below, set `POSTGRES_PASSWORD` and `SESSION_SECRET`
+in `.env`, and add `MOCK_MODE=true`. Use the normal Docker Compose commands,
+open <http://localhost>, and choose **Open local demo**. The real monitoring stack
+runs locally and captures alerts in logs. See the [notes in impl.yaml](impl.yaml)
+for the heartbeat walkthrough and shutdown commands.
+
+For normal development with real provider connections:
+
 - [Git](https://git-scm.com/downloads)
 - [Docker](https://docs.docker.com/get-docker/) with Docker Compose v2
 - [Go](https://go.dev/dl/) v1.25+
@@ -60,7 +69,10 @@ cd DogGO
 # 2. Create the root environment file
 cp .env.example .env
 
-# 3. Verify the configuration
+# 3. Set POSTGRES_PASSWORD and SESSION_SECRET in .env.
+# For the local demo, also set MOCK_MODE=true; OAuth credentials are not needed.
+
+# 4. Verify the configuration
 docker compose config --quiet
 ```
 
@@ -68,7 +80,7 @@ docker compose config --quiet
 
 ```bash
 # 1. Start the full stack via Docker Compose
-docker compose up --build
+docker compose build frontend && docker compose up --build
 
 # 2. Open http://localhost/
 ```

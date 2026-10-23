@@ -15,6 +15,7 @@ import (
 	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
 	"watchemgo/metrics"
+	"watchemgo/mockmode"
 	"watchemgo/notify"
 	"watchemgo/workerutil"
 )
@@ -42,6 +43,9 @@ type Notifier interface {
 
 func main() {
 	_ = godotenv.Load("../.env")
+	if err := mockmode.Validate(); err != nil {
+		log.Fatal(err)
+	}
 
 	if err := encrypt.Init(); err != nil {
 		log.Fatalf("Failed to initialize encryption: %v", err)
@@ -62,6 +66,10 @@ func main() {
 }
 
 func buildNotifier() *notify.NotificationService {
+	if mockmode.Enabled() {
+		log.Println("MOCK MODE: alerts are logged locally; no external notifications will be sent")
+		return notify.NewNotificationService(nil, nil, nil)
+	}
 	var smtpAlerter notify.Alerter
 	if host := os.Getenv("SMTP_HOST"); host != "" {
 		smtpPort := os.Getenv("SMTP_PORT")

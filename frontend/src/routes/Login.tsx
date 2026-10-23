@@ -1,8 +1,11 @@
 import { useEffect } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import Logo from '../components/Logo'
 import ProviderIcon from '../components/ProviderIcon'
-import { useMe } from '../api/hooks/useSession'
+import { useConfig, useMe } from '../api/hooks/useSession'
+import { signInToMock } from '../api/endpoints'
+import { queryKeys } from '../api/queryKeys'
 import { useOAuthReturn } from '../api/hooks/useOAuthReturn'
 import { ApiError } from '../api/client'
 import styles from './Login.module.css'
@@ -10,6 +13,13 @@ import styles from './Login.module.css'
 function Login() {
   const navigate = useNavigate()
   const me = useMe()
+  const config = useConfig()
+  const queryClient = useQueryClient()
+  const mockLogin = useMutation({
+    mutationFn: signInToMock,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: queryKeys.me }),
+  })
+  const isMock = config.data?.mock_mode === 'true'
   const [params] = useSearchParams()
 
   // Backend OAuth callbacks redirect to /?linked=<provider> (or ?link_error=).
@@ -44,6 +54,13 @@ function Login() {
       <div className={styles.card}>
         <Logo size="lg" />
         <p className={styles.subtitle}>Sign in to continue</p>
+        {isMock ? <>
+          <p className={styles.note}>Local demo. Monitoring is real; alerts appear in local logs.</p>
+          <button type="button" className={styles.oauth} disabled={mockLogin.isPending} onClick={() => mockLogin.mutate()}>
+            {mockLogin.isPending ? 'Opening demo…' : 'Open local demo'}
+          </button>
+          {mockLogin.isError ? <p role="alert" className={styles.note}>Couldn’t open the demo. Please try again.</p> : null}
+        </> : <>
         <button
           type="button"
           className={`${styles.oauth} ${styles.google}`}
@@ -68,6 +85,7 @@ function Login() {
           <ProviderIcon provider="discord" />
           Sign in with Discord
         </button>
+        </>}
         <p className={styles.note}><Link to="/docs">Documentation</Link></p>
         {!reallyUnauthed && me.isError ? (
           <p className={styles.note}>

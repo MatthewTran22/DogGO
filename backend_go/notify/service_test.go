@@ -14,6 +14,34 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMockDispatchUsesNormalChannelRetryTracking(t *testing.T) {
+	t.Setenv("MOCK_MODE", "true")
+	svc := NewNotificationService(nil, nil, nil)
+	assert.Empty(t, svc.alerters, "mock mode must not create wrappers for missing senders")
+	ac := AlertContext{MonitorName: "Demo", NotifyEmail: true, NotifyDiscord: true, NotifySlack: true}
+	for _, send := range []func(context.Context, AlertContext, map[string]bool) ([]string, error){
+		svc.SendDownAlert, svc.SendRecoveryAlert, svc.SendCustomAlert, svc.SendMonitoringGapAlert,
+	} {
+		sent, err := send(context.Background(), ac, map[string]bool{"email": true})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"discord", "slack"}, sent)
+		// Disabled channels must remain disabled even with no real senders.
+		sent, err = send(context.Background(), AlertContext{}, nil)
+		require.NoError(t, err)
+		assert.Empty(t, sent)
+	}
+}
+
+func TestMockDispatchSkipsConfiguredSenders(t *testing.T) {
+	t.Setenv("MOCK_MODE", "true")
+	smtp := &mockSMTPAlerter{}
+	configured := NewNotificationService(smtp, nil, nil)
+	sent, err := configured.SendDownAlert(context.Background(), AlertContext{NotifyEmail: true}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"email"}, sent)
+	assert.Empty(t, smtp.downCalls, "mock dispatch must also skip configured senders")
+}
+
 // mockSMTPAlerter tracks calls for testing.
 type mockSMTPAlerter struct {
 	downCalls     []alertCall

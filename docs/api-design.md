@@ -1,5 +1,20 @@
 # WatchEmGo API Design
 
+## Local demo mode
+
+Demo login is disabled unless `MOCK_MODE=true` is explicitly set in the normal
+local configuration. It uses the configured local database and the same Compose
+services; existing environments need no changes when the flag is absent. In that mode,
+`GET /api/config` includes `"mock_mode":"true"`, and `POST /api/mock/login`
+uses the existing login callback with a demo identity to create/reuse the local
+account and return 204 with a signed session.
+The POST requires the normal CSRF header, using the local HTTP cookie
+`doggo_mock_csrf_token`; normal mode retains `__Host-csrf_token` and secure
+cookies. Monitor/heartbeat APIs and SQL queries are unchanged. External auth
+and provider discovery are disabled. The existing notification dispatch loop
+logs deliveries instead of calling providers, keeping channel/retry tracking.
+See the [notes in impl.yaml](../impl.yaml) for startup and a full lifecycle demo.
+
 ## Project Overview
 
 WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** pattern. Registered servers must ping WatchEmGo within a configurable interval. If a server goes silent, the system sends alert notifications.

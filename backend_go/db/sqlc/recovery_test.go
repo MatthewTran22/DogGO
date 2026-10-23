@@ -193,8 +193,11 @@ func TestRecoveryBootIdentityAndOwnership(t *testing.T) {
 	require.NoError(t, pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready))
 	require.True(t, ready)
 	m.Close()
-	require.NoError(t, pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready))
-	require.False(t, ready)
+	// PostgreSQL releases the session lock asynchronously after the client closes.
+	require.Eventually(t, func() bool {
+		var ready bool
+		return pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready) == nil && !ready
+	}, time.Second, 10*time.Millisecond, "closing the owner must invalidate readiness before its 15-second lease expires")
 }
 
 // A second outage widens the unresolved uncertainty span, but each actual
