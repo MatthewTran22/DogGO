@@ -53,21 +53,21 @@ type ServerHandler struct {
 type monitorResponse struct {
 	MonitoringGapStartedAt *time.Time `json:"monitoring_gap_started_at"`
 	MonitoringGapEndedAt   *time.Time `json:"monitoring_gap_ended_at"`
-	ID                     uuid.UUID  `json:"id"`
-	UserID                 uuid.UUID  `json:"user_id"`
-	Name                   string     `json:"name"`
-	IntervalSec            int32      `json:"interval_sec"`
-	GracePeriod            int32      `json:"grace_period"`
-	Status                 string     `json:"status"`
-	LastPingAt             *time.Time `json:"last_ping_at"`
-	CreatedAt              time.Time  `json:"created_at"`
-	NotifyEmail            bool       `json:"notify_email"`
-	NotifyDiscord          bool       `json:"notify_discord"`
-	DiscordChannelID       *string    `json:"discord_channel_id"`
-	NotifySlack            bool       `json:"notify_slack"`
-	SlackChannelID         *string    `json:"slack_channel_id"`
-	SlackWorkspaceID       *string    `json:"slack_workspace_id"`
-	SlackWorkspaceName     *string    `json:"slack_workspace_name,omitempty"`
+	ID                 uuid.UUID  `json:"id"`
+	UserID             uuid.UUID  `json:"user_id"`
+	Name               string     `json:"name"`
+	IntervalSec        int32      `json:"interval_sec"`
+	GracePeriod        int32      `json:"grace_period"`
+	Status             string     `json:"status"`
+	LastPingAt         *time.Time `json:"last_ping_at"`
+	CreatedAt          time.Time  `json:"created_at"`
+	NotifyEmail        bool       `json:"notify_email"`
+	NotifyDiscord      bool       `json:"notify_discord"`
+	DiscordChannelID   *string    `json:"discord_channel_id"`
+	NotifySlack        bool       `json:"notify_slack"`
+	SlackChannelID     *string    `json:"slack_channel_id"`
+	SlackWorkspaceID   *string    `json:"slack_workspace_id"`
+	SlackWorkspaceName *string    `json:"slack_workspace_name,omitempty"`
 }
 
 // monitorWithKeyResponse is returned only when a monitor is created, when the
@@ -102,22 +102,22 @@ func timestampPtr(t pgtype.Timestamptz) *time.Time {
 
 func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 	return monitorResponse{
-		ID:                     m.ID,
-		UserID:                 m.UserID,
-		Name:                   m.Name,
-		IntervalSec:            m.IntervalSec,
-		GracePeriod:            m.GracePeriod,
+		ID:               m.ID,
+		UserID:           m.UserID,
+		Name:             m.Name,
+		IntervalSec:      m.IntervalSec,
+		GracePeriod:      m.GracePeriod,
 		Status:                 gapStatus(m.Status, m.TriggerAt, m.MonitoringGapStartedAt),
 		MonitoringGapStartedAt: timestampPtr(m.MonitoringGapStartedAt),
 		MonitoringGapEndedAt:   timestampPtr(m.MonitoringGapEndedAt),
 		LastPingAt:             timestampPtr(m.LastPingAt),
-		CreatedAt:              m.CreatedAt,
-		NotifyEmail:            m.NotifyEmail,
-		NotifyDiscord:          m.NotifyDiscord,
-		DiscordChannelID:       pgtextPtr(m.DiscordChannelID),
-		NotifySlack:            m.NotifySlack,
-		SlackChannelID:         pgtextPtr(m.SlackChannelID),
-		SlackWorkspaceID:       pgtextPtr(m.SlackWorkspaceID),
+		CreatedAt:        m.CreatedAt,
+		NotifyEmail:      m.NotifyEmail,
+		NotifyDiscord:    m.NotifyDiscord,
+		DiscordChannelID: pgtextPtr(m.DiscordChannelID),
+		NotifySlack:      m.NotifySlack,
+		SlackChannelID:   pgtextPtr(m.SlackChannelID),
+		SlackWorkspaceID: pgtextPtr(m.SlackWorkspaceID),
 	}
 }
 

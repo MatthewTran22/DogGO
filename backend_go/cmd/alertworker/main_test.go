@@ -20,20 +20,20 @@ import (
 // ---------------------------------------------------------------------------
 
 type mockAlertQuerier struct {
-	getUserNotificationInfoFn      func(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error)
-	completeAlertFn                func(ctx context.Context, id uuid.UUID) (int64, error)
-	retryAlertFn                   func(ctx context.Context, arg sqlc.RetryAlertParams) error
-	failAlertFinalFn               func(ctx context.Context, arg sqlc.FailAlertFinalParams) (int64, error)
-	updateAlertChannelsCompletedFn func(ctx context.Context, arg sqlc.UpdateAlertChannelsCompletedParams) error
-	dequeueAlertsFn                func(ctx context.Context, batchSize int32) ([]sqlc.AlertQueue, error)
-	archiveStaleProcessingFailedFn func(ctx context.Context) (int64, error)
-	resetStaleProcessingToRetryFn  func(ctx context.Context) (int64, error)
+	getUserNotificationInfoFn       func(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error)
+	completeAlertFn                 func(ctx context.Context, id uuid.UUID) (int64, error)
+	retryAlertFn                    func(ctx context.Context, arg sqlc.RetryAlertParams) error
+	failAlertFinalFn                func(ctx context.Context, arg sqlc.FailAlertFinalParams) (int64, error)
+	updateAlertChannelsCompletedFn  func(ctx context.Context, arg sqlc.UpdateAlertChannelsCompletedParams) error
+	dequeueAlertsFn                 func(ctx context.Context, batchSize int32) ([]sqlc.AlertQueue, error)
+	archiveStaleProcessingFailedFn  func(ctx context.Context) (int64, error)
+	resetStaleProcessingToRetryFn   func(ctx context.Context) (int64, error)
 
 	// Call tracking
-	completeAlertCalls           []uuid.UUID
-	retryAlertCalls              []sqlc.RetryAlertParams
-	failAlertFinalCalls          []sqlc.FailAlertFinalParams
-	updateChannelsCompletedCalls []sqlc.UpdateAlertChannelsCompletedParams
+	completeAlertCalls              []uuid.UUID
+	retryAlertCalls                 []sqlc.RetryAlertParams
+	failAlertFinalCalls             []sqlc.FailAlertFinalParams
+	updateChannelsCompletedCalls    []sqlc.UpdateAlertChannelsCompletedParams
 }
 
 func newMockAlertQuerier() *mockAlertQuerier {
@@ -694,10 +694,10 @@ func TestDispatchAlert_AlertContextFromNotificationInfo(t *testing.T) {
 	q := newMockAlertQuerier()
 	q.getUserNotificationInfoFn = func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
 		return sqlc.GetUserNotificationInfoRow{
-			MonitorName:      "prod-server",
-			Email:            "admin@example.com",
-			NotifyEmail:      true,
-			NotifyDiscord:    true,
+			MonitorName:   "prod-server",
+			Email:         "admin@example.com",
+			NotifyEmail:   true,
+			NotifyDiscord: true,
 			DiscordChannelID: pgtype.Text{String: "123456789", Valid: true},
 			DiscordUserID:    pgtype.Text{String: "987654321", Valid: true},
 			NotifySlack:      true,
