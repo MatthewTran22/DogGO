@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, waitFor, within } from '@testing-library/react'
 import Dashboard from './Dashboard'
 import * as endpoints from '../api/endpoints'
 import { ApiError } from '../api/client'
@@ -126,6 +126,126 @@ describe('Dashboard', () => {
     expect(
       await findByRole('button', { name: /Retry/i }),
     ).toBeInTheDocument()
+  })
+
+  describe('pagination', () => {
+    function pageOf(
+      n: number,
+      names: string[],
+      total: number,
+    ): ListServersResponse {
+      return {
+        servers: names.map((name, i) => ({ ...monitor, id: `${name}-${i}`, name })),
+        total,
+        page: n,
+        per_page: 5,
+        monitor_count: total,
+        monitor_limit: null,
+      }
+    }
+    const firstPage = pageOf(1, ['s1', 's2', 's3', 's4', 's5'], 7)
+    const secondPage = pageOf(2, ['s6', 's7'], 7)
+
+    function renderDashboard() {
+      const { wrapper: Wrapper } = createRouterWrapper(['/dashboard'])
+      return render(
+        <Wrapper>
+          <Dashboard />
+        </Wrapper>,
+      )
+    }
+
+    it('hides pagination when everything fits on one page', async () => {
+      vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
+      vi.spyOn(endpoints, 'listServers').mockResolvedValue(
+        pageOf(1, ['s1', 's2', 's3', 's4', 's5'], 5),
+      )
+      const { findByText, queryByRole } = renderDashboard()
+      await findByText('s1')
+      expect(queryByRole('navigation', { name: /services pagination/i })).toBeNull()
+    })
+
+    it('shows the first page with Previous disabled', async () => {
+      vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
+      vi.spyOn(endpoints, 'listServers').mockResolvedValue(firstPage)
+      const { findByText, getByRole, queryByText } = renderDashboard()
+      expect(await findByText('s5')).toBeInTheDocument()
+      expect(queryByText('s6')).toBeNull()
+      expect(await findByText('Page 1 of 2')).toBeInTheDocument()
+      expect(getByRole('button', { name: 'Previous' })).toBeDisabled()
+      expect(getByRole('button', { name: 'Next' })).toBeEnabled()
+    })
+
+    it('loads page 2 on Next and disables Next on the last page', async () => {
+      vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
+      const list = vi
+        .spyOn(endpoints, 'listServers')
+        .mockImplementation(async ({ page }) =>
+          page === 1 ? firstPage : secondPage,
+        )
+      const { findByText, getByRole, queryByText } = renderDashboard()
+      await findByText('s1')
+      fireEvent.click(getByRole('button', { name: 'Next' }))
+      expect(await findByText('s6')).toBeInTheDocument()
+      expect(list).toHaveBeenCalledWith(expect.objectContaining({ page: 2 }))
+      await waitFor(() => expect(queryByText('s1')).toBeNull())
+      expect(await findByText('Page 2 of 2')).toBeInTheDocument()
+      expect(getByRole('button', { name: 'Next' })).toBeDisabled()
+      expect(getByRole('button', { name: 'Previous' })).toBeEnabled()
+    })
+
+    it('returns to page 1 on Previous', async () => {
+      vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
+      vi.spyOn(endpoints, 'listServers').mockImplementation(async ({ page }) =>
+        page === 1 ? firstPage : secondPage,
+      )
+      const { findByText, getByRole } = renderDashboard()
+      await findByText('s1')
+      fireEvent.click(getByRole('button', { name: 'Next' }))
+      await findByText('s6')
+      fireEvent.click(getByRole('button', { name: 'Previous' }))
+      expect(await findByText('s1')).toBeInTheDocument()
+      expect(await findByText('Page 1 of 2')).toBeInTheDocument()
+    })
+
+    it('steps back when the current page no longer exists', async () => {
+      vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
+      let shrunk = false
+      const list = vi
+        .spyOn(endpoints, 'listServers')
+        .mockImplementation(async ({ page }) => {
+          if (page === 1) return shrunk ? pageOf(1, ['s1'], 5) : firstPage
+          shrunk = true
+          // Page 2 emptied (e.g. its last monitor was deleted elsewhere).
+          return pageOf(2, [], 5)
+        })
+      const { findByText, getByRole } = renderDashboard()
+      await findByText('s1')
+      fireEvent.click(getByRole('button', { name: 'Next' }))
+      await waitFor(() =>
+        expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 })),
+      )
+      expect(await findByText('s1')).toBeInTheDocument()
+    })
+
+    it('resets to page 1 when the search changes', async () => {
+      vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
+      const list = vi
+        .spyOn(endpoints, 'listServers')
+        .mockImplementation(async ({ page }) =>
+          page === 1 ? firstPage : secondPage,
+        )
+      const { findByText, getByRole } = renderDashboard()
+      await findByText('s1')
+      fireEvent.click(getByRole('button', { name: 'Next' }))
+      await findByText('s6')
+      fireEvent.change(getByRole('textbox'), { target: { value: 'web' } })
+      await waitFor(() =>
+        expect(list).toHaveBeenLastCalledWith(
+          expect.objectContaining({ page: 1, search: 'web' }),
+        ),
+      )
+    })
   })
 })
 
