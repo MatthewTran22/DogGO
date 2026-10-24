@@ -18,6 +18,7 @@ import {
   getPendingMonitor,
 } from '../api/hooks/useOAuthReturn'
 import { ApiError } from '../api/client'
+import Button from '../components/Button'
 import type { Monitor } from '../types'
 import styles from './Dashboard.module.css'
 
@@ -107,6 +108,18 @@ function Dashboard() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPage(1)
   }, [search, sort])
+
+  // If the last item on the last page is deleted, the current page no longer
+  // exists; step back instead of showing an empty list.
+  const totalPages = servers.data
+    ? Math.max(1, Math.ceil(servers.data.total / servers.data.per_page))
+    : 1
+  useEffect(() => {
+    if (servers.data && page > totalPages) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setPage(totalPages)
+    }
+  }, [servers.data, page, totalPages])
 
   // Resolve the pending edit target once servers load. If the monitor isn't
   // found, fall back to opening the Add modal so the user isn't stranded.
@@ -201,6 +214,29 @@ function Dashboard() {
             />
           ))}
         </div>
+      )}
+      {totalPages > 1 && (
+        <nav className={styles.pagination} aria-label="Services pagination">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => p - 1)}
+          >
+            Previous
+          </Button>
+          <span className={styles.pageLabel}>
+            Page {page} of {totalPages}
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={page >= totalPages}
+            onClick={() => setPage((p) => p + 1)}
+          >
+            Next
+          </Button>
+        </nav>
       )}
 
       <AddServiceModal

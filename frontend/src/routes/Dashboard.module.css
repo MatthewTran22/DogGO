@@ -26,6 +26,19 @@
   padding: 0;
 }
 
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-md);
+  margin-top: var(--space-lg);
+}
+
+.pageLabel {
+  color: var(--color-fg-muted, #888);
+  font-size: 0.875rem;
+}
+
 @media (max-width: 640px) {
   .view {
     padding: var(--space-lg) var(--space-md);
