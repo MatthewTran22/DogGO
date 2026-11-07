@@ -183,14 +183,18 @@ WITH marked AS (
         SELECT id FROM monitors
         WHERE status = 'active'
           AND monitoring_is_ready()
-          -- After a gap, require one full interval plus normal capped grace
-          -- of observable time. Preserve the real last ping and its deadline.
-          AND COALESCE(monitoring_gap_ended_at + make_interval(secs => interval_sec + LEAST(interval_sec * grace_period, 3600)), trigger_at) < now()
+          -- Unknown starts once both recovery and the original deadline have passed.
+          -- Allow 24 minutes for a fresh ping without changing heartbeat evidence.
+          AND CASE WHEN monitoring_gap_ended_at IS NOT NULL
+              THEN GREATEST(trigger_at, monitoring_gap_ended_at) + interval '24 minutes'
+              ELSE trigger_at END <= now()
         FOR UPDATE SKIP LOCKED
         LIMIT @batch_size
     ) stale
     WHERE m.id = stale.id AND m.status = 'active'
-      AND COALESCE(m.monitoring_gap_ended_at + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600)), m.trigger_at) < now()
+      AND CASE WHEN m.monitoring_gap_ended_at IS NOT NULL
+          THEN GREATEST(m.trigger_at, m.monitoring_gap_ended_at) + interval '24 minutes'
+          ELSE m.trigger_at END <= now()
     RETURNING m.id, m.name
 ),
 enqueued AS (
