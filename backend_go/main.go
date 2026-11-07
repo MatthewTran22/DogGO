@@ -211,10 +211,7 @@ func main() {
 			err := coverage.Checkpoint(checkCtx)
 			checkCancel()
 			if err != nil {
-				// Losing the dedicated connection requires a process restart. Do not
-				// continue accepting traffic with an unowned coverage checkpoint.
 				log.Printf("Coverage checkpoint failed: %v", err)
-				running = false
 			}
 		}
 	}

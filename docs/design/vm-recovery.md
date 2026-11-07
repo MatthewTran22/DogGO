@@ -7,7 +7,7 @@ DogGO now keeps its own coverage history separately from client heartbeat eviden
 1. The API binds its listener and acquires a dedicated PostgreSQL session lock. Only one API process owns recovery for a database.
 2. In a transaction, it locks the persisted service checkpoint, records a conservative gap from the last saved checkpoint, and flags affected active monitors. It records a gap event and queues a coverage notice atomically.
 3. The transaction publishes readiness with the current PostgreSQL boot timestamp and owner PID. The API starts serving; stale scans and alert dequeue can proceed.
-4. Every five seconds the API refreshes its checkpoint. Workers require a live owner lock, matching database boot identity, and a checkpoint newer than fifteen seconds. Losing ownership, lease expiry, or PostgreSQL restart closes the gate. An API checkpoint failure shuts the API down; the existing `restart: always` policy restarts it.
+4. Every five seconds the API refreshes its checkpoint. Workers require a live owner lock, matching database boot identity, and a checkpoint newer than fifteen seconds. Losing ownership, lease expiry, or PostgreSQL restart closes the gate. An API checkpoint failure is logged; the API stays running and attempts another checkpoint on the next tick.
 
 Heartbeats and worker queries acquire the runtime row's shared lock before changing monitor evidence. Reconciliation holds the exclusive lock. A fresh accepted ping therefore cannot race a recovery transaction and be overwritten.
 
