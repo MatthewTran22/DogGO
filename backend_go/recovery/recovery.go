@@ -50,9 +50,30 @@ func (m *Manager) checkpoint(ctx context.Context, startup bool) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
+	if !startup {
+		// Healthy renewal can coexist with the gate's FOR KEY SHARE lock.
+		// Acquire first, then check freshness in a separate statement: a lock
+		// wait may outlive the lease even when the row itself has not changed.
+		if _, err := tx.Exec(ctx, "SELECT singleton FROM monitoring_runtime WHERE singleton FOR NO KEY UPDATE"); err != nil {
+			return err
+		}
+		renewed, err := tx.Exec(ctx, `UPDATE monitoring_runtime SET last_seen_at=clock_timestamp()
+            WHERE singleton AND owner_pid=pg_backend_pid() AND ready
+            AND database_started_at=pg_postmaster_start_time()
+            AND last_seen_at > clock_timestamp() - interval '15 seconds'`)
+		if err != nil {
+			return err
+		}
+		if renewed.RowsAffected() == 1 {
+			return tx.Commit(ctx)
+		}
+	}
+	// Startup and invalid/expired leases still exclude all gate readers before
+	// locking monitor evidence. Recheck state under that exclusive barrier.
 	var last pgtype.Timestamptz
 	var current bool
-	err = tx.QueryRow(ctx, `SELECT last_seen_at, ready AND database_started_at = pg_postmaster_start_time()
+	err = tx.QueryRow(ctx, `SELECT last_seen_at, ready AND owner_pid = pg_backend_pid()
+        AND database_started_at = pg_postmaster_start_time()
         AND last_seen_at > clock_timestamp() - interval '15 seconds'
         FROM monitoring_runtime WHERE singleton FOR UPDATE`).Scan(&last, &current)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

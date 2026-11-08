@@ -9,7 +9,7 @@ DogGO now keeps its own coverage history separately from client heartbeat eviden
 3. The transaction publishes readiness with the current PostgreSQL boot timestamp and owner PID. The API starts serving; stale scans and alert dequeue can proceed.
 4. Every five seconds the API refreshes its checkpoint. Workers require a live owner lock, matching database boot identity, and a checkpoint newer than fifteen seconds. Losing ownership, lease expiry, or PostgreSQL restart closes the gate. An API checkpoint failure is logged; the API stays running and attempts another checkpoint on the next tick.
 
-Heartbeats and worker queries acquire the runtime row's shared lock before changing monitor evidence. Reconciliation holds the exclusive lock. A fresh accepted ping therefore cannot race a recovery transaction and be overwritten.
+Heartbeats and worker queries acquire the runtime row's `FOR KEY SHARE` lock before changing monitor evidence. Healthy checkpoints acquire `FOR NO KEY UPDATE`, then recheck ownership, database boot identity, readiness and lease freshness in a separate statement before renewing. This allows renewal alongside gate readers and prevents a lease that expires during the lock wait from being silently renewed. Startup and invalid or expired leases still require `FOR UPDATE` before reconciliation locks monitor evidence. A fresh accepted ping therefore cannot race a recovery transaction and be overwritten.
 
 ## Monitor behavior
 
@@ -33,6 +33,8 @@ A normal deployment restart also records a conservative gap, including a short g
 ## Deployment and limits
 
 Deploy API, stalechecker, alertworker, and frontend together. Migration 000014 is applied by the API; new workers wait for its schema and then for coverage readiness. Existing Compose and deployment scripts already restart the three backend processes as a unit. No new service, secret, or environment variable is required.
+
+Migration 000016 changes only the readiness function's row lock for healthy checkpoint renewal. Its down migration restores `FOR SHARE`. Before starting an older API image that lacks migration 000016, roll that migration back with the migration tooling; the older image cannot resolve the newer schema version. Rolling back this optimization restores the previous contention behavior.
 
 This version assumes one API owner per PostgreSQL database, as in the current per-VM deployment. A second owner refuses startup. First installation establishes a baseline; it cannot infer outages from before the first saved checkpoint. Recovery covers API/database reachability within this VM, not separate nginx/network failures while the API remains healthy.
 
