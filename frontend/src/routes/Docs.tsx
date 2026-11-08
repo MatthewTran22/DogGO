@@ -37,7 +37,7 @@ function Docs() {
 
         <section id="server-errors">
           <h3 id="server-errors-heading" className={styles.subsectionTitle}>Service-Side Errors</h3>
-          <p>If DogGO goes offline, pings may fail or time out. After recovery, affected overdue monitors show <strong>Unknown</strong> for a fresh interval + grace period. A new ping restores monitoring; no ping by the deadline means <strong>Down</strong>. Use bounded retries to send a fresh ping when DogGO returns.</p>
+          <p>If DogGO goes offline, pings may fail or time out. After recovery, affected overdue monitors show <strong>Unknown</strong>. Each monitor has <strong>24 minutes from becoming Unknown</strong> to send a fresh ping; otherwise it becomes <strong>Down</strong>. Monitors whose original heartbeat deadline has not passed stay active until that deadline, then enter Unknown. A fresh ping restores normal monitoring.</p>
           <div id="retrying">
             <aside className={styles.note}>
               <h4>Up to 4 attempts in 30 seconds</h4>
@@ -45,7 +45,7 @@ function Docs() {
             </aside>
             <ol>
               <li>Retry only temporary failures. Set request timeouts within the deadline, and keep the total budget shorter than your ping interval.</li>
-              <li>Honor <code>Retry-After</code>; for 429 without it, wait at least 60 seconds. If that exceeds your budget, stop and defer the next send until the wait expires.</li>
+              <li>If temporary failures continue after the exponential backoff budget is exhausted, send one fresh heartbeat request every <strong>10 minutes</strong> until a request succeeds. Then resume your normal heartbeat schedule. Honor any longer <code>Retry-After</code> delay.</li>
               <li>Use one retry policy. Do not add a retry loop on top of your SDK’s retries.</li>
             </ol>
             <p>A timeout may hide a successful request. Duplicate pings extend deadlines, so retry only fresh heartbeats. Check dashboard changes before repeating them.</p>
@@ -55,7 +55,7 @@ function Docs() {
             <tbody>
               <tr><th scope="row">500 Internal Server Error</th><td>Processing failed. Retry a current heartbeat with <a href="#retrying">bounded exponential backoff</a>.</td></tr>
               <tr><th scope="row">502 Bad Gateway</th><td>The gateway received an invalid backend response. Retry with bounded backoff.</td></tr>
-              <tr><th scope="row">503: recovery</th><td>For “monitoring recovery in progress”, allow recovery time, then retry within your budget.</td></tr>
+              <tr><th scope="row">503: recovery</th><td>For “monitoring recovery in progress”, retry with bounded backoff, then send one fresh heartbeat every 10 minutes until a request succeeds.</td></tr>
               <tr><th scope="row">503: configuration</th><td>For “Slack integration not configured”, ask the operator to fix configuration. Do not retry unchanged.</td></tr>
               <tr><th scope="row">504 Gateway Timeout</th><td>The gateway timed out waiting for the backend. Retry with bounded backoff; the original request may have been accepted.</td></tr>
             </tbody>
