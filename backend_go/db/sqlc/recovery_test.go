@@ -10,6 +10,191 @@ import (
 	"watchemgo/recovery"
 )
 
+// A heartbeat keeps its runtime gate lock until commit. Healthy renewal must
+// still finish, even while that heartbeat's transaction remains open.
+func TestHealthyCheckpointDoesNotWaitForHeartbeat(t *testing.T) {
+	q, pool := testDB(t)
+	ctx := context.Background()
+	manager, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	t.Cleanup(manager.Close)
+	user := createTestUser(t, q, "renewal@example.com")
+	monitor := createTestMonitor(t, q, user.ID, "renewal")
+	var before time.Time
+	require.NoError(t, pool.QueryRow(ctx, "SELECT last_seen_at FROM monitoring_runtime").Scan(&before))
+
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = q.WithTx(tx).RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: monitor.ApiKey, HeartbeatAt: time.Now()})
+	require.NoError(t, err)
+
+	checkpointCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	require.NoError(t, manager.Checkpoint(checkpointCtx), "healthy renewal must not wait for an uncommitted heartbeat")
+	var after time.Time
+	require.NoError(t, pool.QueryRow(ctx, "SELECT last_seen_at FROM monitoring_runtime").Scan(&after))
+	require.True(t, after.After(before), "checkpoint must advance while the heartbeat is still open")
+	var gaps int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
+	require.Zero(t, gaps, "healthy renewal must not manufacture a coverage gap")
+	require.NoError(t, tx.Commit(ctx))
+}
+
+// An unchanged row can remain locked until its lease expires. Testing only
+// freshness before waiting would silently renew across an unobserved gap.
+func TestCheckpointRechecksLeaseAfterLockWait(t *testing.T) {
+	_, pool := testDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	manager, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	t.Cleanup(manager.Close)
+	var gapStart time.Time
+	var ownerPID int32
+	require.NoError(t, pool.QueryRow(ctx, `UPDATE monitoring_runtime
+        SET last_seen_at=clock_timestamp()-interval '14 seconds'
+        RETURNING last_seen_at, owner_pid`).Scan(&gapStart, &ownerPID))
+	holder, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	_, err = holder.Exec(ctx, "SELECT singleton FROM monitoring_runtime FOR NO KEY UPDATE")
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- manager.Checkpoint(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		for range done {
+		}
+	})
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return pool.QueryRow(ctx, "SELECT $1::int = ANY(pg_blocking_pids($2))", holder.Conn().PgConn().PID(), ownerPID).Scan(&blocked) == nil && blocked
+	}, time.Second, 10*time.Millisecond)
+	// Age the fixture beforehand, then wait only for the final second of its
+	// actual lease. The lock holder does not update the row when releasing it.
+	require.Eventually(t, func() bool {
+		var expired bool
+		return pool.QueryRow(ctx, "SELECT last_seen_at < clock_timestamp()-interval '15 seconds' FROM monitoring_runtime").Scan(&expired) == nil && expired
+	}, 2*time.Second, 10*time.Millisecond)
+	require.NoError(t, holder.Commit(ctx))
+	require.NoError(t, <-done)
+	var recordedStart time.Time
+	require.NoError(t, pool.QueryRow(ctx, "SELECT started_at FROM monitoring_gaps").Scan(&recordedStart), "a lease expired while waiting must take the recovery path")
+	require.Equal(t, gapStart, recordedStart)
+}
+
+func TestCheckpointReconcilesInvalidRuntime(t *testing.T) {
+	for _, condition := range []string{"ready=false", "owner_pid=-1"} {
+		t.Run(condition, func(t *testing.T) {
+			q, pool := testDB(t)
+			ctx := context.Background()
+			manager, err := recovery.Start(ctx, pool)
+			require.NoError(t, err)
+			t.Cleanup(manager.Close)
+			user := createTestUser(t, q, "invalid-runtime@example.com")
+			monitor := createTestMonitor(t, q, user.ID, "invalid runtime")
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: monitor.ApiKey, HeartbeatAt: at})
+			require.NoError(t, err)
+			_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET "+condition)
+			require.NoError(t, err)
+			require.NoError(t, manager.Checkpoint(ctx))
+			got, err := q.GetMonitorByID(ctx, monitor.ID)
+			require.NoError(t, err)
+			require.True(t, got.MonitoringGapEndedAt.Valid, "invalid runtime must reconcile, not just renew")
+			require.Equal(t, at, got.LastPingAt.Time.UTC())
+			var ready bool
+			require.NoError(t, pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready))
+			require.True(t, ready)
+		})
+	}
+}
+
+// Recovery must acquire the exclusive runtime barrier before waiting for
+// monitor evidence, so a heartbeat on even a different monitor cannot pass it.
+func TestExpiredCheckpointStillExcludesHeartbeats(t *testing.T) {
+	q, pool := testDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	manager, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	t.Cleanup(manager.Close)
+	user := createTestUser(t, q, "recovery-barrier@example.com")
+	first := createTestMonitor(t, q, user.ID, "locked evidence")
+	second := createTestMonitor(t, q, user.ID, "concurrent heartbeat")
+	// Use the database clock and place evidence clearly before the gap; the
+	// Go host and the Docker VM need not have identical subsecond clocks.
+	var at time.Time
+	require.NoError(t, pool.QueryRow(ctx, "SELECT clock_timestamp()-interval '1 minute'").Scan(&at))
+	at = at.UTC()
+	for _, monitor := range []sqlc.Monitor{first, second} {
+		_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: monitor.ApiKey, HeartbeatAt: at})
+		require.NoError(t, err)
+	}
+	_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET last_seen_at=clock_timestamp()-interval '30 seconds'")
+	require.NoError(t, err)
+	var ownerPID int32
+	require.NoError(t, pool.QueryRow(ctx, "SELECT owner_pid FROM monitoring_runtime").Scan(&ownerPID))
+
+	holder, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	_, err = holder.Exec(ctx, "SELECT id FROM monitors WHERE id=$1 FOR UPDATE", first.ID)
+	require.NoError(t, err)
+	holderPID := holder.Conn().PgConn().PID()
+	checkpointDone := make(chan error, 1)
+	go func() {
+		defer close(checkpointDone)
+		checkpointDone <- manager.Checkpoint(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		for range checkpointDone {
+		}
+	})
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return pool.QueryRow(ctx, "SELECT $1::int = ANY(pg_blocking_pids($2))", holderPID, ownerPID).Scan(&blocked) == nil && blocked
+	}, time.Second, 10*time.Millisecond, "recovery must reach the monitor barrier")
+
+	pingConn, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	pingPID := pingConn.Conn().PgConn().PID()
+	pingDone := make(chan error, 1)
+	go func() {
+		defer close(pingDone)
+		defer pingConn.Release()
+		_, err := sqlc.New(pingConn).RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: second.ApiKey, HeartbeatAt: at})
+		pingDone <- err
+	}()
+	t.Cleanup(func() {
+		cancel()
+		for range pingDone {
+		}
+	})
+	require.Eventually(t, func() bool {
+		var blocked bool
+		return pool.QueryRow(ctx, "SELECT $1::int = ANY(pg_blocking_pids($2))", ownerPID, pingPID).Scan(&blocked) == nil && blocked
+	}, time.Second, 10*time.Millisecond, "heartbeat must wait for exclusive recovery on runtime")
+
+	require.NoError(t, holder.Commit(ctx))
+	require.NoError(t, <-checkpointDone)
+	require.NoError(t, <-pingDone)
+	for _, monitor := range []sqlc.Monitor{first, second} {
+		got, err := q.GetMonitorByID(ctx, monitor.ID)
+		require.NoError(t, err)
+		require.Equal(t, at, got.LastPingAt.Time.UTC(), "recovery must preserve real evidence")
+		require.True(t, got.MonitoringGapEndedAt.Valid, "a pre-recovery ping must not clear the gap on %s", monitor.Name)
+	}
+	stale, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
+	require.NoError(t, err)
+	require.Empty(t, stale, "recovery must preserve the observation window")
+}
+
 func TestMonitorPageOutageNoticeSurvivesFreshPingsAndExpires(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
@@ -240,35 +425,39 @@ func TestRepeatedRestartsPreserveSeparateGaps(t *testing.T) {
 	require.True(t, separate)
 }
 
-// Unknown must expire only after an entire observable heartbeat window, using
-// the same capped grace as normal monitoring. LastPingAt remains real evidence.
+// Unknown expires after 24 minutes regardless of interval or grace.
+// The clock starts at recovery or the original deadline, whichever is later.
 func TestRecoveryWindowExpiresIntoOneDownAlert(t *testing.T) {
 	for _, tc := range []struct {
-		name                    string
-		interval, grace, window int
+		name                string
+		interval, grace     int
+		deadlineAge, gapAge time.Duration
 	}{
-		{"ordinary grace", 60, 3, 240},
-		{"six hours with capped grace", 21600, 3, 25200},
+		{"short interval", 60, 3, 12 * time.Hour, 24*time.Minute - 10*time.Second},
+		{"six-hour interval", 21600, 3, 12 * time.Hour, 24*time.Minute - 10*time.Second},
+		{"deadline after recovery", 21600, 0, 24*time.Minute - 10*time.Second, time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q, pool := testSetup(t)
 			ctx := context.Background()
 			user := createTestUser(t, q, "bounded-gap@example.com")
 			m := createTestMonitor(t, q, user.ID, tc.name)
-			lastPing := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Microsecond)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			lastPing := now.Add(-24 * time.Hour)
 			_, err := pool.Exec(ctx, `UPDATE monitors SET status='active', interval_sec=$2, grace_period=$3,
-      last_ping_at=$4, trigger_at=now()-interval '12 hours',
+      last_ping_at=$4, trigger_at=$5,
       monitoring_gap_started_at=now()-interval '13 hours',
-      monitoring_gap_ended_at=now()-make_interval(secs => $5::int)+interval '10 seconds' WHERE id=$1`, m.ID, tc.interval, tc.grace, lastPing, tc.window)
+      monitoring_gap_ended_at=$6 WHERE id=$1`, m.ID, tc.interval, tc.grace, lastPing, now.Add(-tc.deadlineAge), now.Add(-tc.gapAge))
 			require.NoError(t, err)
 			stale, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
 			require.NoError(t, err)
-			require.Empty(t, stale, "grace after recovery is still in progress")
-			_, err = pool.Exec(ctx, `UPDATE monitors SET monitoring_gap_ended_at=now()-make_interval(secs => $2::int)-interval '1 second' WHERE id=$1`, m.ID, tc.window)
+			require.Empty(t, stale, "unknown must get the full 24 minutes")
+			_, err = pool.Exec(ctx, `UPDATE monitors SET trigger_at=trigger_at-interval '11 seconds',
+      monitoring_gap_ended_at=monitoring_gap_ended_at-interval '11 seconds' WHERE id=$1`, m.ID)
 			require.NoError(t, err)
 			stale, err = q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
 			require.NoError(t, err)
-			require.Len(t, stale, 1, "a full observed window without pings must become down")
+			require.Len(t, stale, 1, "24 minutes unknown without a fresh ping must become down")
 			got, err := q.GetMonitorByID(ctx, m.ID)
 			require.NoError(t, err)
 			require.Equal(t, "down", got.Status)
