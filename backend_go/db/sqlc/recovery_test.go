@@ -357,6 +357,92 @@ func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
 	require.Equal(t, 1, count)
 }
 
+func TestRecoveryConcurrentElection(t *testing.T) {
+	_, pool := testDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	type result struct {
+		manager *recovery.Manager
+		err     error
+	}
+	results := make(chan result, 2)
+	start := make(chan struct{})
+	for range 2 {
+		go func() {
+			<-start
+			manager, err := recovery.Start(ctx, pool)
+			results <- result{manager, err}
+		}()
+	}
+	close(start)
+	for range 2 {
+		r := <-results
+		if r.manager != nil {
+			t.Cleanup(r.manager.Close)
+		}
+		require.NoError(t, r.err)
+	}
+	var owners, gaps int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=87023145 AND objsubid=1 AND granted").Scan(&owners))
+	require.Equal(t, 1, owners)
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
+	require.Zero(t, gaps, "concurrent initial startup establishes one baseline")
+}
+
+func TestRecoveryFollowerTakeoverAndReconnect(t *testing.T) {
+	q, pool := testDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	leader, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	t.Cleanup(leader.Close)
+	follower, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	t.Cleanup(follower.Close)
+	var originalPID, nextPID int32
+	require.NoError(t, pool.QueryRow(ctx, "SELECT owner_pid FROM monitoring_runtime").Scan(&originalPID))
+	require.NoError(t, follower.Checkpoint(ctx))
+	require.NoError(t, pool.QueryRow(ctx, "SELECT owner_pid FROM monitoring_runtime").Scan(&nextPID))
+	require.Equal(t, originalPID, nextPID, "follower must not replace a live leader")
+	user := createTestUser(t, q, "follower@example.com")
+	monitor := createTestMonitor(t, q, user.ID, "shared readiness")
+	_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: monitor.ApiKey, HeartbeatAt: time.Now()})
+	require.NoError(t, err, "shared gate permits heartbeat while follower exists")
+	leader.Close()
+	require.Eventually(t, func() bool {
+		if follower.Checkpoint(ctx) != nil {
+			return false
+		}
+		return pool.QueryRow(ctx, "SELECT owner_pid FROM monitoring_runtime").Scan(&nextPID) == nil && nextPID != originalPID
+	}, 3*time.Second, 20*time.Millisecond)
+	var gaps int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
+	require.Equal(t, 1, gaps)
+	var terminated bool
+	require.NoError(t, pool.QueryRow(ctx, "SELECT pg_terminate_backend($1)", nextPID).Scan(&terminated))
+	require.True(t, terminated)
+	require.Error(t, follower.Checkpoint(ctx), "lost session must be discarded")
+	require.Eventually(t, func() bool {
+		if follower.Checkpoint(ctx) != nil {
+			return false
+		}
+		var ready bool
+		return pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready) == nil && ready
+	}, 3*time.Second, 20*time.Millisecond)
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
+	require.Equal(t, 2, gaps, "reconnection reconciles exactly once")
+	returning, err := recovery.Start(ctx, pool)
+	require.NoError(t, err)
+	t.Cleanup(returning.Close)
+	require.NoError(t, returning.Checkpoint(ctx))
+	require.NoError(t, follower.Checkpoint(ctx))
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
+	require.Equal(t, 2, gaps, "joining follower must not manufacture a gap")
+	var owners int
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=87023145 AND objsubid=1 AND granted").Scan(&owners))
+	require.Equal(t, 1, owners)
+}
+
 func TestRecoveryBootIdentityAndOwnership(t *testing.T) {
 	q, pool := testDB(t)
 	ctx := context.Background()
@@ -364,8 +450,9 @@ func TestRecoveryBootIdentityAndOwnership(t *testing.T) {
 	require.NoError(t, err)
 	defer m.Close()
 	other, err := recovery.Start(ctx, pool)
-	require.Error(t, err)
-	require.Nil(t, other)
+	require.NoError(t, err)
+	t.Cleanup(other.Close)
+	require.NoError(t, other.Checkpoint(ctx), "follower must coexist with leader")
 	_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET database_started_at=database_started_at-interval '1 second'")
 	require.NoError(t, err)
 	var ready bool

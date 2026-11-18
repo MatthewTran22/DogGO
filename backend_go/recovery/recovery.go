@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,34 +16,68 @@ import (
 const CheckpointInterval = 5 * time.Second
 const ownerLock = 87023145
 
-// Manager owns a dedicated connection. Losing it invalidates worker readiness.
+// Manager competes for leadership and owns a dedicated connection while leader.
 // Call methods serially; the API lifecycle owns this manager.
-type Manager struct{ conn *pgxpool.Conn }
+type Manager struct {
+	pool   *pgxpool.Pool
+	conn   *pgxpool.Conn
+	closed bool
+}
 
-// Start establishes exclusive API ownership and reconciles before serving.
+// Start attempts leadership. A follower may serve through the shared readiness
+// gate while another API owns recovery; it retries election on each checkpoint.
 func Start(ctx context.Context, pool *pgxpool.Pool) (*Manager, error) {
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var owned bool
-	err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", int64(ownerLock)).Scan(&owned)
-	if err != nil || !owned {
-		conn.Release()
-		if err != nil {
-			return nil, err
-		}
-		return nil, errors.New("another API owns monitoring recovery")
-	}
-	m := &Manager{conn: conn}
-	if err := m.checkpoint(ctx, true); err != nil {
+	m := &Manager{pool: pool}
+	if err := m.acquire(ctx); err != nil {
 		m.Close()
 		return nil, err
 	}
 	return m, nil
 }
 
-func (m *Manager) Checkpoint(ctx context.Context) error { return m.checkpoint(ctx, false) }
+func (m *Manager) acquire(ctx context.Context) error {
+	conn, err := m.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	var owned bool
+	err = conn.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", int64(ownerLock)).Scan(&owned)
+	if err != nil {
+		// Acquisition may have succeeded server-side even if its reply was lost.
+		// Never return a potentially locked session to the pool.
+		m.conn = conn
+		m.release()
+		return err
+	}
+	if !owned {
+		conn.Release()
+		return nil
+	}
+	m.conn = conn
+	if err := m.checkpoint(ctx, true); err != nil {
+		m.release()
+		return err
+	}
+	log.Printf("Recovery leadership acquired")
+	return nil
+}
+
+// Checkpoint renews leadership or attempts takeover. After any renewal error,
+// discard the session so the next tick can reconnect and compete again.
+func (m *Manager) Checkpoint(ctx context.Context) error {
+	if m.closed {
+		return errors.New("recovery manager is closed")
+	}
+	if m.conn == nil {
+		return m.acquire(ctx)
+	}
+	if err := m.checkpoint(ctx, false); err != nil {
+		m.release()
+		log.Printf("Recovery leadership released after checkpoint failure")
+		return err
+	}
+	return nil
+}
 
 func (m *Manager) checkpoint(ctx context.Context, startup bool) error {
 	tx, err := m.conn.Begin(ctx)
@@ -119,6 +154,11 @@ func (m *Manager) checkpoint(ctx context.Context, startup bool) error {
 // Close releases ownership by closing, never returning a session-level lock
 // to the pool. Keep the last checkpoint unchanged as the next gap's boundary.
 func (m *Manager) Close() {
+	m.closed = true
+	m.release()
+}
+
+func (m *Manager) release() {
 	if m.conn == nil {
 		return
 	}

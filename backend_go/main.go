@@ -172,7 +172,8 @@ func main() {
 		MaxHeaderBytes: 1 << 20,
 	}
 
-	// Bind before declaring readiness; workers remain gated until recovery commits.
+	// Bind before competing for recovery leadership. Followers serve through the
+	// shared readiness gate; workers remain gated until the leader commits recovery.
 	listener, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		log.Printf("Listen: %v", err)
