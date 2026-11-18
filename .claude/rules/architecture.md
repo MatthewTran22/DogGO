@@ -19,6 +19,7 @@
 - Handler disambiguates 0 rows: if provider in list → last-provider guard (409); if not → wasn't linked (404).
 
 ## Heartbeat & Monitoring
+- Multiple APIs share one recovery leader elected with a dedicated PostgreSQL advisory-lock session. Followers serve through shared readiness and retry election every five seconds. Checkpoint errors discard the leader session; later ticks reconnect and compete again. Takeover reconciles a conservative coverage gap; database HA and proxy failover are separate concerns.
 - `POST /api/heartbeat` — unauthenticated, API key via `Authorization: Bearer <uuid>` header (not in URL path — keeps keys out of logs).
 - **Rate limiting handled by OpenResty Lua** (see below) — not in the heartbeat handler itself. OpenResty checks a Redis-backed counter before forwarding to watchemgo.
 - `api_key` only returned on Create and Rotate. List/Get/Update use `monitorResponse` which omits `api_key`.
@@ -156,7 +157,7 @@
 
 ## VM Recovery and Coverage Gaps
 - Migration 000014 adds `monitoring_runtime`, `monitoring_gaps`, and nullable per-monitor coverage fields. See `docs/design/vm-recovery.md` for the full contract.
-- `recovery.Manager` owns a dedicated session advisory lock (one API per database), checkpoints every 5s, and reconciles on API restart or a missed 15s lease. The database boot timestamp invalidates old readiness immediately after PostgreSQL restart.
+- The leader `recovery.Manager` owns a dedicated session advisory lock (one leader per database), checkpoints every 5s, and reconciles on takeover or a missed 15s lease. Follower APIs serve through shared readiness and retry election every 5s. Failed leader sessions are discarded before reconnecting. The database boot timestamp invalidates old readiness immediately after PostgreSQL restart.
 - Heartbeat, stale and dequeue queries take `FOR KEY SHARE` on the runtime row (migration 000016). Healthy checkpoints take `FOR NO KEY UPDATE` and recheck lease freshness after acquiring it, allowing renewal alongside gate readers. Startup and invalid/expired leases still take `FOR UPDATE` before reconciliation locks monitor evidence. Workers cannot process before reconciliation commits.
 - Preserve stored status and actual ping/deadline timestamps. Public status becomes `unknown` when an active monitor has an expired original deadline and unresolved gap fields. Stale checks use the latest gap end plus interval and capped grace for these monitors, then enqueue the ordinary down alert. Fresh heartbeats clear coverage, never fabricate service recovery, and cannot rewind newer evidence.
 - Gap events, gap flags and gap notices commit together. `monitoring_resumed`, `first_ping`, and `recovery` events are also atomic with the fresh heartbeat; down-event logging retains its best-effort pattern.
