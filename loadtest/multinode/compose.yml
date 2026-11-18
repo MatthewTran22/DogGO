@@ -1,0 +1,103 @@
+# Standalone local topology experiment; do not merge with production Compose.
+# No CPU quotas: this checks shared-database ownership, not OCI capacity.
+x-api: &api
+  image: ${BACKEND_IMAGE:-doggo-multinode-api:local}
+  build:
+    context: ../../backend_go
+  restart: "no"
+  networks: [app, database]
+  depends_on:
+    postgres:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health/ready"]
+    interval: 5s
+    timeout: 3s
+    retries: 3
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: "no"
+    environment:
+      POSTGRES_USER: watchemgo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Use the local .env.example}
+      POSTGRES_DB: doggo_multinode
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "watchemgo", "-d", "doggo_multinode"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api1:
+    <<: *api
+    environment:
+      DATABASE_URL: postgres://watchemgo:${POSTGRES_PASSWORD}@postgres:5432/doggo_multinode?sslmode=disable&application_name=api1
+      SESSION_SECRET: ${SESSION_SECRET:?Use the local .env.example}
+      MOCK_MODE: "false"
+
+  api2:
+    <<: *api
+    environment:
+      DATABASE_URL: postgres://watchemgo:${POSTGRES_PASSWORD}@postgres:5432/doggo_multinode?sslmode=disable&application_name=api2
+      SESSION_SECRET: ${SESSION_SECRET:?Use the local .env.example}
+      MOCK_MODE: "false"
+
+  stalechecker:
+    image: ${BACKEND_IMAGE:-doggo-multinode-api:local}
+    restart: "no"
+    command: ["./stalechecker"]
+    environment:
+      DATABASE_URL: postgres://watchemgo:${POSTGRES_PASSWORD}@postgres:5432/doggo_multinode?sslmode=disable&application_name=scanner
+      POLL_INTERVAL: "10s"
+    networks: [database]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  alertworker:
+    image: ${BACKEND_IMAGE:-doggo-multinode-api:local}
+    restart: "no"
+    command: ["./alertworker"]
+    environment:
+      DATABASE_URL: postgres://watchemgo:${POSTGRES_PASSWORD}@postgres:5432/doggo_multinode?sslmode=disable&application_name=alerts
+      SESSION_SECRET: ${SESSION_SECRET:?Use the local .env.example}
+      MOCK_MODE: "false"
+      POLL_INTERVAL: "5s"
+    networks: [database]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  proxy1:
+    image: nginx:1.28-alpine
+    restart: "no"
+    environment:
+      API_HOST: api1
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
+    ports: ["127.0.0.1:18101:80"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/templates/nginx.conf.template:ro
+    networks: [app]
+
+  proxy2:
+    image: nginx:1.28-alpine
+    restart: "no"
+    environment:
+      API_HOST: api2
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
+    ports: ["127.0.0.1:18102:80"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/templates/nginx.conf.template:ro
+    networks: [app]
+
+networks:
+  app:
+  database:
+    internal: true
+
+volumes:
+  pgdata:
