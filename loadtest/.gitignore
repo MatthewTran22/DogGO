@@ -1,0 +1,13 @@
+.env
+.session-secret
+.monitoring/
+.env.ssh
+.env.ssh.cisco
+.env.k6
+.env.k6.cisco
+results/
+keys*.json
+
+# Local-only: retired experiments and the old Mac-database runner.
+archive/
+__pycache__/
