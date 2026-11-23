@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -63,9 +62,8 @@ type HeartbeatQuerier interface {
 
 // HeartbeatHandler holds dependencies for the heartbeat endpoint.
 type HeartbeatHandler struct {
-	Queries   HeartbeatQuerier
-	Pool      TxBeginner    // nil-safe: if nil, service-message writes run without a transaction (tests).
-	MaxJitter time.Duration // Maximum random delay before DB write to spread thundering-herd bursts. Zero disables jitter.
+	Queries HeartbeatQuerier
+	Pool    TxBeginner // nil-safe: if nil, service-message writes run without a transaction (tests).
 }
 
 // Ping records a heartbeat for the monitor identified by the API key in the
@@ -82,17 +80,6 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 	svcMsg, ok := decodeServiceMessage(w, r)
 	if !ok {
 		return
-	}
-
-	// Spread concurrent DB writes by sleeping a random duration in [0, MaxJitter).
-	// Monitors fired by cron at the same second get staggered across the jitter window.
-	if h.MaxJitter > 0 {
-		jitter := time.Duration(rand.Int64N(int64(h.MaxJitter)))
-		select {
-		case <-time.After(jitter):
-		case <-r.Context().Done():
-			return
-		}
 	}
 
 	row, err := h.recordHeartbeatWithRecoveryRetry(r.Context(), apiKey, heartbeatAt)

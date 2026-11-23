@@ -77,9 +77,8 @@ func main() {
 	}
 
 	hb := &handlers.HeartbeatHandler{
-		Queries:   queries,
-		Pool:      pool,
-		MaxJitter: 5 * time.Second,
+		Queries: queries,
+		Pool:    pool,
 	}
 
 	// Server-scoped tracker for goroutines handlers spawn for fire-and-forget
