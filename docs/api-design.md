@@ -99,7 +99,7 @@ Eight active tables (plus one deprecated), defined in `backend_go/db/migrations/
 | `name` | `TEXT` | Display name from OAuth provider |
 | `avatar_url` | `TEXT` | Profile image from OAuth provider |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
-| `monitor_limit` | `INTEGER` (nullable, default 5) | Max monitors the user can create. NULL = unlimited (grandfathered existing users). New users get 5. |
+| `monitor_limit` | `INTEGER` (nullable, default 100) | Max monitors the user can create. NULL = unlimited (grandfathered existing users). New users get 100. |
 
 ### `user_providers` — links OAuth identities to users
 
@@ -393,7 +393,7 @@ GET       /api/config                Public config (discord_client_id, slack_cli
 - Users can only access their own servers (filter by UserID from session)
 - `GET /api/servers` returns a paginated envelope: `{ servers: [...], total: N, page: N, per_page: 5, monitor_count: N, monitor_limit: N|null }`. Defaults to page 1 if `?page` is omitted. Supports `?sort=` with values: `created` (default, newest first), `name` (A-Z), `status` (down first). Invalid sort values default to `created`. Supports `?search=` for case-insensitive substring matching on monitor name (empty string returns all). The search parameter is trimmed of whitespace. Implemented as 3 separate sqlc queries (one per sort order) dispatched by the handler, each with an optional search filter via SQL `ILIKE`. `monitor_count` is the user's total monitor count (unfiltered by search) and `monitor_limit` is their cap (null = unlimited). These are fetched via the read-only `GetMonitorUsage` query.
 - **Ownership enforced at query level:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = ?` in the WHERE clause, so the database itself prevents cross-user access even if a handler has a bug. `DeleteMonitor` returns rows affected so the handler can return 404 when nothing matched (wrong ID or wrong owner). `FindMarkStaleAndEnqueueAlerts` is intentionally unscoped — it's used by the stale checker process as a system action, not a user request.
-- **Per-user monitor limit:** `POST /api/servers` checks `users.monitor_limit` before creating a monitor. NULL = unlimited (grandfathered existing users), default 5 for new users. The limit check and INSERT are wrapped in a single transaction. `CheckMonitorLimit` uses a correlated subquery with `FOR UPDATE OF u` to lock the user row, serializing concurrent creates and preventing TOCTOU races. Returns 403 "monitor limit reached" if at or over the limit.
+- **Per-user monitor limit:** `POST /api/servers` checks `users.monitor_limit` before creating a monitor. NULL = unlimited (grandfathered existing users), default 100 for new users. The limit check and INSERT are wrapped in a single transaction. `CheckMonitorLimit` uses a correlated subquery with `FOR UPDATE OF u` to lock the user row, serializing concurrent creates and preventing TOCTOU races. Returns 403 "monitor limit reached" if at or over the limit.
 
 ---
 
