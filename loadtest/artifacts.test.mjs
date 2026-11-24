@@ -53,7 +53,7 @@ test('remote-run fetch output round-trips through parse and unpack', () => {
     writeFileSync(resolve(staging, 'metrics-api.txt'), 'watchemgo_up 1\n'.repeat(5000));
     execFileSync('tar', ['-cf', resolve(folder, 'artifacts', `${runId}.tar`), '-C', staging, 'containers.json', 'metrics-api.txt']);
     const fetched = spawnSync('python3', [resolve(directory, 'remote-run.py')], {
-      input: JSON.stringify({ node: 'node1', action: 'fetch', run_id: runId }), encoding: 'utf8', env: { ...process.env, HOME: home },
+      input: JSON.stringify({ node: 'node1', action: 'fetch', run_id: runId, offset: 0, length: 1024 * 1024 }), encoding: 'utf8', env: { ...process.env, HOME: home },
     });
     assert.equal(fetched.status, 0, fetched.stderr);
     const target = resolve(home, 'mac', 'node1');

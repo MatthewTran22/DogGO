@@ -8,6 +8,7 @@ read progress later (run-k6.mjs --status / --collect).
 Usage: python3 capacity_job.py JOB_DIR   (JOB_DIR holds config.json and k6/)
 """
 import datetime
+import gzip
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,11 @@ TIME_WAIT_SECONDS = 60   # Linux holds a closed client port this long
 SEARCH_GAP_SECONDS = 60  # between repeated searches (RUNS > 1): let the system settle
 MAX_FAILED_IN_A_ROW = 3  # repeated searches: stop if the measurement keeps breaking
 K6_CONTAINER = 'doggo-k6-load'
+DB_CONTAINER = 'doggo-k6-db-postgres-1'
+# Per-search database sizing: does the system drift as data accumulates?
+DB_SIZE_SQL = ("COPY (SELECT relname AS table_name, n_live_tup, n_dead_tup, pg_total_relation_size(relid) AS bytes, "
+               "(SELECT pg_database_size(current_database())) AS database_bytes "
+               "FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC) TO STDOUT WITH CSV HEADER")
 
 
 class NoConclusion(Exception):
@@ -293,6 +299,7 @@ class Job:
                     self.check_stopping()
                     time.sleep(1)
             started = now()
+            self.reset_statement_stats()
             try:
                 result = find_capacity(self.ceiling, lambda name, rps: self.run_phase(prefix + name, rps), self.cooldown, self.log)
                 failed_in_a_row = 0
@@ -302,6 +309,7 @@ class Job:
                 result = dict(status='failed', error=str(error))
                 failed_in_a_row += 1
             result = dict(result, search=index, started=started, ended=now())
+            self.snapshot('s%03d' % index, started)
             result['verdict'] = self.verdict(result)
             searches.append(result)
             self.log('CAPACITY RESULT%s: %s' % (' (search %d/%d)' % (index, runs) if runs > 1 else '', result['verdict']))
@@ -313,6 +321,39 @@ class Job:
         if runs > 1:
             self.log('AVERAGE: ' + report['verdict'])
         return report
+
+    def psql(self, sql):
+        return subprocess.run(['docker', 'exec', '-i', DB_CONTAINER, 'psql', '-X', '-q', '-U', self.cfg['db_user'], '-d', self.cfg['db_name'],
+                               '-At', '-v', 'ON_ERROR_STOP=1'], input=sql, capture_output=True, text=True, check=True).stdout
+
+    def reset_statement_stats(self):
+        # Each search's pg-statements.csv then covers exactly that search.
+        try:
+            self.psql('SELECT pg_stat_statements_reset();')
+        except Exception as error:
+            self.log('could not reset query statistics: %s' % type(error).__name__)
+
+    def snapshot(self, name, since):
+        """Database and API evidence for one search, in out/<name>/. Best-effort:
+        a failed snapshot is logged and never stops the search series."""
+        folder = self.out / name
+        folder.mkdir(mode=0o700, exist_ok=True)
+        steps = {
+            'pg-statements.csv': lambda: self.psql(self.cfg['stats_sql']),
+            'db-size.csv': lambda: self.psql(DB_SIZE_SQL),
+            'postgres.log.gz': lambda: gzip.compress(subprocess.run(
+                ['docker', 'logs', '--timestamps', '--since', since, '--until', now(), DB_CONTAINER],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True).stdout),
+        }
+        for node, url in sorted(self.cfg.get('metrics_targets', {}).items()):
+            steps['metrics-%s.txt' % node] = lambda url=url: urllib.request.urlopen(url, timeout=5).read()
+        for filename, step in steps.items():
+            try:
+                content = step()
+                (folder / filename).write_bytes(content if isinstance(content, bytes) else content.encode())
+            except Exception as error:
+                (folder / (filename + '.error')).write_text('%s: %s\n' % (type(error).__name__, error))
+        self.log('snapshot %s saved' % name)
 
     def write_report(self, searches, runs):
         # Rewritten after every search, so stopping early keeps everything so far.

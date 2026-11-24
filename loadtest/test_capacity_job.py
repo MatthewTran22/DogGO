@@ -316,6 +316,50 @@ class JobRunnerTests(unittest.TestCase):
         self.run_job(limit=500)
         self.assertEqual(self.docker_runs[0][self.docker_runs[0].index(self.config['image']) + 1:][:2], ['run', '--quiet'])
 
+    def test_every_search_snapshots_db_and_api_evidence_and_resets_stats(self):
+        self.config.update(runs=2, db_user='watchemgo', db_name='doggo_remote_test', stats_sql='COPY (SELECT 1) TO STDOUT',
+                           metrics_targets={'node1': 'http://192.0.2.10:19092/metrics', 'node2': 'http://192.0.2.10:19192/metrics'})
+        real = self.fake_docker(500)
+        calls = []
+        def docker(args, **kwargs):
+            calls.append(args)
+            if args[:2] == ['docker', 'exec']:
+                return SimpleNamespace(returncode=0, stdout='stats for ' + kwargs['input'][:20])
+            if args[:2] == ['docker', 'logs']:
+                return SimpleNamespace(returncode=0, stdout=b'node1 LOG: duration: 150 ms\n')
+            return real(args, **kwargs)
+        class Metrics(Ready):
+            def read(self): return b'process_cpu_seconds_total 1\n'
+        (self.folder / 'config.json').write_text(json.dumps(self.config))
+        with patch.object(job.subprocess, 'run', side_effect=docker), patch.object(job.urllib.request, 'urlopen', return_value=Metrics()), \
+                patch.object(job.Path, 'read_text', autospec=True, side_effect=self.proc_or_file), patch.object(job, 'SEARCH_GAP_SECONDS', 0):
+            job.Job(self.folder).main()
+        for search in ('s001', 's002'):
+            folder = self.folder / 'out' / search
+            self.assertEqual(sorted(f.name for f in folder.iterdir()),
+                             ['db-size.csv', 'metrics-node1.txt', 'metrics-node2.txt', 'pg-statements.csv', 'postgres.log.gz'])
+            self.assertIn(b'duration: 150 ms', job.gzip.decompress((folder / 'postgres.log.gz').read_bytes()))
+        resets = [c for c in calls if c[:2] == ['docker', 'exec']]
+        self.assertTrue(any('watchemgo' in c and 'doggo_remote_test' in c for c in resets))
+        logs = [c for c in calls if c[:2] == ['docker', 'logs']]
+        self.assertEqual(len(logs), 2, 'one log slice per search')
+        self.assertTrue(all('--since' in c and '--until' in c for c in logs))
+
+    def test_a_failed_snapshot_is_recorded_and_the_series_continues(self):
+        self.config.update(runs=2, db_user='watchemgo', db_name='doggo_remote_test', stats_sql='x')
+        real = self.fake_docker(500)
+        def docker(args, **kwargs):
+            if args[:2] in (['docker', 'exec'], ['docker', 'logs']):
+                raise job.subprocess.CalledProcessError(1, args)
+            return real(args, **kwargs)
+        (self.folder / 'config.json').write_text(json.dumps(self.config))
+        with patch.object(job.subprocess, 'run', side_effect=docker), patch.object(job.urllib.request, 'urlopen', return_value=Ready()), \
+                patch.object(job.Path, 'read_text', autospec=True, side_effect=self.proc_or_file), patch.object(job, 'SEARCH_GAP_SECONDS', 0):
+            job.Job(self.folder).main()
+        report = json.loads((self.folder / 'capacity.json').read_text())
+        self.assertEqual(report['counts'], {'found': 2})
+        self.assertTrue((self.folder / 'out' / 's002' / 'pg-statements.csv.error').is_file())
+
 class SummaryTests(unittest.TestCase):
     def test_averages_only_searches_that_found_a_limit(self):
         searches = [dict(status='found', stable_rps=500, failing_rps=520), dict(status='found', stable_rps=540, failing_rps=560),

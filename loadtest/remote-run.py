@@ -20,8 +20,8 @@ import time
 import urllib.request
 
 NODES = ('node1', 'node2', 'db', 'monitoring', 'net')
-NODE_ACTIONS = ('check', 'up', 'heartbeat', 'down', 'fetch', 'discard')
-DB_ACTIONS = ('db-check', 'db-up', 'db-sql', 'db-collect', 'job-start', 'job-status', 'job-stop', 'fetch', 'discard')
+NODE_ACTIONS = ('check', 'up', 'heartbeat', 'down', 'fetch-info', 'fetch', 'discard')
+DB_ACTIONS = ('db-check', 'db-up', 'db-sql', 'db-collect', 'job-start', 'job-status', 'job-stop', 'fetch-info', 'fetch', 'discard')
 MONITORING_ACTIONS = ('mon-check', 'mon-up')
 NET_ACTIONS = ('net-addrs', 'net-listen', 'net-probe')
 K6_SCRIPTS = ('breakpoint.js',)
@@ -224,6 +224,9 @@ def probe(address, port, timeout=2):
 def require_free_ports(host, ports):
     for port in ports:
         with socket.socket() as sock:
+            # Like the servers themselves: closed connections in TIME_WAIT (e.g. right
+            # after a teardown) don't block, but any socket still listening does.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 sock.bind((host, int(port)))
             except OSError:
@@ -279,15 +282,27 @@ def main(p):
                                     if re.fullmatch(r'[0-9.]+', t['address'])]).encode())
         return
 
-    if action in ('fetch', 'discard'):
+    if action in ('fetch-info', 'fetch', 'discard'):
         archive = artifact_path(folder, p.get('run_id'))
         if not archive.is_file() or archive.is_symlink():
             raise RuntimeError('No artifact archive for this run on ' + node)
         if action == 'discard':
             archive.unlink()
             print(node + ': remote artifact copy removed')
+        elif action == 'fetch-info':
+            digest = hashlib.sha256()
+            with open(archive, 'rb') as stream:
+                for block in iter(lambda: stream.read(1 << 20), b''):
+                    digest.update(block)
+            emit_framed(json.dumps({'size': archive.stat().st_size, 'sha256': digest.hexdigest()}).encode())
         else:
-            emit_framed(archive.read_bytes())
+            # One chunk per call, so any archive size fits the transfer buffer.
+            offset, length = int(p.get('offset', 0)), int(p.get('length', 0))
+            if offset < 0 or not 0 < length <= 128 * 1024 * 1024:
+                raise RuntimeError('Invalid chunk')
+            with open(archive, 'rb') as stream:
+                stream.seek(offset)
+                emit_framed(stream.read(length))
         return
 
     if action == 'job-start':
@@ -375,8 +390,13 @@ def main(p):
                 # Job results (status, phases, summaries, k6 logs). keys.json and scripts stay behind.
                 (staging / 'job').mkdir()
                 for item in [*job.glob('*.json'), *job.glob('*.jsonl'), *job.glob('*.log'), *(job / 'out').glob('*')]:
-                    if item.is_file() and not item.is_symlink():
+                    if item.is_symlink():
+                        continue
+                    if item.is_file():
                         shutil.copy2(item, staging / 'job' / item.name)
+                    elif item.is_dir():
+                        # Per-search snapshot folders (s001/, s002/, ...).
+                        shutil.copytree(item, staging / 'job' / item.name, symlinks=False)
             print(node + ': database artifacts saved remotely at ' + str(write_archive(staging, artifact_path(folder, p['run_id']))))
         finally:
             shutil.rmtree(staging, ignore_errors=True)
