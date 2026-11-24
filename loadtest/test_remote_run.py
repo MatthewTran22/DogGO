@@ -126,19 +126,32 @@ class RemoteSafetyTests(unittest.TestCase):
         self.assertFalse(archive.exists())
         self.assertFalse(archive.with_suffix('.partial').exists())
 
-    def test_fetch_prints_verifiable_archive_then_discard_removes_it(self):
-        archive = self.owned_teardown()
-        self.p = dict(node='node1', action='fetch', run_id=self.RUN)
+    def framed(self, payload):
         with patch('sys.stdout', new_callable=io.StringIO) as out:
-            remote.main(self.p)
+            remote.main(payload)
         text = out.getvalue()
-        digest = text.split('\n', 1)[0].split()[1]
         body = text.split('\n', 1)[1].rsplit('DOGGO-ARTIFACT-END', 1)[0]
-        self.assertEqual(remote.hashlib.sha256(remote.base64.b64decode(body)).hexdigest(), digest)
-        self.assertEqual(remote.base64.b64decode(body), archive.read_bytes())
-        self.p['action'] = 'discard'
-        remote.main(self.p)
+        data = remote.base64.b64decode(body)
+        self.assertEqual(remote.hashlib.sha256(data).hexdigest(), text.split('\n', 1)[0].split()[1])
+        return data
+
+    def test_fetch_in_chunks_reassembles_the_archive_then_discard_removes_it(self):
+        archive = self.owned_teardown()
+        info = json.loads(self.framed(dict(node='node1', action='fetch-info', run_id=self.RUN)))
+        self.assertEqual(info['size'], archive.stat().st_size)
+        chunk = 1000  # several chunks for a small archive
+        data = b''.join(self.framed(dict(node='node1', action='fetch', run_id=self.RUN, offset=offset, length=chunk))
+                        for offset in range(0, info['size'], chunk))
+        self.assertEqual(data, archive.read_bytes())
+        self.assertEqual(remote.hashlib.sha256(data).hexdigest(), info['sha256'])
+        remote.main(dict(node='node1', action='discard', run_id=self.RUN))
         self.assertFalse(archive.exists())
+
+    def test_fetch_rejects_invalid_chunks(self):
+        self.owned_teardown()
+        for offset, length in ((-1, 10), (0, 0), (0, 129 * 1024 * 1024)):
+            with self.assertRaisesRegex(RuntimeError, 'Invalid chunk'):
+                remote.main(dict(node='node1', action='fetch', run_id=self.RUN, offset=offset, length=length))
 
     def test_fetch_rejects_path_like_run_ids(self):
         (self.home / 'doggo-k6-node1').mkdir()
@@ -339,6 +352,8 @@ class RemoteSafetyTests(unittest.TestCase):
         (job / 'capacity.json').write_text('{"status": "found"}')
         (job / 'phases.jsonl').write_text('{}\n')
         (job / 'out' / 'ramp-summary.json').write_text('{}')
+        (job / 'out' / 's001').mkdir()
+        (job / 'out' / 's001' / 'pg-statements.csv').write_text('calls\n1\n')
         def docker(args, **kwargs):
             if 'logs' in args:
                 kwargs['stdout'].write(b'log\n')
@@ -347,7 +362,7 @@ class RemoteSafetyTests(unittest.TestCase):
             remote.main(self.db_payload('db-collect', run_id=self.RUN, since='2026-11-23T20:00:00Z', stats_sql='COPY (SELECT 1) TO STDOUT'))
         with remote.tarfile.open(folder / 'artifacts' / (self.RUN + '.tar')) as tar:
             names = tar.getnames()
-        for expected in ('job/capacity.json', 'job/phases.jsonl', 'job/ramp-summary.json', 'job/config.json'):
+        for expected in ('job/capacity.json', 'job/phases.jsonl', 'job/ramp-summary.json', 'job/config.json', 'job/s001/pg-statements.csv'):
             self.assertIn(expected, names)
         self.assertFalse(any('keys' in name or name.endswith('.py') for name in names), names)
 
@@ -411,6 +426,23 @@ class RemoteSafetyTests(unittest.TestCase):
         self.assertEqual(json.loads(remote.base64.b64decode(body)), [])
         with self.assertRaisesRegex(RuntimeError, 'Invalid action for net'):
             remote.main(dict(node='net', action='down'))
+
+    # --- port preflight ---------------------------------------------------------
+
+    def test_port_check_ignores_time_wait_but_refuses_a_listener(self):
+        listener = remote.socket.socket()
+        listener.setsockopt(remote.socket.SOL_SOCKET, remote.socket.SO_REUSEADDR, 1)
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        client = remote.socket.create_connection(('127.0.0.1', port))
+        accepted, _ = listener.accept()
+        with self.assertRaisesRegex(RuntimeError, 'occupied'):
+            remote.require_free_ports('127.0.0.1', [port])
+        accepted.close()  # server side closes first -> its end sits in TIME_WAIT
+        client.close()
+        listener.close()
+        remote.require_free_ports('127.0.0.1', [port])  # free again despite TIME_WAIT
 
 if __name__ == '__main__':
     unittest.main()

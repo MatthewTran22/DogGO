@@ -97,6 +97,8 @@ export const POSTGRES_SETTINGS = [
 export function dbStack(db) {
   return { name: 'doggo-k6-db', services: {
     postgres: { image: images.postgres, pull_policy: 'never', restart: 'unless-stopped', env_file: ['db.env'],
+      // PostgreSQL runs across many test runs; each search saves its own log slice, so cap the total.
+      logging: { driver: 'json-file', options: { 'max-size': '100m', 'max-file': '5' } },
       cpus: DB_CPUS, mem_limit: DB_MEMORY, memswap_limit: DB_MEMORY,
       command: ['postgres', ...POSTGRES_SETTINGS.flatMap(setting => ['-c', setting])],
       ports: [{ target: 5432, published: String(db.port), host_ip: db.host, protocol: 'tcp' }],

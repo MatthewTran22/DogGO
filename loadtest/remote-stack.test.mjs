@@ -70,6 +70,7 @@ test('database stack publishes only on the private address with timing settings'
     assert.ok(postgres.command.includes(setting), setting);
   }
   assert.ok(compose.volumes.pgdata);
+  assert.deepEqual(postgres.logging, { driver: 'json-file', options: { 'max-size': '100m', 'max-file': '5' } }, 'log capped');
 });
 
 test('Docker Compose validates every generated stack without starting containers', () => {

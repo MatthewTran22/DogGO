@@ -3,9 +3,10 @@
 //   node run-k6.mjs --setup --smoke-only    deploy, smoke-check, tear down (no load)
 //   node run-k6.mjs --setup --check         read-only preflight on both servers
 //   node run-k6.mjs --status | --stop | --collect   manage the running job
+//   node run-k6.mjs --cancel                stop the job and tear everything down (keeps logs)
 // APP host: both API stacks. DB host: PostgreSQL, Prometheus/Grafana and the job (k6),
 // which runs detached so the Mac can sleep.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
@@ -17,12 +18,12 @@ import { monitoringFiles, grafanaUrl, PROMETHEUS_PORT, GRAFANA_PORT, LOCAL_GRAFA
 import { discover } from './network.mjs';
 import { newRunId, runDirectory, parseArtifact, unpackArtifact } from './artifacts.mjs';
 
-const USAGE = 'Usage: node run-k6.mjs --setup [--check | --smoke-only]\n       node run-k6.mjs --status | --stop | --collect';
+const USAGE = 'Usage: node run-k6.mjs --setup [--check | --smoke-only]\n       node run-k6.mjs --status | --stop | --collect | --cancel';
 const args = process.argv.slice(2);
 const setup = args[0] === '--setup';
 const mode = setup ? (args[1] || '--start') : args[0];
 if (args.length > 2 || (setup ? !['--start', '--check', '--smoke-only'].includes(mode) || (args[1] && args.length !== 2)
-  : args.length !== 1 || !['--status', '--stop', '--collect'].includes(mode))) {
+  : args.length !== 1 || !['--status', '--stop', '--collect', '--cancel'].includes(mode))) {
   console.error(USAGE);
   process.exit(2);
 }
@@ -87,9 +88,20 @@ const sql = text => captured('db', dbPayload('db-sql', { sql: text })).toString(
 const jobStatus = () => JSON.parse(captured('db', dbPayload('job-status')).toString('utf8') || '{}');
 // Pull an archive back to the Mac, then delete the remote copy only after its digest
 // verifies. On failure the remote copy stays for manual retrieval.
+const CHUNK_BYTES = 64 * 1024 * 1024;
+function fetchArchive(host, node, runId) {
+  const { size, sha256 } = JSON.parse(captured(host, { node, action: 'fetch-info', run_id: runId }).toString('utf8'));
+  const parts = [];
+  for (let offset = 0; offset < size; offset += CHUNK_BYTES) {
+    parts.push(captured(host, { node, action: 'fetch', run_id: runId, offset, length: CHUNK_BYTES }, 900));
+  }
+  const data = Buffer.concat(parts);
+  if (data.length !== size || createHash('sha256').update(data).digest('hex') !== sha256) throw Error('archive changed or was corrupted in transfer');
+  return data;
+}
 async function retrieve(host, node, runId, target) {
   try {
-    unpackArtifact(captured(host, { node, action: 'fetch', run_id: runId }, 900), target);
+    unpackArtifact(fetchArchive(host, node, runId), target);
     await remote(host, { node, action: 'discard', run_id: runId });
     console.log(`${node}: artifacts saved to ${target}`);
   } catch (error) {
@@ -248,7 +260,10 @@ async function deploy(runId, results) {
     Object.assign(scriptEnv, { BASE_URLS: targets.join(','), KEYS_FILE: '/scripts/keys.json' });
     const jobConfig = { run_id: runId, runs, setup_started: setupStarted, image: images.k6,
       script: 'breakpoint.js', targets, key_count: keyCount, rate_limit: Number(rateLimit),
-      env: scriptEnv, k6_env: K6_OPTIONS };
+      env: scriptEnv, k6_env: K6_OPTIONS,
+      // For the per-search snapshots the job takes itself (query stats, slow log, API metrics, table sizes).
+      db_user: db.user, db_name: db.name, stats_sql: STATS_SQL,
+      metrics_targets: Object.fromEntries(nodes.map(node => [node, `http://${appIp}:${nodePorts(node).apiMetrics}/metrics`])) };
     await remote('db', dbPayload('job-start', { config: jobConfig, keys,
       job_script: readFileSync(resolve(directory, 'capacity_job.py'), 'utf8'),
       scripts: { 'breakpoint.js': readFileSync(resolve(directory, 'breakpoint.js'), 'utf8') } }));
@@ -272,6 +287,20 @@ try {
   } else if (mode === '--stop') {
     await remote('db', dbPayload('job-stop'));
     console.log('Then copy results and tear down with: node loadtest/run-k6.mjs --collect');
+  } else if (mode === '--cancel') {
+    // One step: stop the job if it is running, wait for it to exit, then collect and tear down.
+    let status = jobStatus();
+    if (!status.run_id) throw Error('No load-test job to cancel');
+    if (status.state === 'running' && status.alive) {
+      await remote('db', dbPayload('job-stop'));
+      for (let attempt = 0; attempt < 30 && status.state === 'running' && status.alive; attempt++) {
+        await new Promise(done => setTimeout(done, 2000));
+        status = jobStatus();
+      }
+      if (status.state === 'running' && status.alive) throw Error(`Job ${status.run_id} did not stop within 60 s; nothing was torn down. Check --status and retry.`);
+    }
+    printStatus(status);
+    await collect(status.run_id, status.setup_started || status.started, runDirectory(directory, status.run_id));
   } else if (mode === '--collect') {
     const status = jobStatus();
     if (!status.run_id) throw Error('No load-test job to collect');

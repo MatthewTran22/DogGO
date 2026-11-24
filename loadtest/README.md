@@ -35,6 +35,7 @@ node loadtest/run-k6.mjs --setup
 node loadtest/run-k6.mjs --status    # progress, any time
 node loadtest/run-k6.mjs --collect   # after it ends: copy results here, tear down the APP stacks
 node loadtest/run-k6.mjs --stop      # end early (then --collect)
+node loadtest/run-k6.mjs --cancel    # stop + collect + tear down in one step
 ```
 
 ### Live dashboard
