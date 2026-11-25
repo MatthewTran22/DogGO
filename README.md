@@ -30,7 +30,7 @@ DogGO is a web-based service that monitors services and background jobs using au
 - **DB-driven stale checking:** A dedicated `stalechecker` process polls Postgres for monitors whose grace period has expired, marking them "down" and enqueueing alerts atomically. Supports multiple concurrent instances via `FOR UPDATE SKIP LOCKED`.
 - **API key security:** Keys are shown only once on creation or rotation and never returned on read operations.
 - **CI/CD pipeline:** Automated lint, test, and Docker builds via GitHub Actions, with separate staging, production canary, and subsequent VM deployment jobs. Deployments include smoke tests.
-- **k6 load testing:** Staging heartbeat tests measured latency, failures, and capacity limits. The [load-test report](https://github.com/SJSU-CMPE-195/DogGO/blob/load-testing-k6/docs/load-testing-k6-findings.md) records a 45-minute ramp peaking at 50 requests/second with no failed requests, and timeout onset around 65–70 requests/second in higher-load runs. Results apply to the tested staging VM and heartbeat traffic; dashboard and login traffic were not tested.
+- **k6 single node load test:** A breakpoint test on a single node (1 CPU core, 2 GB, k6 ramping `POST /api/heartbeat`) sustained **94 requests/second** with no request slower than 500 ms and no errors. The [single-node load-test report](docs/single-node-loadtest.md) shows the run ended at about 167 requests/second, when nginx ran out of its 2,048 connection slots. Results apply to the tested single-node setup and heartbeat traffic; dashboard and login traffic were not tested.
 
 ### Incomplete and Remaining for the Expo
 
