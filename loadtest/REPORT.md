@@ -51,24 +51,13 @@ flowchart LR
   mac -. SSH .-> APP
 ```
 
-Solid lines carry test traffic. Dotted lines are monitoring and control,
-never in the request path.
+Solid lines carry test traffic; dotted lines are monitoring and control.
+The APIs run the staging image; k6 is version 2.4.0.
 
-| Component | Server | Resources |
-|---|---|---|
-| API `node1`, `node2` (staging image), each with nginx/OpenResty and Redis | APP | each API: 1 CPU, 2 GB |
-| PostgreSQL 17 | DB | 1 CPU, 2 GB |
-| k6 2.4.0, Prometheus, Grafana | DB | uncapped |
-
-- Traffic runs over the servers' own network. No laptop, VPN or tunnel is in
-  the path.
-- Each request is `POST /api/heartbeat` on a new TCP connection, split
-  across both nodes.
-  This is the worst case; clients that reuse connections would add less
-  load.
+- Each request opens a new TCP connection, the worst case.
 - 9,000 seeded monitors at a 60/min per-key limit, so there were no 429s.
 - stalechecker and alertworker were not deployed.
-- The stacks were not restarted between trials.
+- Nothing was restarted between trials.
 
 ## Method
 
