@@ -148,12 +148,8 @@ Average max sustainable rate for each block of 10 trials:
 
 ## Data
 
-Raw results are in `results/remote-2026-11-23T23-55-01.832Z/` on the
-collecting machine (gitignored, 858 MB):
-- `capacity.json`: the summary and each trial's result
-- `phases.jsonl`: one line per phase
-- `sNNN/`: per-trial query statistics, table sizes, PostgreSQL log and node
-  metrics
-- `node1/`, `node2/`: container logs and state
+The raw results (858 MB of logs, query statistics and per-trial snapshots)
+are too large for the repository. They are not published; ask the test's
+author for a copy. Every figure in this report comes from them.
 
 Reproduce with `RUNS=100 node loadtest/run-k6.mjs --setup`.
