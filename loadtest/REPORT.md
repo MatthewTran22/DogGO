@@ -13,6 +13,8 @@ this folder ([README.md](README.md)).
 | p95 at the max sustainable rate | 4 ms median (worst trial 375 ms) |
 | Trials that found a limit | 100 of 100 |
 
+![Max sustainable RPS for each of the 100 trials, mean 232.9](capacity-per-trial.svg)
+
 "Max sustainable" means a 2-minute hold with no failed requests and p95 under
 1 s. These numbers apply to this workload and sizing, not to production in
 general.

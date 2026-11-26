@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 340" width="800" height="340" role="img" aria-labelledby="title desc">
+<title id="title">Max sustainable RPS per trial</title>
+<desc id="desc">Max sustainable heartbeat rate for each of 100 trials. Mean 232.9 RPS, range 163 to 268, no trend over time.</desc>
+<style>
+  .surface{fill:#fcfcfb} .title{fill:#0b0b0b} .sub{fill:#52514e} .muted{fill:#898781}
+  .grid{stroke:#e1e0d9} .axis{stroke:#c3c2b7} .series{stroke:#2a78d6} .dot{fill:#2a78d6;stroke:#fcfcfb}
+  .mean{stroke:#52514e} .label{fill:#0b0b0b}
+  text{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+  @media (prefers-color-scheme: dark){
+    .surface{fill:#1a1a19} .title{fill:#f0efec} .sub{fill:#c3c2b7}
+    .grid{stroke:#2c2c2a} .axis{stroke:#383835} .series{stroke:#3987e5} .dot{fill:#3987e5;stroke:#1a1a19}
+    .mean{stroke:#c3c2b7} .label{fill:#f0efec}
+  }
+</style>
+<rect class="surface" width="800" height="340" rx="8"/>
+<text class="title" x="56" y="26" font-size="16" font-weight="600">Max sustainable RPS per trial</text>
+<text class="sub" x="56" y="44" font-size="12">Highest rate held for 2 minutes with no errors and p95 under 1 s</text>
+<line class="axis" x1="56" x2="776" y1="292.0" y2="292.0" stroke-width="1"/>
+<text class="muted" x="48" y="296.0" font-size="11" text-anchor="end">150</text>
+<line class="grid" x1="56" x2="776" y1="213.3" y2="213.3" stroke-width="1"/>
+<text class="muted" x="48" y="217.3" font-size="11" text-anchor="end">200</text>
+<line class="grid" x1="56" x2="776" y1="134.7" y2="134.7" stroke-width="1"/>
+<text class="muted" x="48" y="138.7" font-size="11" text-anchor="end">250</text>
+<line class="grid" x1="56" x2="776" y1="56.0" y2="56.0" stroke-width="1"/>
+<text class="muted" x="48" y="60.0" font-size="11" text-anchor="end">300</text>
+<text class="muted" x="56.0" y="310" font-size="11" text-anchor="middle">1</text>
+<text class="muted" x="230.5" y="310" font-size="11" text-anchor="middle">25</text>
+<text class="muted" x="412.4" y="310" font-size="11" text-anchor="middle">50</text>
+<text class="muted" x="594.2" y="310" font-size="11" text-anchor="middle">75</text>
+<text class="muted" x="776.0" y="310" font-size="11" text-anchor="middle">100</text>
+<text class="muted" x="416.0" y="330" font-size="11" text-anchor="middle">Trial</text>
+<text class="muted" x="14" y="174.0" font-size="11" text-anchor="middle" transform="rotate(-90 14 174.0)">RPS</text>
+<line class="mean" x1="56" x2="776" y1="161.5" y2="161.5" stroke-width="1.5" stroke-dasharray="5 4"/>
+<circle class="dot" cx="56.0" cy="254.2" r="4" stroke-width="1.5"><title>Trial 1: 174 RPS</title></circle>
+<circle class="dot" cx="63.3" cy="164.6" r="4" stroke-width="1.5"><title>Trial 2: 231 RPS</title></circle>
+<circle class="dot" cx="70.5" cy="150.4" r="4" stroke-width="1.5"><title>Trial 3: 240 RPS</title></circle>
+<circle class="dot" cx="77.8" cy="123.7" r="4" stroke-width="1.5"><title>Trial 4: 257 RPS</title></circle>
+<circle class="dot" cx="85.1" cy="271.5" r="4" stroke-width="1.5"><title>Trial 5: 163 RPS</title></circle>
+<circle class="dot" cx="92.4" cy="123.7" r="4" stroke-width="1.5"><title>Trial 6: 257 RPS</title></circle>
+<circle class="dot" cx="99.6" cy="123.7" r="4" stroke-width="1.5"><title>Trial 7: 257 RPS</title></circle>
+<circle class="dot" cx="106.9" cy="123.7" r="4" stroke-width="1.5"><title>Trial 8: 257 RPS</title></circle>
+<circle class="dot" cx="114.2" cy="185.0" r="4" stroke-width="1.5"><title>Trial 9: 218 RPS</title></circle>
+<circle class="dot" cx="121.5" cy="109.5" r="4" stroke-width="1.5"><title>Trial 10: 266 RPS</title></circle>
+<circle class="dot" cx="128.7" cy="109.5" r="4" stroke-width="1.5"><title>Trial 11: 266 RPS</title></circle>
+<circle class="dot" cx="136.0" cy="139.4" r="4" stroke-width="1.5"><title>Trial 12: 247 RPS</title></circle>
+<circle class="dot" cx="143.3" cy="123.7" r="4" stroke-width="1.5"><title>Trial 13: 257 RPS</title></circle>
+<circle class="dot" cx="150.5" cy="178.7" r="4" stroke-width="1.5"><title>Trial 14: 222 RPS</title></circle>
+<circle class="dot" cx="157.8" cy="254.2" r="4" stroke-width="1.5"><title>Trial 15: 174 RPS</title></circle>
+<circle class="dot" cx="165.1" cy="178.7" r="4" stroke-width="1.5"><title>Trial 16: 222 RPS</title></circle>
+<circle class="dot" cx="172.4" cy="115.8" r="4" stroke-width="1.5"><title>Trial 17: 262 RPS</title></circle>
+<circle class="dot" cx="179.6" cy="164.6" r="4" stroke-width="1.5"><title>Trial 18: 231 RPS</title></circle>
+<circle class="dot" cx="186.9" cy="205.5" r="4" stroke-width="1.5"><title>Trial 19: 205 RPS</title></circle>
+<circle class="dot" cx="194.2" cy="123.7" r="4" stroke-width="1.5"><title>Trial 20: 257 RPS</title></circle>
+<circle class="dot" cx="201.5" cy="109.5" r="4" stroke-width="1.5"><title>Trial 21: 266 RPS</title></circle>
+<circle class="dot" cx="208.7" cy="123.7" r="4" stroke-width="1.5"><title>Trial 22: 257 RPS</title></circle>
+<circle class="dot" cx="216.0" cy="123.7" r="4" stroke-width="1.5"><title>Trial 23: 257 RPS</title></circle>
+<circle class="dot" cx="223.3" cy="123.7" r="4" stroke-width="1.5"><title>Trial 24: 257 RPS</title></circle>
+<circle class="dot" cx="230.5" cy="123.7" r="4" stroke-width="1.5"><title>Trial 25: 257 RPS</title></circle>
+<circle class="dot" cx="237.8" cy="178.7" r="4" stroke-width="1.5"><title>Trial 26: 222 RPS</title></circle>
+<circle class="dot" cx="245.1" cy="254.2" r="4" stroke-width="1.5"><title>Trial 27: 174 RPS</title></circle>
+<circle class="dot" cx="252.4" cy="164.6" r="4" stroke-width="1.5"><title>Trial 28: 231 RPS</title></circle>
+<circle class="dot" cx="259.6" cy="164.6" r="4" stroke-width="1.5"><title>Trial 29: 231 RPS</title></circle>
+<circle class="dot" cx="266.9" cy="170.9" r="4" stroke-width="1.5"><title>Trial 30: 227 RPS</title></circle>
+<circle class="dot" cx="274.2" cy="199.2" r="4" stroke-width="1.5"><title>Trial 31: 209 RPS</title></circle>
+<circle class="dot" cx="281.5" cy="164.6" r="4" stroke-width="1.5"><title>Trial 32: 231 RPS</title></circle>
+<circle class="dot" cx="288.7" cy="123.7" r="4" stroke-width="1.5"><title>Trial 33: 257 RPS</title></circle>
+<circle class="dot" cx="296.0" cy="106.3" r="4" stroke-width="1.5"><title>Trial 34: 268 RPS</title></circle>
+<circle class="dot" cx="303.3" cy="115.8" r="4" stroke-width="1.5"><title>Trial 35: 262 RPS</title></circle>
+<circle class="dot" cx="310.5" cy="139.4" r="4" stroke-width="1.5"><title>Trial 36: 247 RPS</title></circle>
+<circle class="dot" cx="317.8" cy="123.7" r="4" stroke-width="1.5"><title>Trial 37: 257 RPS</title></circle>
+<circle class="dot" cx="325.1" cy="123.7" r="4" stroke-width="1.5"><title>Trial 38: 257 RPS</title></circle>
+<circle class="dot" cx="332.4" cy="185.0" r="4" stroke-width="1.5"><title>Trial 39: 218 RPS</title></circle>
+<circle class="dot" cx="339.6" cy="139.4" r="4" stroke-width="1.5"><title>Trial 40: 247 RPS</title></circle>
+<circle class="dot" cx="346.9" cy="199.2" r="4" stroke-width="1.5"><title>Trial 41: 209 RPS</title></circle>
+<circle class="dot" cx="354.2" cy="170.9" r="4" stroke-width="1.5"><title>Trial 42: 227 RPS</title></circle>
+<circle class="dot" cx="361.5" cy="205.5" r="4" stroke-width="1.5"><title>Trial 43: 205 RPS</title></circle>
+<circle class="dot" cx="368.7" cy="199.2" r="4" stroke-width="1.5"><title>Trial 44: 209 RPS</title></circle>
+<circle class="dot" cx="376.0" cy="170.9" r="4" stroke-width="1.5"><title>Trial 45: 227 RPS</title></circle>
+<circle class="dot" cx="383.3" cy="254.2" r="4" stroke-width="1.5"><title>Trial 46: 174 RPS</title></circle>
+<circle class="dot" cx="390.5" cy="199.2" r="4" stroke-width="1.5"><title>Trial 47: 209 RPS</title></circle>
+<circle class="dot" cx="397.8" cy="109.5" r="4" stroke-width="1.5"><title>Trial 48: 266 RPS</title></circle>
+<circle class="dot" cx="405.1" cy="185.0" r="4" stroke-width="1.5"><title>Trial 49: 218 RPS</title></circle>
+<circle class="dot" cx="412.4" cy="185.0" r="4" stroke-width="1.5"><title>Trial 50: 218 RPS</title></circle>
+<circle class="dot" cx="419.6" cy="123.7" r="4" stroke-width="1.5"><title>Trial 51: 257 RPS</title></circle>
+<circle class="dot" cx="426.9" cy="106.3" r="4" stroke-width="1.5"><title>Trial 52: 268 RPS</title></circle>
+<circle class="dot" cx="434.2" cy="271.5" r="4" stroke-width="1.5"><title>Trial 53: 163 RPS</title></circle>
+<circle class="dot" cx="441.5" cy="115.8" r="4" stroke-width="1.5"><title>Trial 54: 262 RPS</title></circle>
+<circle class="dot" cx="448.7" cy="199.2" r="4" stroke-width="1.5"><title>Trial 55: 209 RPS</title></circle>
+<circle class="dot" cx="456.0" cy="271.5" r="4" stroke-width="1.5"><title>Trial 56: 163 RPS</title></circle>
+<circle class="dot" cx="463.3" cy="254.2" r="4" stroke-width="1.5"><title>Trial 57: 174 RPS</title></circle>
+<circle class="dot" cx="470.5" cy="185.0" r="4" stroke-width="1.5"><title>Trial 58: 218 RPS</title></circle>
+<circle class="dot" cx="477.8" cy="139.4" r="4" stroke-width="1.5"><title>Trial 59: 247 RPS</title></circle>
+<circle class="dot" cx="485.1" cy="123.7" r="4" stroke-width="1.5"><title>Trial 60: 257 RPS</title></circle>
+<circle class="dot" cx="492.4" cy="123.7" r="4" stroke-width="1.5"><title>Trial 61: 257 RPS</title></circle>
+<circle class="dot" cx="499.6" cy="170.9" r="4" stroke-width="1.5"><title>Trial 62: 227 RPS</title></circle>
+<circle class="dot" cx="506.9" cy="139.4" r="4" stroke-width="1.5"><title>Trial 63: 247 RPS</title></circle>
+<circle class="dot" cx="514.2" cy="178.7" r="4" stroke-width="1.5"><title>Trial 64: 222 RPS</title></circle>
+<circle class="dot" cx="521.5" cy="115.8" r="4" stroke-width="1.5"><title>Trial 65: 262 RPS</title></circle>
+<circle class="dot" cx="528.7" cy="123.7" r="4" stroke-width="1.5"><title>Trial 66: 257 RPS</title></circle>
+<circle class="dot" cx="536.0" cy="109.5" r="4" stroke-width="1.5"><title>Trial 67: 266 RPS</title></circle>
+<circle class="dot" cx="543.3" cy="139.4" r="4" stroke-width="1.5"><title>Trial 68: 247 RPS</title></circle>
+<circle class="dot" cx="550.5" cy="156.7" r="4" stroke-width="1.5"><title>Trial 69: 236 RPS</title></circle>
+<circle class="dot" cx="557.8" cy="123.7" r="4" stroke-width="1.5"><title>Trial 70: 257 RPS</title></circle>
+<circle class="dot" cx="565.1" cy="249.5" r="4" stroke-width="1.5"><title>Trial 71: 177 RPS</title></circle>
+<circle class="dot" cx="572.4" cy="170.9" r="4" stroke-width="1.5"><title>Trial 72: 227 RPS</title></circle>
+<circle class="dot" cx="579.6" cy="170.9" r="4" stroke-width="1.5"><title>Trial 73: 227 RPS</title></circle>
+<circle class="dot" cx="586.9" cy="139.4" r="4" stroke-width="1.5"><title>Trial 74: 247 RPS</title></circle>
+<circle class="dot" cx="594.2" cy="139.4" r="4" stroke-width="1.5"><title>Trial 75: 247 RPS</title></circle>
+<circle class="dot" cx="601.5" cy="205.5" r="4" stroke-width="1.5"><title>Trial 76: 205 RPS</title></circle>
+<circle class="dot" cx="608.7" cy="123.7" r="4" stroke-width="1.5"><title>Trial 77: 257 RPS</title></circle>
+<circle class="dot" cx="616.0" cy="199.2" r="4" stroke-width="1.5"><title>Trial 78: 209 RPS</title></circle>
+<circle class="dot" cx="623.3" cy="156.7" r="4" stroke-width="1.5"><title>Trial 79: 236 RPS</title></circle>
+<circle class="dot" cx="630.5" cy="123.7" r="4" stroke-width="1.5"><title>Trial 80: 257 RPS</title></circle>
+<circle class="dot" cx="637.8" cy="178.7" r="4" stroke-width="1.5"><title>Trial 81: 222 RPS</title></circle>
+<circle class="dot" cx="645.1" cy="199.2" r="4" stroke-width="1.5"><title>Trial 82: 209 RPS</title></circle>
+<circle class="dot" cx="652.4" cy="123.7" r="4" stroke-width="1.5"><title>Trial 83: 257 RPS</title></circle>
+<circle class="dot" cx="659.6" cy="199.2" r="4" stroke-width="1.5"><title>Trial 84: 209 RPS</title></circle>
+<circle class="dot" cx="666.9" cy="156.7" r="4" stroke-width="1.5"><title>Trial 85: 236 RPS</title></circle>
+<circle class="dot" cx="674.2" cy="123.7" r="4" stroke-width="1.5"><title>Trial 86: 257 RPS</title></circle>
+<circle class="dot" cx="681.5" cy="178.7" r="4" stroke-width="1.5"><title>Trial 87: 222 RPS</title></circle>
+<circle class="dot" cx="688.7" cy="199.2" r="4" stroke-width="1.5"><title>Trial 88: 209 RPS</title></circle>
+<circle class="dot" cx="696.0" cy="139.4" r="4" stroke-width="1.5"><title>Trial 89: 247 RPS</title></circle>
+<circle class="dot" cx="703.3" cy="185.0" r="4" stroke-width="1.5"><title>Trial 90: 218 RPS</title></circle>
+<circle class="dot" cx="710.5" cy="106.3" r="4" stroke-width="1.5"><title>Trial 91: 268 RPS</title></circle>
+<circle class="dot" cx="717.8" cy="170.9" r="4" stroke-width="1.5"><title>Trial 92: 227 RPS</title></circle>
+<circle class="dot" cx="725.1" cy="199.2" r="4" stroke-width="1.5"><title>Trial 93: 209 RPS</title></circle>
+<circle class="dot" cx="732.4" cy="115.8" r="4" stroke-width="1.5"><title>Trial 94: 262 RPS</title></circle>
+<circle class="dot" cx="739.6" cy="178.7" r="4" stroke-width="1.5"><title>Trial 95: 222 RPS</title></circle>
+<circle class="dot" cx="746.9" cy="185.0" r="4" stroke-width="1.5"><title>Trial 96: 218 RPS</title></circle>
+<circle class="dot" cx="754.2" cy="178.7" r="4" stroke-width="1.5"><title>Trial 97: 222 RPS</title></circle>
+<circle class="dot" cx="761.5" cy="123.7" r="4" stroke-width="1.5"><title>Trial 98: 257 RPS</title></circle>
+<circle class="dot" cx="768.7" cy="123.7" r="4" stroke-width="1.5"><title>Trial 99: 257 RPS</title></circle>
+<circle class="dot" cx="776.0" cy="178.7" r="4" stroke-width="1.5"><title>Trial 100: 222 RPS</title></circle>
+<text class="label" x="94.1" y="275.5" font-size="11">min 163</text>
+<text class="label" x="296.0" y="96.3" font-size="11" text-anchor="middle">max 268</text>
+<text class="sub" x="776" y="155.5" font-size="11" text-anchor="end">mean 232.9</text>
+</svg>
