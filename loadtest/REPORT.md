@@ -142,7 +142,6 @@ Average max sustainable rate for each block of 10 trials:
 
 ## Limitations
 
-- The results are for a 1-CPU database and shouldn't be scaled linearly.
 - New connections per request are a worst case; clients that reuse
   connections would add less load.
 - Each result has ±5% resolution, for a 2-minute hold.
