@@ -105,27 +105,11 @@ Average max sustainable rate for each block of 10 trials:
 - PostgreSQL's 1,525 `canceling statement` errors are timed-out requests
   being cancelled, not crashes.
 
-### 6. Readiness checks
-
-| Last 19 h of the run | node1 | node2 |
-|---|---|---|
-| Heartbeats `200` | 4,513,355 | 4,529,946 |
-| Client gave up (`499`) | 70,344 | 53,740 |
-| `/health/ready` `503` | 434 | 311 |
-
-- Every `499` happened during a failing phase, none during a passing hold.
-- Both nodes' readiness checks failed at the same times (4,414 timeouts over
-  the full run).
-- A load balancer would drop both nodes at once, because they share the
-  database.
-
 ## Limitations
 
 - Only the heartbeat path was tested; workers in production would compete
   for database CPU.
 - The results are for a 1-CPU database and shouldn't be scaled linearly.
-- nginx logs cover only the last 19 hours (1 GB cap). The statistics and
-  snapshots cover all 100 trials.
 - New connections per request are a worst case; clients that reuse
   connections would add less load.
 - Each result has ±5% resolution, for a 2-minute hold.
