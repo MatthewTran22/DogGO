@@ -64,6 +64,8 @@ never in the request path.
   the path.
 - Each request is `POST /api/heartbeat` on a new TCP connection, split
   across both nodes.
+  This is the worst case; clients that reuse connections would add less
+  load.
 - 9,000 seeded monitors at a 60/min per-key limit, so there were no 429s.
 - stalechecker and alertworker were not deployed.
 - The stacks were not restarted between trials.
@@ -142,8 +144,6 @@ Average max sustainable rate for each block of 10 trials:
 
 ## Limitations
 
-- New connections per request are a worst case; clients that reuse
-  connections would add less load.
 - Each result has ±5% resolution, for a 2-minute hold.
 
 ## Next steps
