@@ -93,9 +93,8 @@ Average max sustainable rate for each block of 10 trials:
 
 - Trials with a slower `RecordHeartbeat` found lower capacity (correlation
   −0.71). Its mean ranged from 10 to 54 ms.
-- The ramp's failure point barely predicts the result (correlation −0.25).
-- The cause of slow trials is unknown. Dead rows don't explain it, and
-  checkpoint and autovacuum timing are unchecked.
+- Why the same query ran slower in some trials is not yet known (see Next
+  steps).
 
 ### 5. Behavior under overload
 
@@ -136,7 +135,8 @@ Average max sustainable rate for each block of 10 trials:
 1. Test a cheaper readiness gate (a shared advisory lock or a cached check)
    against this baseline.
 2. Confirm the MultiXact cause with `pg_stat_slru` and wait-event sampling.
-3. Add checkpoint and autovacuum activity to each snapshot.
+3. Add checkpoint and autovacuum activity to each snapshot, to explain the
+   variation between trials.
 4. Add per-container CPU to each snapshot.
 
 ## Data
