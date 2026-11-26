@@ -142,8 +142,6 @@ Average max sustainable rate for each block of 10 trials:
 
 ## Limitations
 
-- Only the heartbeat path was tested; workers in production would compete
-  for database CPU.
 - The results are for a 1-CPU database and shouldn't be scaled linearly.
 - New connections per request are a worst case; clients that reuse
   connections would add less load.
