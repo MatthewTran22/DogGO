@@ -1,8 +1,7 @@
 # Heartbeat capacity: results
 
 Run `remote-2026-11-23T23-55-01.832Z`: 100 capacity trials over 48.9 hours
-(2026-11-23 23:56 to 2026-11-26 00:48 UTC), using the two-server harness in
-this folder ([README.md](README.md)).
+(2026-11-23 23:56 to 2026-11-26 00:48 UTC) on two servers.
 
 ## Summary
 
@@ -151,5 +150,3 @@ Average max sustainable rate for each block of 10 trials:
 The raw results (858 MB of logs, query statistics and per-trial snapshots)
 are too large for the repository. They are not published; ask the test's
 author for a copy. Every figure in this report comes from them.
-
-Reproduce with `RUNS=100 node loadtest/run-k6.mjs --setup`.
