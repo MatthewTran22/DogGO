@@ -89,7 +89,13 @@ Average max sustainable rate for each block of 10 trials:
 ### 4. Variation between trials
 
 - Trials with a slower `RecordHeartbeat` found lower capacity (correlation
-  −0.71). Its mean ranged from 10 to 54 ms.
+  −0.71). Its mean per trial ranged from 10 to 54 ms.
+- This does not contradict the 4 ms p95. The p95 is measured only during the
+  passing hold at the max sustainable rate. The query statistics are reset at
+  the start of each trial and cover all of it, including the ramp and the
+  holds above capacity, where single queries take up to seconds. So the mean
+  shows how far the database degraded in that trial, not the latency at the
+  sustainable rate.
 - Why the same query ran slower in some trials is not yet known (see Next
   steps).
 
