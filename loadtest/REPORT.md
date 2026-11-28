@@ -91,8 +91,12 @@ failures are ramps.
 
 ### 4. Variation between trials
 
-- Trials with a slower `RecordHeartbeat` found lower capacity (correlation
-  −0.71). Its mean per trial ranged from 10 to 54 ms.
+- Trials where the database ran slower found lower capacity (correlation
+  −0.71). "Slower" is the average time PostgreSQL spent on each heartbeat
+  query over the whole trial, overload included: 10 ms in the fastest trial,
+  54 ms in the slowest.
+- That is database time, not the 4 ms p95 in the Summary, which is the
+  response time clients saw during the passing hold only.
 - Why the same query ran slower in some trials is not yet known (see Next
   steps).
 
