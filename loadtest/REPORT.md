@@ -75,12 +75,13 @@ A phase fails on any failed request (error, non-200 or 10 s timeout), p95
 over 1 s, or k6 skipping requests while responses are slow.
 
 There were 643 phases in all: 380 passed and 263 failed, with 22.7 million
-successful requests.
+successful requests. Every ramp ends in a failure by design, so 100 of the
+failures are ramps.
 
 | Failure reason | Phases |
 |---|---|
+| Overloaded (slow responses, skipped requests) | 145 (100 ramps, 45 holds) |
 | p95 over 1 s | 99 |
-| Overloaded (slow responses, skipped requests) | 45 |
 | At least one failed request | 19 |
 
 ## Findings
