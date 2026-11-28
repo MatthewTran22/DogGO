@@ -12,6 +12,8 @@ Run `remote-2026-11-23T23-55-01.832Z`: 100 capacity trials over 48.9 hours
 | p95 at the max sustainable rate | 4 ms median (worst trial 375 ms) |
 | Trials that found a limit | 100 of 100 |
 
+![Max sustainable RPS for each of the 100 trials, mean 232.9](capacity-per-trial.svg)
+
 "Max sustainable" means a 2-minute hold with no failed requests and p95 under
 1 s. The p95 above is measured during that hold only; the query times in the
 findings cover each whole trial, overload included. These numbers apply to
@@ -59,18 +61,13 @@ failures are ramps.
 
 ### 1. Stability over time
 
-Average max sustainable rate for each block of 10 trials:
-
-| Trials | 1–10 | 11–20 | 21–30 | 31–40 | 41–50 | 51–60 | 61–70 | 71–80 | 81–90 | 91–100 |
-|---|---|---|---|---|---|---|---|---|---|---|
-| RPS | 232.0 | 234.3 | 237.9 | 245.3 | 216.2 | 221.8 | 247.8 | 228.9 | 228.6 | 236.4 |
-
-![Max sustainable RPS for each of the 100 trials, mean 232.9](capacity-per-trial.svg)
+![10-trial rolling average of the max sustainable rate over the 49-hour run, staying between 215 and 249 RPS with no trend](capacity-trend.svg)
 
 - No trend over time (correlation −0.02), after about 11 million heartbeats
   per node.
-- Single trials swing more than the block averages show (163–268 RPS). The 9
-  trials below 200 RPS fall between trials 1 and 71, not at the end.
+- The 10-trial average stays between 215 and 249 RPS; single trials swing
+  more (163–268). The 9 trials below 200 RPS fall between trials 1 and 71,
+  not at the end.
 - No container restarted or ran out of memory.
 
 ### 2. Failure point
