@@ -20,39 +20,8 @@ general.
 
 ## Setup
 
-```mermaid
-flowchart LR
-  subgraph DB["DB server"]
-    k6["k6 load generator"]
-    pg[("PostgreSQL 17<br/>1 CPU, 2 GB")]
-    prom["Prometheus"] --> graf["Grafana"]
-  end
+![Test setup: k6 on the DB server sends heartbeats to node1 and node2 on the APP server, whose APIs write to PostgreSQL on the DB server](setup-diagram.svg)
 
-  subgraph APP["APP server"]
-    subgraph n1["node1"]
-      ng1["nginx/OpenResty<br/>rate limit"] --> api1["API<br/>1 CPU, 2 GB"]
-      ng1 <--> r1[("Redis")]
-    end
-    subgraph n2["node2"]
-      ng2["nginx/OpenResty<br/>rate limit"] --> api2["API<br/>1 CPU, 2 GB"]
-      ng2 <--> r2[("Redis")]
-    end
-  end
-
-  mac["Laptop<br/>start, status, collect"]
-
-  k6 -- "POST /api/heartbeat" --> ng1
-  k6 -- "POST /api/heartbeat" --> ng2
-  api1 -- SQL --> pg
-  api2 -- SQL --> pg
-  k6 -. results .-> prom
-  prom -. scrape metrics .-> n1
-  prom -. scrape metrics .-> n2
-  mac -. SSH .-> DB
-  mac -. SSH .-> APP
-```
-
-Solid lines carry test traffic; dotted lines are monitoring and control.
 The APIs run the staging image; k6 is version 2.4.0.
 
 - Each request opens a new TCP connection, the worst case.
