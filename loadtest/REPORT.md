@@ -61,13 +61,12 @@ failures are ramps.
 
 ### 1. Stability over time
 
-![10-trial rolling average of the max sustainable rate over the 49-hour run, staying between 215 and 249 RPS with no trend](capacity-trend.svg)
+![Two panels over the 49-hour run: each trial's max sustainable RPS, and its average database time per heartbeat; the lowest-capacity trials line up with the slowest database times](capacity-vs-db.svg)
 
 - No trend over time (correlation −0.02), after about 11 million heartbeats
   per node.
-- The 10-trial average stays between 215 and 249 RPS; single trials swing
-  more (163–268). The 9 trials below 200 RPS fall between trials 1 and 71,
-  not at the end.
+- Single trials swing between 163 and 268 RPS. The 9 trials below 200 RPS
+  fall between trials 1 and 71, not at the end.
 - No container restarted or ran out of memory.
 
 ### 2. Failure point
@@ -92,7 +91,7 @@ failures are ramps.
 ### 4. Variation between trials
 
 - Trials where the database ran slower found lower capacity (correlation
-  −0.71). "Slower" is the average time PostgreSQL spent on each heartbeat
+  −0.71; see the chart in Finding 1). "Slower" is the average time PostgreSQL spent on each heartbeat
   query over the whole trial, overload included: 10 ms in the fastest trial,
   54 ms in the slowest.
 - That is database time, not the 4 ms p95 in the Summary, which is the
