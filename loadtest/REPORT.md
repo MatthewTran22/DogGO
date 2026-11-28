@@ -12,11 +12,10 @@ Run `remote-2026-11-23T23-55-01.832Z`: 100 capacity trials over 48.9 hours
 | p95 at the max sustainable rate | 4 ms median (worst trial 375 ms) |
 | Trials that found a limit | 100 of 100 |
 
-![Max sustainable RPS for each of the 100 trials, mean 232.9](capacity-per-trial.svg)
-
 "Max sustainable" means a 2-minute hold with no failed requests and p95 under
-1 s. These numbers apply to this workload and sizing, not to production in
-general.
+1 s. The p95 above is measured during that hold only; the query times in the
+findings cover each whole trial, overload included. These numbers apply to
+this workload and sizing, not to production in general.
 
 ## Setup
 
@@ -24,7 +23,10 @@ general.
 
 The APIs run the staging image; k6 is version 2.4.0.
 
-- Each request opens a new TCP connection, the worst case.
+- Each request opens a new TCP connection, like real heartbeat clients (a
+  cron job running `curl` starts fresh every ping). The test uses plain HTTP,
+  so nginx's TLS handshake, which production clients also pay, is not
+  included.
 - 9,000 seeded monitors at a 60/min per-key limit, so there were no 429s.
 - stalechecker and alertworker were not deployed.
 - Nothing was restarted between trials.
@@ -63,8 +65,12 @@ Average max sustainable rate for each block of 10 trials:
 |---|---|---|---|---|---|---|---|---|---|---|
 | RPS | 232.0 | 234.3 | 237.9 | 245.3 | 216.2 | 221.8 | 247.8 | 228.9 | 228.6 | 236.4 |
 
+![Max sustainable RPS for each of the 100 trials, mean 232.9](capacity-per-trial.svg)
+
 - No trend over time (correlation −0.02), after about 11 million heartbeats
   per node.
+- Single trials swing more than the block averages show (163–268 RPS). The 9
+  trials below 200 RPS fall between trials 1 and 71, not at the end.
 - No container restarted or ran out of memory.
 
 ### 2. Failure point
@@ -90,8 +96,6 @@ Average max sustainable rate for each block of 10 trials:
 
 - Trials with a slower `RecordHeartbeat` found lower capacity (correlation
   −0.71). Its mean per trial ranged from 10 to 54 ms.
-- These means cover the whole trial, overload included; the 4 ms p95 covers
-  only the passing hold at the max sustainable rate.
 - Why the same query ran slower in some trials is not yet known (see Next
   steps).
 
