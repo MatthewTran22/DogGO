@@ -656,7 +656,10 @@ WITH previous AS (
     SELECT locked.id, locked.status AS previous_status,
            locked.monitoring_gap_ended_at AS previous_gap_end
     FROM monitors AS locked
-    WHERE locked.api_key = $1 AND monitoring_require_ready()
+    -- No readiness gate: heartbeats touch only their own monitor row. Recovery locks
+    -- every monitor row before reconciling, so a ping either commits before it or
+    -- waits for it on this row lock.
+    WHERE locked.api_key = $1
     FOR UPDATE
 ),
 updated AS (
