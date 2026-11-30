@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 	"net/http"
@@ -39,18 +38,6 @@ func TestPingIgnoredOlderHeartbeatDoesNotLogRecovery(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"status":"down"`)
 	require.Empty(t, q.insertedEvents, "an unchanged down state is not a recovery")
-}
-
-func TestPingCoverageUnavailableReturnsRetryableResponse(t *testing.T) {
-	key := uuid.New()
-	q := &mockHeartbeatQuerier{recordHeartbeatFn: func(context.Context, uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-		return sqlc.RecordHeartbeatRow{}, &pgconn.PgError{Code: "55000"}
-	}}
-	h := HeartbeatHandler{Queries: q}
-	w := httptest.NewRecorder()
-	h.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", key.String()))
-	require.Equal(t, http.StatusServiceUnavailable, w.Code)
-	require.Empty(t, q.insertedEvents)
 }
 
 func TestMonitorPageShowsCoverageForOwnerAndPublicViewers(t *testing.T) {

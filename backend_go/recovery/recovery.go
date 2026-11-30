@@ -115,9 +115,12 @@ func (m *Manager) checkpoint(ctx context.Context, startup bool) error {
 		return err
 	}
 	if last.Valid && (startup || !current) {
-		// Freeze monitor evidence before choosing the gap end. Heartbeats also
-		// take the runtime row lock first, so no accepted ping can be clobbered.
-		if _, err := tx.Exec(ctx, `SELECT id FROM monitors WHERE status = 'active' ORDER BY id FOR UPDATE`); err != nil {
+		// Freeze all monitor evidence before choosing the gap end. Heartbeats take no
+		// global gate, only their own monitor row, so every row is locked here, not
+		// just active ones: a pending or down monitor cannot flip to active mid-
+		// reconciliation, and no accepted ping can be clobbered. Rare (startup and
+		// takeover only), so the cost of locking every row is paid off the hot path.
+		if _, err := tx.Exec(ctx, `SELECT id FROM monitors ORDER BY id FOR UPDATE`); err != nil {
 			return err
 		}
 		var end time.Time

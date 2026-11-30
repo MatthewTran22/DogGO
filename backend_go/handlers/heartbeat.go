@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"watchemgo/db/sqlc"
@@ -85,11 +84,6 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 	row, err := h.recordHeartbeatWithRecoveryRetry(r.Context(), apiKey, heartbeatAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "monitor not found", http.StatusNotFound)
-		return
-	}
-	var databaseErr *pgconn.PgError
-	if errors.As(err, &databaseErr) && databaseErr.Code == "55000" {
-		http.Error(w, "monitoring recovery in progress", http.StatusServiceUnavailable)
 		return
 	}
 	if err != nil {
