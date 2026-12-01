@@ -191,7 +191,7 @@
         {
           "refId": "A",
           "expr": "rate(process_cpu_seconds_total{job=~\"watchemgo|stalechecker|alertworker\"}[30s])",
-          "legendFormat": "{{job}} {{node}}"
+          "legendFormat": "{{job}} {{node}} slot {{slot}}"
         }
       ],
       "fieldConfig": {
@@ -227,7 +227,7 @@
         {
           "refId": "A",
           "expr": "process_resident_memory_bytes{job=~\"watchemgo|stalechecker|alertworker\"}",
-          "legendFormat": "{{job}} {{node}}"
+          "legendFormat": "{{job}} {{node}} slot {{slot}}"
         }
       ],
       "fieldConfig": {

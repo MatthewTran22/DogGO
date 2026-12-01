@@ -226,6 +226,70 @@ class JobRunnerTests(unittest.TestCase):
         for name in ('ramp', 'hold-1'):
             self.assertTrue((self.folder / 'out' / ('%s.log' % name)).read_text().startswith('k6 output'))
 
+    def run_side_job(self, **config):
+        self.config.update(config, db_user='watchemgo', db_name='doggo_remote_test', stats_sql='SELECT 1')
+        calls = []
+        fake = self.fake_docker(500)
+        def run(args, **kwargs):
+            calls.append((args, kwargs))
+            return fake(args, **kwargs)
+        (self.folder / 'config.json').write_text(json.dumps(self.config))
+        with patch.object(job.subprocess, 'run', side_effect=run), \
+                patch.object(job.urllib.request, 'urlopen', return_value=Ready()), \
+                patch.object(job.Path, 'read_text', autospec=True, side_effect=self.proc_or_file):
+            job.Job(self.folder).main()
+        return calls
+
+    def test_side_b_job_uses_its_own_containers_label_and_local_log_slices(self):
+        calls = [args for args, _ in self.run_side_job(slot=2, host='db', k6_container='doggo-k6-s2-k6-load',
+                                                        db_container='doggo-k6-s2-db-postgres-1')]
+        ramp = self.docker_runs[0]
+        self.assertEqual(ramp[ramp.index('--name') + 1], 'doggo-k6-s2-k6-load')
+        self.assertIn('slot=2', ramp)
+        self.assertNotIn('--cpuset-cpus', ramp)
+        local = [c for c in calls if c[:2] in (['docker', 'exec'], ['docker', 'logs'])]
+        self.assertTrue(local and all('doggo-k6-s2-db-postgres-1' in c for c in local), 'never the baseline database')
+        self.assertTrue(any(c[:2] == ['docker', 'logs'] for c in calls), 'per-search PostgreSQL log slice')
+        report = json.loads((self.folder / 'capacity.json').read_text())
+        self.assertEqual((report['slot'], report['host']), (2, 'db'))
+        self.assertEqual(len(report['searches']), 1, 'single-trial reports keep their trial list for merging')
+
+    def test_side_a_job_queries_its_remote_database_without_exposing_the_password(self):
+        (self.folder / 'db.password').write_text('secret-password-value\n')
+        calls = self.run_side_job(slot=1, host='app', k6_container='doggo-k6-s1-k6-load', db_host='192.0.2.10',
+                                  db_port=16432, psql_image='postgres:17-alpine')
+        psql = [(args, kwargs) for args, kwargs in calls if args[:2] == ['docker', 'run'] and 'psql' in args]
+        self.assertTrue(psql, 'statistics are reset and snapshotted over the network')
+        for args, kwargs in psql:
+            self.assertEqual(args[args.index('-h') + 1], '192.0.2.10')
+            self.assertEqual(args[args.index('-p') + 1], '16432')
+            self.assertEqual(kwargs['env']['PGPASSWORD'], 'secret-password-value')
+            self.assertFalse(any('secret-password-value' in a for a in args), 'never on the command line')
+        self.assertFalse(any(args[:2] in (['docker', 'exec'], ['docker', 'logs']) for args, _ in calls),
+                         'no local container: the log is sliced at --collect instead')
+        self.assertFalse((self.folder / 'out' / 's001' / 'postgres.log.gz').exists())
+
+    def test_faster_search_settings_reach_k6_and_the_bisection(self):
+        self.config['search'] = dict(start_rps=150, growth_percent=50, hold_seconds=60, tolerance=0.10,
+                                     stage_seconds=30, cooldown_seconds=5, gap_seconds=10)
+        status = self.run_job(limit=500)
+        ramp, hold = self.docker_runs[0], self.docker_runs[1]
+        for expected in ('START_RPS=150', 'GROWTH_PERCENT=50', 'STAGE_SECONDS=30'):
+            self.assertIn(expected, ramp)
+        self.assertIn('DURATION=60s', hold)
+        result = status['result']
+        self.assertTrue(result['stable_rps'] <= 500 < result['failing_rps'])
+        self.assertLessEqual((result['failing_rps'] - result['stable_rps']) / result['failing_rps'], 0.10)
+        report = json.loads((self.folder / 'capacity.json').read_text())
+        self.assertEqual((report['hold_duration'], report['search']['tolerance']), ('60s', 0.10))
+        self.assertEqual((report['search']['cooldown_seconds'], report['search']['gap_seconds']), (5, 10))
+        self.assertIn('+50% every 30s from 150 RPS', (self.folder / 'job.log').read_text())
+
+    def test_default_search_is_the_standard_method(self):
+        self.run_job(limit=500)
+        self.assertIn('START_RPS=10', self.docker_runs[0])
+        self.assertIn('DURATION=2m', self.docker_runs[1])
+
     def test_k6_invocation_matches_the_agreed_test_conditions(self):
         self.run_job(limit=500)
         ramp = self.docker_runs[0]
@@ -234,6 +298,8 @@ class JobRunnerTests(unittest.TestCase):
             self.assertIn(expected, ramp)
         self.assertEqual(ramp[ramp.index('--network') + 1], 'host')
         self.assertIn('testid=' + self.config['run_id'], ramp)
+        self.assertIn('slot=0', ramp)
+        self.assertNotIn('--cpuset-cpus', ramp, 'the baseline job is not pinned')
         hold = self.docker_runs[1]
         self.assertIn('DURATION=2m', hold)
         self.assertTrue(any(a.startswith('RPS=') for a in hold))
@@ -379,3 +445,21 @@ class SummaryTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class MergeTests(unittest.TestCase):
+    def test_parallel_slots_merge_into_one_average_with_each_trial_labelled(self):
+        def report(slot, host, stable):
+            return dict(testid='remote-x', nodes=['node1', 'node2'], hold_duration='2m', max_vus=2000, p95_limit_ms=1000,
+                        slot=slot, host=host, cpuset='1,9', ceiling_rps=846, runs_requested=len(stable),
+                        searches=[dict(status='found', stable_rps=v, failing_rps=v + 8, search=i + 1) for i, v in enumerate(stable)])
+        merged = job.merge_slots([report(1, 'app', [200, 220]), report(4, 'db', [240]),
+                                  dict(report(5, 'db', []), searches=[dict(status='failed', error='k6 exited 1', search=1)], runs_requested=2)])
+        self.assertEqual(merged['stable_rps'], job.summarize(merged['searches'], 5)['stable_rps'])
+        self.assertEqual(merged['stable_rps']['mean'], 220.0)
+        self.assertEqual((merged['runs_requested'], merged['runs_completed']), (5, 4))
+        self.assertEqual(merged['counts'], {'found': 3, 'failed': 1})
+        self.assertEqual([(t['slot'], t['host']) for t in merged['searches']], [(1, 'app'), (1, 'app'), (4, 'db'), (5, 'db')])
+        self.assertIn('on 3 sides', merged['verdict'])
+        self.assertEqual([s['slot'] for s in merged['slots']], [1, 4, 5])
+        self.assertEqual(job.merge_slots([])['verdict'], 'no trial found a limit')

@@ -38,6 +38,9 @@ node loadtest/run-k6.mjs --stop      # end early (then --collect)
 node loadtest/run-k6.mjs --cancel    # stop + collect + tear down in one step
 ```
 
+Add `--single-node` to any `--setup` command to deploy and test `node1` only.
+The other commands read the layout from the job, so they never need it.
+
 ### Live dashboard
 
 ```sh
@@ -110,14 +113,89 @@ each, 100 runs takes roughly 2 days; the Mac is not needed.
   recorded as `failed` and the next one starts. Three in a row end the job, so a
   dead node cannot burn through the remaining searches.
 - **Phase names carry the search number** (`s001-ramp`, `s042-hold-3`) in the
-  logs, the summaries and the Grafana `phase` label. `--status` shows `Search i of N`.
+  logs, the summaries and the Grafana `phase` label. `--status` shows `Trial i of N`.
 - **The API stacks keep running across all searches** (no restart in between),
   so later searches run against a warm system with more stored data.
 - **Logs are capped:** each container keeps at most about 1 GB (5 × 200 MB), so
   for a long run `--collect` returns the most recent part of the nginx and API
   logs. k6 runs with `--quiet`. Prometheus keeps 30 days.
 
+### Splitting trials across both servers (`--split`)
+
+```sh
+RUNS=100 node loadtest/run-k6.mjs --setup --check --split   # preflight first
+RUNS=100 node loadtest/run-k6.mjs --setup --split
+```
+
+Two independent sides run at the same time, one per server, each with half of
+`RUNS` (100 is 50 per side, about a day). `--status`, `--stop`, `--collect` and
+`--cancel` work as before and cover both sides.
+
+```
+ SERVER 4 (APP)                          SERVER 5 (DB)
+ side A: nginx -> API node1      <------  k6 A (side A's job)
+         PostgreSQL A
+ k6 B (side B's job)             ------>  side B: nginx -> API node1
+                                                  PostgreSQL B
+                                          Prometheus, Grafana
+```
+
+- **Each side** has its own PostgreSQL and two API nodes (`node1`, `node2`), or
+  one with `--single-node`, with the usual limits (1 CPU / 2 GB each) and no
+  core pinning. Both layouts are identical apart from the node count.
+- **Each side's k6 runs on the other server,** so both sides' requests cross
+  the server network (as in the baseline and in production), and each server
+  runs exactly one load generator next to one stack.
+- **Four proxy ports per side.** k6 opens a new connection per request, and
+  each closed client port waits 60 s (TIME_WAIT) before it can reach the same
+  destination again. nginx listens on four ports and k6 spreads requests over
+  them, raising that ceiling from about 423 to about 1,690 RPS per side.
+- **Names and ports:** side A is slot 1 (`~/doggo-k6-s1-node1`, `s1-db`, and
+  its job in `~/doggo-k6-s1-job` on server 5); side B is slot 2 (its job in
+  `~/doggo-k6-s2-job` on server 4). Ports are offset by slot × 1000, and
+  PostgreSQL is at `DB_PORT` + slot × 1000 on its server's network address.
+- **Each job queries its database over the network** (the password is kept in
+  a private file beside the job and never collected). Each side's PostgreSQL
+  keeps up to 10 GB of log, and `--collect` cuts it into per-trial
+  `sNNN/postgres.log.gz` files. Collecting takes longer for that.
+- **Results:** `results/<run-id>/side-a/` and `side-b/` each have the usual
+  files, and the top-level `capacity.json` averages every trial from both
+  sides, with each trial labelled by side.
+- **Prometheus** also listens on server 5's network address during a split
+  run, so k6 on server 4 can send it results (never on every interface).
+
+An earlier `PARALLEL=N` mode ran several trials per server. They slowed each
+other down (shared caches, memory bandwidth and disk) and underreported
+capacity, so it was removed.
+
+### Faster searches
+
+The defaults are the standard method behind the published results: ramp from
+10 RPS +25% per minute, 2-minute holds, within 5%, about 28 minutes per trial.
+For a quicker run, override any of these (shell or `.env`):
+
+| Setting | Default | Example |
+|---|---|---|
+| `START_RPS` | 10 | 100 |
+| `GROWTH_PERCENT` | 25 | 50 |
+| `STAGE_SECONDS` (length of each ramp step) | 60 | 30 |
+| `HOLD_SECONDS` | 120 | 30 |
+| `TOLERANCE` (percent) | 5 | 15 |
+| `COOLDOWN_SECONDS` (between phases) | 20 | 5 |
+| `GAP_SECONDS` (between trials) | 60 | 10 |
+
+```sh
+START_RPS=100 GROWTH_PERCENT=50 STAGE_SECONDS=30 HOLD_SECONDS=30 TOLERANCE=15 \
+  COOLDOWN_SECONDS=5 GAP_SECONDS=10 RUNS=50 node loadtest/run-k6.mjs --setup --split
+```
+
+That example takes about 5 minutes per trial. Shorter holds are more lenient,
+so results from different settings are not directly comparable. The settings
+are recorded in each `capacity.json` (`search`).
+
 ## Results
+
+The 100-trial two-node results are written up in [REPORT.md](REPORT.md).
 
 `--setup` writes `run.log`. `--collect` adds everything else to
 `results/<run-id>/` (gitignored). The run ID is also the Grafana/Prometheus
@@ -136,6 +214,7 @@ results/remote-2026-11-23T22-00-00.000Z/
   config.json           the job's settings (no keys or secrets)
   node1/ node2/
     api.log.gz nginx.log.gz redis.log.gz   timestamped logs, including shutdown
+                        (nginx: every line except successful 200 access lines)
     containers.json     image, exit code, OOM flag, health (environment omitted)
     metrics-api.txt metrics-nginx.txt      final /metrics scrape before stopping
   db/
@@ -194,7 +273,7 @@ and the runner refuses to touch a folder without one.
 
 ```sh
 cd loadtest
-node --test *.test.mjs
+node --test
 python3 -m unittest test_remote_run test_capacity_job
 ```
 

@@ -50,6 +50,14 @@ test('database URL targets the discovered DB address; config never holds an addr
 test('database settings reject wildcard/loopback addresses, weak passwords and non-test databases', () => {
   for (const host of ['', '0.0.0.0', '127.0.0.1', '169.254.1.1', '224.0.0.1', '10.0.0.999', 'db-host']) assert.throws(() => database(config, host), host);
   assert.equal(database(config, '203.0.113.20').host, '203.0.113.20', 'a server network outside RFC 1918 is accepted');
+  // --split side N: its own PostgreSQL at DB_PORT + N * 1000, on loopback (side B) or its
+  // server's network address (side A); never a wildcard.
+  const sideB = database(config, '127.0.0.1', 2);
+  assert.equal(sideB.port, Number(config.DB_PORT) + 2000);
+  assert.match(sideB.url, new RegExp(`@127\\.0\\.0\\.1:${sideB.port}/`));
+  assert.equal(database(config, '192.0.2.10', 1).port, Number(config.DB_PORT) + 1000);
+  assert.equal(database(config, undefined, 1).url, undefined, 'before discovery');
+  assert.throws(() => database(config, '0.0.0.0', 1), /specific/);
   assert.throws(() => database({ ...config, DB_PORT: '80' }));
   assert.throws(() => database({ ...config, POSTGRES_PASSWORD: 'short' }));
   assert.throws(() => database({ ...config, POSTGRES_DB: 'watchemgo' }), /_test/);

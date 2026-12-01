@@ -19,13 +19,17 @@ import tarfile
 import time
 import urllib.request
 
-NODES = ('node1', 'node2', 'db', 'monitoring', 'net')
+# Baseline names (node1, node2, db), or a --split side's (s1-node1, s1-db, and s1-job:
+# the side's load-test job, which runs on the DB host wherever its database is).
+SLOT_NODE = re.compile(r'(?:s([12])-)?(node1|node2|db|job)')
 NODE_ACTIONS = ('check', 'up', 'heartbeat', 'down', 'fetch-info', 'fetch', 'discard')
 DB_ACTIONS = ('db-check', 'db-up', 'db-sql', 'db-collect', 'job-start', 'job-status', 'job-stop', 'fetch-info', 'fetch', 'discard')
+JOB_ACTIONS = ('job-start', 'job-status', 'job-stop', 'job-collect', 'fetch-info', 'fetch', 'discard')
 MONITORING_ACTIONS = ('mon-check', 'mon-up')
-NET_ACTIONS = ('net-addrs', 'net-listen', 'net-probe')
+NET_ACTIONS = ('net-addrs', 'net-listen', 'net-probe', 'net-jobs')
 K6_SCRIPTS = ('breakpoint.js',)
-K6_CONTAINER = 'doggo-k6-load'
+K6_CONTAINER = 'doggo-k6-load'  # baseline; a slot's job names its own in config.json
+CONTAINER_NAME = re.compile(r'doggo-k6-[a-z0-9-]{1,40}')
 STACK_SERVICES = {'api', 'nginx', 'redis', 'stalechecker', 'alertworker'}
 
 
@@ -75,6 +79,26 @@ def container_state(container):
     }
 
 
+# nginx access lines for successful heartbeats: >99% of a load test's nginx log and never
+# analysed (k6 summaries and database snapshots cover them). Format: '... "POST ..." 200 72 rt=...'.
+SUCCESS_ACCESS_LINE = re.compile(rb'" 200 \d+ rt=')
+
+
+def drop_success_lines(raw):
+    """Keeps every nginx line except successful access lines, and records how many went."""
+    kept = raw.with_suffix('.kept')
+    dropped = 0
+    with open(raw, 'rb') as source, open(kept, 'wb') as target:
+        for line in source:
+            if SUCCESS_ACCESS_LINE.search(line):
+                dropped += 1
+            else:
+                target.write(line)
+        target.write(b'# collector: %d successful (200) access lines omitted; errors and all other lines kept\n' % dropped)
+    kept.replace(raw)
+    return dropped
+
+
 def gzip_file(raw):
     with open(raw, 'rb') as source, gzip.open(str(raw) + '.gz', 'wb') as target:
         shutil.copyfileobj(source, target)
@@ -99,6 +123,8 @@ def collect_containers(staging, ids, run_id):
         # Interleave stdout/stderr with timestamps; stream to disk, not memory.
         with open(raw, 'wb') as stream:
             subprocess.run(['docker', 'logs', '--timestamps', container['Id']], stdout=stream, stderr=subprocess.STDOUT, check=True)
+        if state['service'] == 'nginx':
+            drop_success_lines(raw)
         gzip_file(raw)
     (staging / 'containers.json').write_text(json.dumps(sorted(states, key=lambda s: s['service'] or ''), indent=2))
     return write_archive(staging, artifact_path(staging.parent.parent, run_id))
@@ -152,6 +178,51 @@ def job_status(folder):
         return None
     status = job_folder(folder, current.read_text().strip()) / 'status.json'
     return json.loads(status.read_text()) if status.is_file() else {'run_id': current.read_text().strip(), 'state': 'starting'}
+
+
+def describe_job(folder, lines=15):
+    """The folder's current job: state, liveness, layout (nodes/slot) and log tail."""
+    status = job_status(folder) or {}
+    if status:
+        status['alive'] = pid_alive(status.get('pid'))
+        config = job_folder(folder, status['run_id']) / 'config.json'
+        job_config = json.loads(config.read_text()) if config.is_file() else {}
+        # The job's own layout, so --status/--collect work without repeating the setup flags.
+        for key in ('setup_started', 'nodes', 'slot', 'host', 'runs'):
+            status[key] = job_config.get(key)
+        log = job_folder(folder, status['run_id']) / 'job.log'
+        status['log_tail'] = log.read_text().splitlines()[-int(lines):] if log.is_file() else []
+        # Results so far (small: one entry per finished trial), for --split --status averages.
+        report = job_folder(folder, status['run_id']) / 'capacity.json'
+        status['report'] = json.loads(report.read_text()) if report.is_file() else None
+    return status
+
+
+def job_k6_container(folder):
+    status = job_status(folder)
+    config = job_folder(folder, status['run_id']) / 'config.json' if status else None
+    name = json.loads(config.read_text()).get('k6_container', K6_CONTAINER) if config and config.is_file() else K6_CONTAINER
+    if not CONTAINER_NAME.fullmatch(name):
+        raise RuntimeError('Invalid k6 container name in job config')
+    return name
+
+
+def copy_job_outputs(job, target):
+    # Job results (status, phases, summaries, k6 logs, per-search snapshots).
+    # keys.json, scripts and the database password stay behind.
+    target.mkdir()
+    for item in [*job.glob('*.json'), *job.glob('*.jsonl'), *job.glob('*.log'), *(job / 'out').glob('*')]:
+        if item.is_symlink():
+            continue
+        if item.is_file():
+            shutil.copy2(item, target / item.name)
+        elif item.is_dir():
+            shutil.copytree(item, target / item.name, symlinks=False)
+
+
+def owned(folder):
+    marker = folder / '.runner-owned'
+    return not folder.is_symlink() and marker.is_file() and not marker.is_symlink() and marker.read_text() == folder.name
 
 
 def pid_alive(pid):
@@ -235,10 +306,14 @@ def require_free_ports(host, ports):
 
 def main(p):
     node = p['node']
-    if node not in NODES:
+    slot_node = SLOT_NODE.fullmatch(node) if isinstance(node, str) else None
+    if node not in ('monitoring', 'net') and not slot_node:
+        raise RuntimeError('Invalid node')
+    role = slot_node.group(2) if slot_node else node   # node1 | node2 | db | job | monitoring | net
+    if role == 'job' and not slot_node.group(1):
         raise RuntimeError('Invalid node')
     action = p['action']
-    if action not in {'db': DB_ACTIONS, 'monitoring': MONITORING_ACTIONS, 'net': NET_ACTIONS}.get(node, NODE_ACTIONS):
+    if action not in {'db': DB_ACTIONS, 'job': JOB_ACTIONS, 'monitoring': MONITORING_ACTIONS, 'net': NET_ACTIONS}.get(role, NODE_ACTIONS):
         raise RuntimeError('Invalid action for ' + node)
     project = 'doggo-k6-' + node
     folder = Path.home() / project
@@ -254,7 +329,7 @@ def main(p):
             raise RuntimeError('Command failed: ' + ' '.join(args[:3]) + '; inspect the named test project on this host')
         return result.stdout
 
-    env_file = {'db': ['--env-file', str(folder / 'db.env')], 'monitoring': []}.get(node, ['--env-file', str(folder / 'staging.env')])
+    env_file = {'db': ['--env-file', str(folder / 'db.env')], 'monitoring': []}.get(role, ['--env-file', str(folder / 'staging.env')])
     compose = ['docker', 'compose', '--project-name', project, *env_file, '-f', str(folder / 'compose.json')]
 
     def psql(sql):
@@ -267,8 +342,13 @@ def main(p):
         return run(['docker', 'ps', '-aq', '--filter', 'label=com.docker.compose.project=' + project]).split()
 
     if node == 'net':
-        # Address discovery: nothing is written and nothing persists beyond a short listener.
-        if action == 'net-addrs':
+        # Host facts for the Mac. Nothing is written and nothing persists beyond a short listener.
+        if action == 'net-jobs':
+            # The current job of every runner-owned --split side on this host.
+            jobs = [dict(describe_job(folder, p.get('lines', 3)), node=folder.name[len('doggo-k6-'):])
+                    for folder in sorted(Path.home().glob('doggo-k6-s[12]-job')) if owned(folder) and job_status(folder)]
+            emit_framed(json.dumps(jobs).encode())
+        elif action == 'net-addrs':
             emit_framed(json.dumps(host_addresses(run(['ip', '-4', '-o', 'addr', 'show', 'scope', 'global']))).encode())
         elif action == 'net-listen':
             addresses = [a for a in p['addresses'] if re.fullmatch(r'[0-9.]+', a)]
@@ -307,6 +387,8 @@ def main(p):
 
     if action == 'job-start':
         # The load test runs detached on this host so the Mac can sleep or disconnect.
+        if role == 'job' and not folder.exists():
+            write_private(folder, {'.runner-owned': project})   # a --split side's own job folder
         if not marker.is_file():
             raise RuntimeError('Run db-up first; the DB project folder is not prepared')
         current = job_status(folder)
@@ -323,8 +405,17 @@ def main(p):
                 raise RuntimeError('Invalid k6 environment entry')
         if any(not re.fullmatch(r'http://[0-9.]+:\d+', target) for target in p['config']['targets']):
             raise RuntimeError('Invalid target')
+        for key in ('k6_container', 'db_container'):
+            if key in p['config'] and not CONTAINER_NAME.fullmatch(p['config'][key]):
+                raise RuntimeError('Invalid ' + key)
+        if 'db_host' in p['config'] and not re.fullmatch(r'[0-9.]+', p['config']['db_host']):
+            raise RuntimeError('Invalid db_host')
         write_private(folder / 'jobs', {})
         write_private(job, {'config.json': json.dumps(p['config']), 'capacity_job.py': p['job_script']})
+        if p.get('db_password'):
+            # A database on another host is queried over the network. Kept out of
+            # config.json, which --collect brings back to the Mac.
+            write_private(job, {'db.password': p['db_password']})
         write_private(job / 'k6', dict(p['scripts'], **{'keys.json': p['keys']}))
         with open(job / 'stdout.log', 'w') as log:
             process = subprocess.Popen([sys.executable, str(job / 'capacity_job.py'), str(job)], stdin=subprocess.DEVNULL,
@@ -334,14 +425,7 @@ def main(p):
         return
 
     if action == 'job-status':
-        status = job_status(folder) or {}
-        if status:
-            status['alive'] = pid_alive(status.get('pid'))
-            config = job_folder(folder, status['run_id']) / 'config.json'
-            status['setup_started'] = json.loads(config.read_text()).get('setup_started') if config.is_file() else None
-            log = job_folder(folder, status['run_id']) / 'job.log'
-            status['log_tail'] = log.read_text().splitlines()[-int(p.get('lines', 15)):] if log.is_file() else []
-        emit_framed(json.dumps(status).encode())
+        emit_framed(json.dumps(describe_job(folder, p.get('lines', 15))).encode())
         return
 
     if action == 'job-stop':
@@ -350,7 +434,7 @@ def main(p):
             os.kill(int(status['pid']), signal.SIGTERM)
             print(node + ': stop requested for job ' + status['run_id'])
         # The job kills its k6 container on SIGTERM; this covers a job that already died.
-        subprocess.run(['docker', 'kill', K6_CONTAINER], capture_output=True)
+        subprocess.run(['docker', 'kill', job_k6_container(folder)], capture_output=True)
         return
 
     if action == 'mon-up':
@@ -387,17 +471,21 @@ def main(p):
             gzip_file(raw)
             job = job_folder(folder, p['run_id'])
             if job.is_dir():
-                # Job results (status, phases, summaries, k6 logs). keys.json and scripts stay behind.
-                (staging / 'job').mkdir()
-                for item in [*job.glob('*.json'), *job.glob('*.jsonl'), *job.glob('*.log'), *(job / 'out').glob('*')]:
-                    if item.is_symlink():
-                        continue
-                    if item.is_file():
-                        shutil.copy2(item, staging / 'job' / item.name)
-                    elif item.is_dir():
-                        # Per-search snapshot folders (s001/, s002/, ...).
-                        shutil.copytree(item, staging / 'job' / item.name, symlinks=False)
+                copy_job_outputs(job, staging / 'job')   # baseline: the job runs beside its database
             print(node + ': database artifacts saved remotely at ' + str(write_archive(staging, artifact_path(folder, p['run_id']))))
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+        return
+
+    if action == 'job-collect':
+        # A --split side's job results; its database is collected separately (db-collect).
+        job = job_folder(folder, p.get('run_id'))
+        if not job.is_dir():
+            raise RuntimeError('No job folder for this run on ' + node)
+        staging = new_staging(folder, p['run_id'])
+        try:
+            copy_job_outputs(job, staging / 'job')
+            print(node + ': job artifacts saved remotely at ' + str(write_archive(staging, artifact_path(folder, p['run_id']))))
         finally:
             shutil.rmtree(staging, ignore_errors=True)
         return

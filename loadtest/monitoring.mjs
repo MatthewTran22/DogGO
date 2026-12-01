@@ -10,17 +10,24 @@ export const GRAFANA_PORT = 13000;    // loopback on the DB host; reached via SS
 export const LOCAL_GRAFANA_PORT = 13100;
 export const LOCAL_PROMETHEUS_PORT = 19190;
 
-export function prometheusConfig(appIp) {
+// scrapes: [{ address, node, slot }], one per API. Baseline APIs are slot 0.
+export function prometheusConfig(scrapes) {
   return { global: { scrape_interval: '5s' }, scrape_configs: [{ job_name: 'watchemgo',
-    static_configs: ['node1', 'node2'].map(node => ({ targets: [`${appIp}:${nodePorts(node).apiMetrics}`], labels: { node } })) }] };
+    static_configs: scrapes.map(({ address, node, slot = 0 }) => ({ targets: [`${address}:${nodePorts(node, slot).apiMetrics}`],
+      labels: { node, slot: String(slot) } })) }] };
 }
 
-export function monitoringStack() {
+// Prometheus listens on the DB host's loopback; when a job on the APP host remote-writes
+// to it (--split), also on the DB host's server-network address. Never every interface.
+// Grafana stays loopback-only.
+export function monitoringStack(remoteWriteHost) {
+  const prometheusPorts = ['127.0.0.1', ...(remoteWriteHost ? [remoteWriteHost] : [])]
+    .map(host_ip => ({ target: 9090, published: String(PROMETHEUS_PORT), host_ip, protocol: 'tcp' }));
   return { name: 'doggo-k6-monitoring', services: {
     prometheus: { image: images.prometheus, pull_policy: 'never', restart: 'unless-stopped',
       command: ['--config.file=/etc/prometheus/prometheus.json', '--storage.tsdb.path=/prometheus',
         '--storage.tsdb.retention.time=30d', '--web.enable-remote-write-receiver'],
-      ports: [{ target: 9090, published: String(PROMETHEUS_PORT), host_ip: '127.0.0.1', protocol: 'tcp' }],
+      ports: prometheusPorts,
       volumes: ['./prometheus.json:/etc/prometheus/prometheus.json:ro', 'prometheus-data:/prometheus'],
       healthcheck: { test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:9090/-/ready'], interval: '5s', timeout: '3s', retries: 12 } },
     grafana: { image: images.grafana, pull_policy: 'never', restart: 'unless-stopped',
@@ -34,14 +41,14 @@ export function monitoringStack() {
 }
 
 // Everything the monitoring project needs on the DB host, as relative path -> content.
-export function monitoringFiles(directory, appIp) {
+export function monitoringFiles(directory, scrapes, remoteWriteHost) {
   const provisioning = resolve(directory, '../monitoring/grafana/provisioning');
   const walk = folder => readdirSync(folder, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? walk(resolve(folder, entry.name)) : [resolve(folder, entry.name)]);
   const files = Object.fromEntries(walk(provisioning).map(file => [`provisioning/${relative(provisioning, file)}`, readFileSync(file, 'utf8')]));
   return { ...files,
-    'compose.json': JSON.stringify(monitoringStack()),
-    'prometheus.json': JSON.stringify(prometheusConfig(appIp)),
+    'compose.json': JSON.stringify(monitoringStack(remoteWriteHost)),
+    'prometheus.json': JSON.stringify(prometheusConfig(scrapes)),
     // One dashboard: k6 traffic/failures plus each API node's CPU and memory.
     'dashboards/k6-ramp.json': readFileSync(resolve(directory, 'grafana.json'), 'utf8') };
 }

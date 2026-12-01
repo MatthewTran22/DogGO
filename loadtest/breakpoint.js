@@ -109,14 +109,17 @@ const STAGES = [
 // Rate markers: a 1-VU scenario that logs the rate the ramp is aiming for with
 // a UTC timestamp, so k6's output can be lined up with database snapshots.
 const MARK_INTERVAL = Number(__ENV.MARK_INTERVAL || 5);
-const START_RATE = 10;
+// Open ramp start; START_RPS lets a quick run skip the low end (default 10).
+// STAGE_SECONDS: length of each growth step (default 60).
+const STAGE_SECONDS = Number(__ENV.STAGE_SECONDS || 60);
+const START_RATE = Number(__ENV.START_RPS || 10);
 function openStages() {
   const stages = [];
   // Bounded even if validation in setup() has not run yet (options are built first).
-  if (!(CEILING_RPS > START_RATE) || !(GROWTH_PERCENT >= 1 && GROWTH_PERCENT <= 100)) return [{ seconds: 60, target: START_RATE }];
+  if (!(CEILING_RPS > START_RATE) || !(GROWTH_PERCENT >= 1 && GROWTH_PERCENT <= 100)) return [{ seconds: STAGE_SECONDS, target: START_RATE }];
   for (let target = START_RATE; target < CEILING_RPS;) {
     target = Math.min(CEILING_RPS, Math.ceil(target * (1 + GROWTH_PERCENT / 100)));
-    stages.push({ seconds: 60, target });
+    stages.push({ seconds: STAGE_SECONDS, target });
   }
   return stages;
 }

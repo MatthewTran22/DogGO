@@ -1,7 +1,9 @@
 // Generates remote-only Compose stacks. Never run these Compose files on the Mac.
-// APP host: two API stacks (node1, node2) side by side. DB host: PostgreSQL.
+// Baseline (slot 0): API stacks node1/node2 on the APP host, PostgreSQL on the DB host.
+// --split sides are slots 1 and 2: each its own PostgreSQL and API stack on one host,
+// names prefixed sN- and ports offset by N * SLOT_PORT_STEP.
 export const images = {
-  backend: 'ghcr.io/vietnguyen2358/doggo:staging-sha-f724d9b5cbaeac71f6cf10a66c33c4299e982118',
+  backend: 'ghcr.io/vietnguyen2358/doggo:staging-sha-d1f82f7106cfc827d9bc65565bbd2f0a53104c56',
   nginx: 'ghcr.io/vietnguyen2358/doggo-nginx:sha-71f6189ede1ff899aeea5bdae162316f93f1edf2',
   redis: 'redis:7-alpine',
   postgres: 'postgres:17-alpine',
@@ -11,13 +13,31 @@ export const images = {
 };
 export const stackImages = [images.backend, images.nginx, images.redis];
 
-// Both stacks share the APP host's network namespace, so node2 is offset by 100.
-export function nodePorts(node) {
+export const MAX_SLOTS = 2;
+export const SLOT_PORT_STEP = 1000;
+const checkSlot = slot => {
+  if (!Number.isInteger(slot) || slot < 0 || slot > MAX_SLOTS) throw Error('Invalid slot');
+  return slot;
+};
+// Remote project and folder name: doggo-k6-node1 (baseline) or doggo-k6-s3-node1 (slot 3).
+export const slotNode = (node, slot = 0) => (checkSlot(slot) ? `s${slot}-${node}` : node);
+export const projectName = (node, slot = 0) => `doggo-k6-${slotNode(node, slot)}`;
+
+// Every stack shares its host's network namespace: node2 is offset by 100, each slot by 1000.
+// --split sides (slot > 0) also listen on SPLIT_EXTRA_PROXIES more proxy ports: the load
+// generator opens a new connection per request and each closed client port stays in
+// TIME_WAIT per destination, so spreading load over 4 ports raises that ceiling 4x.
+export const SPLIT_EXTRA_PROXIES = 3;
+export function nodePorts(node, slot = 0) {
   const offset = { node1: 0, node2: 100 }[node];
   if (offset === undefined) throw Error('Invalid remote node');
   const ports = { proxy: 18080, api: 18082, apiMetrics: 19092, nginxMetrics: 19300, redis: 16379 };
-  return Object.fromEntries(Object.entries(ports).map(([name, port]) => [name, port + offset]));
+  if (checkSlot(slot)) for (let i = 1; i <= SPLIT_EXTRA_PROXIES; i++) ports[`proxy${i + 1}`] = 18090 + 10 * i;
+  return Object.fromEntries(Object.entries(ports).map(([name, port]) => [name, port + offset + slot * SLOT_PORT_STEP]));
 }
+// Every port nginx serves heartbeats on (one for the baseline, four for a --split side).
+export const proxyPorts = (node, slot = 0) => Object.entries(nodePorts(node, slot)).filter(([name]) => name.startsWith('proxy')).map(([, port]) => port);
+export const dbPort = (basePort, slot = 0) => Number(basePort) + checkSlot(slot) * SLOT_PORT_STEP;
 
 // Production sizing: each API node and PostgreSQL get 1 CPU and 2 GB RAM.
 // Only the API container is capped on the APP host; nginx/redis are not.
@@ -28,15 +48,15 @@ export const DB_MEMORY = '2g';
 // Above Linux's default 1024, so open files never cap a ramp before the app does.
 export const NGINX_NOFILE = 65536;
 
-export function stack(node) {
-  const p = nodePorts(node);
+export function stack(node, { slot = 0 } = {}) {
+  const p = nodePorts(node, slot);
   const healthy = { condition: 'service_healthy' };
   // Docker keeps at most ~1 GB of logs per container, so multi-day runs (RUNS > 1)
   // cannot fill the disk; --collect gets the most recent part.
   const base = { pull_policy: 'never', network_mode: 'host', restart: 'no',
     logging: { driver: 'json-file', options: { 'max-size': '200m', 'max-file': '5' } } };
   const probe = url => ({ test: ['CMD', 'wget', '-q', '-O', '/dev/null', url], interval: '5s', timeout: '3s' });
-  return { name: `doggo-k6-${node}`, services: {
+  return { name: projectName(node, slot), services: {
     api: { ...base, image: images.backend, env_file: ['staging.env'], cpus: API_CPUS, mem_limit: API_MEMORY, memswap_limit: API_MEMORY,
       environment: { PORT: String(p.api), METRICS_PORT: String(p.apiMetrics) },
       // The first API to start also applies migrations to a fresh database.
@@ -53,16 +73,17 @@ export function stack(node) {
   } };
 }
 
-// k6 on the DB host reaches nginx over the private server network (appIp); the
-// runner's smoke checks use loopback. Metrics stay loopback-only.
-export function nginxConfig(localConfig, node, appIp) {
-  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(appIp || '')) throw Error('APP_HOST_IP must be an IPv4 address');
-  const p = nodePorts(node);
+// k6 reaches nginx over the private server network (listenIp): the baseline's k6 on the DB
+// host, and each --split side's k6 on the other server. null listens on loopback only.
+// The runner's smoke checks use loopback. Metrics stay loopback-only.
+export function nginxConfig(localConfig, node, listenIp, slot = 0) {
+  if (listenIp !== null && !/^\d{1,3}(\.\d{1,3}){3}$/.test(listenIp || '')) throw Error('APP_HOST_IP must be an IPv4 address');
+  const p = nodePorts(node, slot);
   for (const needle of ['watchemgo:8080', 'listen 80;', 'listen 9300;']) {
     if (!localConfig.includes(needle)) throw Error(`nginx.local.conf no longer contains "${needle}"`);
   }
   return localConfig.replaceAll('watchemgo:8080', `127.0.0.1:${p.api}`)
-    .replace('listen 80;', `listen 127.0.0.1:${p.proxy}; listen ${appIp}:${p.proxy};`).replace('listen 9300;', `listen 127.0.0.1:${p.nginxMetrics};`);
+    .replace('listen 80;', proxyPorts(node, slot).map(port => `listen 127.0.0.1:${port};${listenIp ? ` listen ${listenIp}:${port};` : ''}`).join(' ')).replace('listen 9300;', `listen 127.0.0.1:${p.nginxMetrics};`);
 }
 export const nginxMain = `worker_processes 1;
 worker_rlimit_nofile ${NGINX_NOFILE};
@@ -93,12 +114,15 @@ export const POSTGRES_SETTINGS = [
   'log_line_prefix=%m [%p] %a ',
 ];
 
-// Published only on the DB host's private address. The volume persists across runs.
-export function dbStack(db) {
-  return { name: 'doggo-k6-db', services: {
+// Published only on db.host: a server-network address, or loopback when only its own
+// host connects. The volume persists across runs. logFiles: how many 100 MB log files
+// Docker keeps; a database whose job runs on another host is sliced from its full log
+// at --collect, so that log must hold the whole run.
+export function dbStack(db, { slot = 0, logFiles = 5 } = {}) {
+  return { name: projectName('db', slot), services: {
     postgres: { image: images.postgres, pull_policy: 'never', restart: 'unless-stopped', env_file: ['db.env'],
       // PostgreSQL runs across many test runs; each search saves its own log slice, so cap the total.
-      logging: { driver: 'json-file', options: { 'max-size': '100m', 'max-file': '5' } },
+      logging: { driver: 'json-file', options: { 'max-size': '100m', 'max-file': String(logFiles) } },
       cpus: DB_CPUS, mem_limit: DB_MEMORY, memswap_limit: DB_MEMORY,
       command: ['postgres', ...POSTGRES_SETTINGS.flatMap(setting => ['-c', setting])],
       ports: [{ target: 5432, published: String(db.port), host_ip: db.host, protocol: 'tcp' }],

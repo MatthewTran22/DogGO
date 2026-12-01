@@ -120,6 +120,23 @@ class RemoteSafetyTests(unittest.TestCase):
         self.assertEqual((parsed['api']['exit_code'], parsed['api']['oom_killed'], parsed['api']['image']), (2, False, 'img:api'))
         self.assertFalse(archive.with_suffix('.partial').exists())
 
+    def test_nginx_log_keeps_everything_except_successful_access_lines(self):
+        raw = self.home / 'nginx.log'
+        lines = [
+            '2026-11-30T03:00:00Z 192.0.2.20 [t] "POST /api/heartbeat HTTP/1.1" 200 72 rt=0.003 urt=0.003 uct=0.001 "k6"',
+            '2026-11-30T03:00:01Z 192.0.2.20 [t] "POST /api/heartbeat HTTP/1.1" 499 0 rt=10.000 urt=- uct=- "k6"',
+            '2026-11-30T03:00:02Z 127.0.0.1 [t] "GET /health/ready HTTP/1.1" 503 25 rt=3.000 urt=3.000 uct=0.000 "Wget"',
+            '2026-11-30T03:00:03Z 2026/11/30 03:00:03 [error] 7#7: *1 upstream timed out',
+            '2026-11-30T03:00:04Z 192.0.2.20 [t] "POST /api/heartbeat HTTP/1.1" 200 72 rt=0.004 urt=0.004 uct=0.001 "k6"',
+            '2026-11-30T03:00:05Z 192.0.2.20 [t] "POST /api/heartbeat HTTP/1.1" 429 18 rt=0.001 urt=- uct=- "k6"',
+        ]
+        raw.write_text('\n'.join(lines) + '\n')
+        self.assertEqual(remote.drop_success_lines(raw), 2)
+        kept = raw.read_text().splitlines()
+        self.assertEqual(kept[:-1], [lines[1], lines[2], lines[3], lines[5]], 'errors, timeouts, health checks and 429s stay')
+        self.assertEqual(kept[-1], '# collector: 2 successful (200) access lines omitted; errors and all other lines kept')
+        self.assertFalse(raw.with_suffix('.kept').exists())
+
     def test_collection_failure_never_blocks_teardown(self):
         archive = self.owned_teardown(logs_fail=True)
         self.assertIn(['docker', 'rm', 'api-id', 'nginx-id'], self.calls)
@@ -189,8 +206,8 @@ class RemoteSafetyTests(unittest.TestCase):
     # --- DB host -------------------------------------------------------------
 
     def db_payload(self, action, **extra):
-        return dict(node='db', action=action, images=['postgres:17-alpine'], ports=[15432], bind_host='127.0.0.1',
-                    db_name='doggo_remote_test', db_user='watchemgo', **extra)
+        return dict(dict(node='db', action=action, images=['postgres:17-alpine'], ports=[15432], bind_host='127.0.0.1',
+                         db_name='doggo_remote_test', db_user='watchemgo'), **extra)
 
     def own_db(self):
         folder = self.home / 'doggo-k6-db'
@@ -335,6 +352,17 @@ class RemoteSafetyTests(unittest.TestCase):
         self.assertEqual((status['phase'], status['alive'], status['setup_started']), ('hold-2', True, '2026-11-23T20:00:00Z'))
         self.assertEqual(status['log_tail'][-1], 'line 39')
         self.assertEqual(len(status['log_tail']), 15)
+        # Started before node counts were recorded: no list, so the runner assumes both nodes.
+        self.assertIsNone(status['nodes'])
+
+    def test_job_status_reports_the_jobs_nodes(self):
+        folder, _ = self.start_job(nodes=['node1'])
+        job = folder / 'jobs' / self.RUN
+        (job / 'status.json').write_text(json.dumps({'run_id': self.RUN, 'state': 'done', 'pid': None}))
+        with patch('sys.stdout', new_callable=io.StringIO) as out:
+            remote.main(self.db_payload('job-status'))
+        body = out.getvalue().split('\n', 1)[1].rsplit('DOGGO-ARTIFACT-END', 1)[0]
+        self.assertEqual(json.loads(remote.base64.b64decode(body))['nodes'], ['node1'])
 
     def test_job_stop_signals_the_job_and_kills_k6(self):
         folder, _ = self.start_job()
@@ -344,6 +372,75 @@ class RemoteSafetyTests(unittest.TestCase):
             remote.main(self.db_payload('job-stop'))
         kill.assert_called_once_with(4242, remote.signal.SIGTERM)
         self.assertIn(['docker', 'kill', remote.K6_CONTAINER], self.calls)
+
+    # --- --split sides -------------------------------------------------------
+
+    def side_job(self, side, password=None, **config):
+        with patch.object(remote.subprocess, 'Popen', return_value=SimpleNamespace(pid=4242)), \
+                patch.object(remote.subprocess, 'run', side_effect=self.docker):
+            remote.main(dict(node='s%d-job' % side, action='job-start', keys='["k"]', job_script='print(1)',
+                             scripts={'breakpoint.js': 'x'}, config=self.job_config(**config),
+                             **({'db_password': password} if password else {})))
+        return self.home / ('doggo-k6-s%d-job' % side)
+
+    def test_side_names_get_their_own_owned_folders_and_the_same_action_rules(self):
+        with patch.object(remote.subprocess, 'run', side_effect=self.docker):
+            remote.main(dict(self.p, node='s2-node1'))
+            with self.assertRaisesRegex(RuntimeError, 'Invalid action for s2-db'):
+                remote.main(self.db_payload('down', node='s2-db'))
+            with self.assertRaisesRegex(RuntimeError, 'Invalid action for s1-job'):
+                remote.main(dict(node='s1-job', action='db-sql', sql='SELECT 1'))
+            for bad in ('s3-node1', 's0-db', 'job', 's2-node3', 'node1-s2', '../db', 5):
+                with self.assertRaisesRegex(RuntimeError, 'Invalid node'):
+                    remote.main(dict(self.p, node=bad))
+        (self.home / 'doggo-k6-s1-node1').mkdir()
+        with patch.object(remote.subprocess, 'run', side_effect=self.docker):
+            with self.assertRaisesRegex(RuntimeError, 'not owned'):
+                remote.main(dict(self.p, node='s1-node1'))
+
+    def test_side_job_gets_its_own_folder_and_keeps_the_password_out_of_collected_files(self):
+        folder = self.side_job(1, slot=1, host='app', k6_container='doggo-k6-s1-k6-load', db_host='192.0.2.10', db_port=16432,
+                               psql_image='postgres:17-alpine', password='p' * 32)
+        self.assertEqual((folder / '.runner-owned').read_text(), 'doggo-k6-s1-job')
+        job = folder / 'jobs' / self.RUN
+        self.assertEqual((job / 'db.password').read_text(), 'p' * 32)
+        self.assertEqual(oct((job / 'db.password').stat().st_mode & 0o777), '0o600')
+        self.assertNotIn('p' * 32, (job / 'config.json').read_text())
+        (job / 'capacity.json').write_text('{}')
+        with patch.object(remote.subprocess, 'run', side_effect=self.docker):
+            with patch('sys.stdout', new_callable=io.StringIO):
+                remote.main(dict(node='s1-job', action='job-collect', run_id=self.RUN))
+        with remote.tarfile.open(remote.artifact_path(folder, self.RUN)) as tar:
+            names = tar.getnames()
+        self.assertIn('job/capacity.json', names)
+        self.assertFalse(any('password' in name or 'keys.json' in name for name in names))
+
+    def test_side_job_stop_kills_that_sides_k6_only(self):
+        self.side_job(2, slot=2, host='db', k6_container='doggo-k6-s2-k6-load', db_container='doggo-k6-s2-db-postgres-1')
+        with patch.object(remote, 'pid_alive', return_value=False), patch.object(remote.subprocess, 'run', side_effect=self.docker):
+            remote.main(dict(node='s2-job', action='job-stop'))
+        self.assertIn(['docker', 'kill', 'doggo-k6-s2-k6-load'], self.calls)
+        self.assertNotIn(['docker', 'kill', remote.K6_CONTAINER], self.calls)
+
+    def test_job_start_rejects_unsafe_side_settings(self):
+        for bad in (dict(k6_container='other-container'), dict(db_container='doggo-k6-x; rm'), dict(db_host='db; rm -rf ~')):
+            with patch.object(remote.subprocess, 'Popen') as popen, patch.object(remote.subprocess, 'run', side_effect=self.docker):
+                with self.assertRaisesRegex(RuntimeError, 'Invalid'):
+                    remote.main(dict(node='s1-job', action='job-start', keys='[]', job_script='', scripts={},
+                                     config=self.job_config(**bad)))
+                popen.assert_not_called()
+
+    def test_net_jobs_lists_only_owned_side_jobs_with_their_layout_and_results(self):
+        for slot in (1, 2):
+            folder = self.side_job(slot, slot=slot, host=('app', 'db')[slot - 1], nodes=['node1'])
+            job = folder / 'jobs' / self.RUN
+            (job / 'status.json').write_text(json.dumps(dict(run_id=self.RUN, state='running', pid=None)))
+            (job / 'capacity.json').write_text(json.dumps(dict(searches=[dict(status='found', stable_rps=200 + slot)])))
+        (self.home / 'doggo-k6-s3-job').mkdir()           # not a side: never read
+        jobs = json.loads(self.framed(dict(node='net', action='net-jobs')))
+        self.assertEqual([(j['node'], j['slot'], j['host'], j['nodes'], j['alive']) for j in jobs],
+                         [('s1-job', 1, 'app', ['node1'], False), ('s2-job', 2, 'db', ['node1'], False)])
+        self.assertEqual(jobs[1]['report']['searches'][0]['stable_rps'], 202)
 
     def test_db_collect_includes_job_results_but_never_keys(self):
         folder, _ = self.start_job()

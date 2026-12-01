@@ -2,6 +2,7 @@
 // the APP and DB servers). Reading config never touches the network.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { dbPort } from './remote-stack.mjs';
 
 export function readEnv(path) {
   const values = {};
@@ -48,19 +49,24 @@ function specificIPv4(ip) {
   return !(a === 0 || a === 127 || (a === 169 && b === 254) || a >= 224);
 }
 
-// The APIs on the APP host connect straight to the DB host. `host` is discovered
-// on each run (network.mjs); everything else comes from .env.
-export function database(config, host) {
-  if (host !== undefined && !specificIPv4(host)) throw Error('The DB server address must be a specific IPv4 address (not wildcard or loopback)');
+// Baseline: the APIs on the APP host connect straight to the DB host; `host` is
+// discovered on each run (network.mjs). --split side N: its PostgreSQL is on its own
+// server at DB_PORT + N * 1000, on that server's network address (side A, whose job
+// runs on the other server) or loopback (side B). The rest is from .env.
+export function database(config, host, slot = 0) {
+  if (host !== undefined && !specificIPv4(host) && !(slot && host === '127.0.0.1')) {
+    throw Error('The DB server address must be a specific IPv4 address (not wildcard or loopback)');
+  }
   if (!/^\d+$/.test(config.DB_PORT || '') || Number(config.DB_PORT) < 1024 || Number(config.DB_PORT) > 65535) throw Error('DB_PORT must be 1024..65535');
   if (!/^[a-z][a-z0-9_]*_test$/.test(config.POSTGRES_DB || '')) throw Error('POSTGRES_DB must be a dedicated database name ending in _test');
   if (!/^[a-z][a-z0-9_]*$/.test(config.POSTGRES_USER || '')) throw Error('POSTGRES_USER must be a simple lowercase identifier');
   if (!/^[A-Za-z0-9_-]{24,}$/.test(config.POSTGRES_PASSWORD || '')) throw Error('POSTGRES_PASSWORD must be a random URL-safe value of at least 24 characters');
   const sslmode = config.DB_SSLMODE || 'disable';
   if (!['disable', 'require', 'verify-full'].includes(sslmode)) throw Error('Invalid DB_SSLMODE');
+  const port = dbPort(config.DB_PORT, slot);
   const url = host === undefined ? undefined
-    : `postgres://${encodeURIComponent(config.POSTGRES_USER)}:${encodeURIComponent(config.POSTGRES_PASSWORD)}@${host}:${config.DB_PORT}/${encodeURIComponent(config.POSTGRES_DB)}?sslmode=${sslmode}`;
-  return { host, port: Number(config.DB_PORT), name: config.POSTGRES_DB, user: config.POSTGRES_USER, url };
+    : `postgres://${encodeURIComponent(config.POSTGRES_USER)}:${encodeURIComponent(config.POSTGRES_PASSWORD)}@${host}:${port}/${encodeURIComponent(config.POSTGRES_DB)}?sslmode=${sslmode}`;
+  return { host, port, name: config.POSTGRES_DB, user: config.POSTGRES_USER, url };
 }
 
 // pgx reads application_name from the URL, so Postgres logs name the node.
