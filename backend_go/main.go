@@ -128,7 +128,7 @@ func main() {
 	}
 	mux.HandleFunc("GET /api/discord/channels", auth.RequireUser(discord.ListChannels))
 
-	providers := &handlers.ProviderHandler{Queries: queries, Discord: discord, BgTasks: &bgTasks}
+	providers := &handlers.ProviderHandler{Queries: queries, Pool: pool, Discord: discord, BgTasks: &bgTasks}
 	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
 	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
 	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))
@@ -305,18 +305,22 @@ func withProvider(r *http.Request, provider string) *http.Request {
 
 func logoutHandler(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
+	// A cookie that can't be decoded (e.g. signed before a SESSION_SECRET
+	// rotation) must not stop the user signing out: log it and keep clearing.
 	if err := gothic.Logout(w, withProvider(r, provider)); err != nil {
-		http.Error(w, "logout failed", http.StatusInternalServerError)
-		return
+		log.Printf("logout: clearing OAuth session: %v", err)
 	}
 
-	// Clear app session
-	if session, err := gothic.Store.Get(r, "watchemgo_user"); err == nil {
-		session.Options.MaxAge = -1
-		if err := session.Save(r, w); err != nil {
-			http.Error(w, "failed to clear session", http.StatusInternalServerError)
-			return
-		}
+	// Clear the app session. Store.Get returns a usable fresh session even when
+	// it reports a decode error (see gotchas.md), so expire the cookie anyway.
+	session, err := gothic.Store.Get(r, "watchemgo_user")
+	if err != nil {
+		log.Printf("logout: reading app session: %v", err)
+	}
+	session.Options.MaxAge = -1
+	if err := session.Save(r, w); err != nil {
+		http.Error(w, "failed to clear session", http.StatusInternalServerError)
+		return
 	}
 
 	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)

@@ -137,6 +137,9 @@ type UnlinkProviderParams struct {
 	Provider string    `json:"provider"`
 }
 
+// Callers must run LockUser first, as a separate statement in the same
+// transaction: otherwise two concurrent unlinks each see the other's row in
+// their snapshot and can remove the user's last two providers.
 func (q *Queries) UnlinkProvider(ctx context.Context, arg UnlinkProviderParams) (pgconn.CommandTag, error) {
 	return q.db.Exec(ctx, unlinkProvider, arg.UserID, arg.Provider)
 }

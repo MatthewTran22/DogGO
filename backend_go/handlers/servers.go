@@ -33,6 +33,7 @@ type TxBeginner interface {
 // Querier defines the database methods used by ServerHandler.
 // *sqlc.Queries satisfies this interface.
 type Querier interface {
+	LockUser(ctx context.Context, id uuid.UUID) error
 	CheckMonitorLimit(ctx context.Context, userID uuid.UUID) (sqlc.CheckMonitorLimitRow, error)
 	GetMonitorUsage(ctx context.Context, userID uuid.UUID) (sqlc.GetMonitorUsageRow, error)
 	CreateMonitor(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
@@ -549,6 +550,11 @@ func (h *ServerHandler) createInTx(ctx context.Context, uid uuid.UUID, req serve
 // createMonitor checks the monitor limit and inserts a new monitor.
 // It works with any Querier (real *sqlc.Queries or a mock).
 func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.UUID, req serverRequest) (sqlc.Monitor, bool, error) {
+	// Lock the user row in its own statement first, so the count below sees any
+	// monitor a concurrent create committed while we waited (see LockUser).
+	if err := q.LockUser(ctx, uid); err != nil {
+		return sqlc.Monitor{}, false, err
+	}
 	limit, err := q.CheckMonitorLimit(ctx, uid)
 	if err != nil {
 		return sqlc.Monitor{}, false, err

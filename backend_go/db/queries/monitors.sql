@@ -176,11 +176,12 @@ LEFT JOIN slack_installations si ON si.user_id = u.id AND si.team_id = m.slack_w
 WHERE m.id = $1;
 
 -- name: CheckMonitorLimit :one
+-- Callers must run LockUser first, as a separate statement in the same
+-- transaction, so concurrent creates cannot both see a count under the limit.
 SELECT u.monitor_limit,
        (SELECT count(*) FROM monitors WHERE user_id = u.id)::int AS monitor_count
 FROM users u
-WHERE u.id = $1
-FOR UPDATE OF u;
+WHERE u.id = $1;
 
 -- name: FindMarkStaleAndEnqueueAlerts :many
 WITH marked AS (

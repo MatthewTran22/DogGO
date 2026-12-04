@@ -19,7 +19,6 @@ SELECT u.monitor_limit,
        (SELECT count(*) FROM monitors WHERE user_id = u.id)::int AS monitor_count
 FROM users u
 WHERE u.id = $1
-FOR UPDATE OF u
 `
 
 type CheckMonitorLimitRow struct {
@@ -27,6 +26,8 @@ type CheckMonitorLimitRow struct {
 	MonitorCount int32       `json:"monitor_count"`
 }
 
+// Callers must run LockUser first, as a separate statement in the same
+// transaction, so concurrent creates cannot both see a count under the limit.
 func (q *Queries) CheckMonitorLimit(ctx context.Context, id uuid.UUID) (CheckMonitorLimitRow, error) {
 	row := q.db.QueryRow(ctx, checkMonitorLimit, id)
 	var i CheckMonitorLimitRow

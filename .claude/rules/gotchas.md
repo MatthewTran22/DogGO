@@ -14,6 +14,7 @@ Past mistakes that must not be repeated.
 - **No hardcoded fallbacks for env vars** — never use patterns like `os.getenv("X") or "default"`. Env vars are the single source of truth. If a required env var is missing or invalid, log an error and fail — don't silently default.
 
 ## PostgreSQL
+- **A lock doesn't refresh the snapshot of the statement that waited for it** — in READ COMMITTED, `SELECT (SELECT count(*) ...) FROM users ... FOR UPDATE` and `DELETE ... WHERE (SELECT COUNT(*) ...) > 1` both evaluate their subqueries on the snapshot taken *before* waiting, so concurrent check-then-act requests all pass (monitor limit exceeded; last two providers unlinked). Take the lock in its own statement (`LockUser`), then run the check in the next statement of the same transaction, which gets a fresh snapshot.
 - **INTEGER × INTEGER overflows before `LEAST` caps apply** — `LEAST(interval_sec * grace_period, 3600)` raised `integer out of range` for large values, failing every heartbeat for that monitor. Cast to `bigint` before multiplying, and bound user input at the API.
 - **CTE refs in RETURNING are NULL** — PostgreSQL CTE subqueries referenced in `RETURNING` clauses of DML statements return NULL. The CTE result is not accessible from RETURNING. Use `UPDATE ... FROM (subquery) ... RETURNING` instead to capture pre-update column values (e.g., `previous_status`). The `FROM` subquery's columns are directly available in RETURNING as real column references.
 
