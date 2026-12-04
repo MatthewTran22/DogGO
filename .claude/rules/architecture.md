@@ -71,6 +71,8 @@
 - **Fail-open on Redis error:** If Redis is unreachable, the request is forwarded (legitimate heartbeats should not be blocked by rate limiter infrastructure issues).
 - **Metrics on port 9300:** `lua-resty-prometheus` exposes `watchemgo_ratelimit_checks_total`, `watchemgo_ratelimit_exceeded_total`, `watchemgo_ratelimit_forwarded_total`. Prometheus scrape config and firewall rules unchanged.
 - **Connection pooling:** `lua-resty-redis` uses cosocket connection pooling (keepalive). No separate transport tuning needed.
+- **nginx → app keepalive:** every app route proxies to `upstream watchemgo_app { server watchemgo:8080; keepalive 32; }` with HTTP/1.1 and an empty `Connection` header, so nginx reuses connections instead of opening one per request (heartbeats included).
+- **Compression:** nginx gzips text responses ≥ 1 KB (JS/CSS/JSON/SVG/HTML; level 5). The SPA's main bundle drops ~350 KB → ~108 KB. Heartbeat responses are below the threshold.
 - **Shared state across instances:** Currently each VM runs its own Redis instance (per-VM rate limiting only). Consolidating to a shared Redis instance so rate limits apply across all VMs is planned for a future PR.
 
 ## DB-Driven Stale Checking (stalechecker process)
@@ -139,6 +141,7 @@
 - Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM, smoke tests + auto-rollback).
 - `utilities.yml` reusable workflow: accepts `image_prefix`, `rollback_on_failure`, `run_health_check`, `deploy_monitoring`, and `deploy_nginx` inputs. Deploys watchemgo + stalechecker + alertworker + (optional nginx + redis) + optional monitoring stack (Prometheus + Grafana).
 - Path filters: CI runs only when `backend_go/**`,  `frontend/**`,`nginx/**`, `db/**`, or `.github/workflows/**` changes.
+- **nginx config parity:** the `nginx-config` job runs `nginx/check_config_parity.py` whenever `nginx/**` changes and fails if `nginx.conf` and `nginx.local.conf` disagree on proxy/gzip/keepalive/rate-limit settings in any shared location.
 - **Go coverage gate:** the Go `build` job runs `go test -race -p 1 -coverpkg=./...` against its Postgres service (packages one at a time, since their database tests truncate shared tables) and fails below 80% total statement coverage.
 - **Frontend gate:** `build-frontend` job runs `pnpm run lint` + `pnpm test` (Vitest) in parallel with the Go `build` job. Both must pass before `build-images` runs. Node 20 + pnpm 10.33.0 via corepack to match `frontend/Dockerfile`.
 - `concurrency` group prevents overlapping deploys.

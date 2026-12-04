@@ -34,6 +34,9 @@ DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=dis
   SESSION_SECRET=test go test -race -p 1 -coverpkg=./... -coverprofile=coverage.out ./...
 go tool cover -func=coverage.out | tail -1   # CI fails below 80%
 
+# nginx: both configs must keep the same proxy/gzip/keepalive settings (also a CI job)
+python3 ../nginx/check_config_parity.py
+
 # Lint (install once: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest)
 ~/go/bin/golangci-lint run ./...
 

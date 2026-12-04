@@ -261,3 +261,12 @@ func TestUpdateUserProfile(t *testing.T) {
 	_, err = q.UpdateUserProfile(ctx, sqlc.UpdateUserProfileParams{ID: uuid.New(), Email: "x@example.com"})
 	assert.ErrorIs(t, err, pgx.ErrNoRows)
 }
+
+func TestUserProvidersIndexedByUserID(t *testing.T) {
+	_, pool := testSetup(t)
+	var def string
+	err := pool.QueryRow(context.Background(),
+		`SELECT indexdef FROM pg_indexes WHERE tablename = 'user_providers' AND indexname = 'idx_user_providers_user_id'`).Scan(&def)
+	require.NoError(t, err, "migration 000017 must create the user_id index")
+	assert.Contains(t, def, "(user_id)")
+}

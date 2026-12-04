@@ -73,6 +73,22 @@ jobs:
             echo "nginx=$nginx"
           } >> "$GITHUB_OUTPUT"
 
+  # nginx.conf (deployed) and nginx.local.conf are maintained by hand; fail when
+  # their proxy/gzip/keepalive/rate-limit settings drift apart (a local-only
+  # /auth/ buffer fix once left Google sign-in returning 502 on staging).
+  nginx-config:
+    needs: [changes]
+    if: needs.changes.outputs.nginx == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: nginx configs agree
+        run: python3 nginx/check_config_parity.py
+
   build:
     needs: [changes]
     if: needs.changes.outputs.backend == 'true'
