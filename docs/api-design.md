@@ -126,8 +126,8 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `is_public` | `BOOLEAN NOT NULL DEFAULT FALSE` | Controls whether non-owners may read the monitor analytics page and event log. |
 | `user_id` | `UUID` (FK → `users.id`, CASCADE) | Owner |
 | `name` | `TEXT NOT NULL` | Human label (e.g. "prod-api", "db-replica-2") |
-| `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds |
-| `grace_period` | `INTEGER` (default 3) | Additional missed intervals tolerated after the first. Total window = `interval_sec + LEAST(interval_sec * grace_period, 3600)` — the grace portion is capped at 1 hour so long-interval monitors aren't silent for days. |
+| `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds. The API accepts 10 s to 30 days (2,592,000 s) on create and update; 400 otherwise. 10 s matches the stale checker's poll and stays under the 10-per-minute heartbeat rate limit. Rows stored before these limits keep working until next edited. |
+| `grace_period` | `INTEGER` (default 3) | Additional missed intervals tolerated after the first; the API accepts 1–100 (more changes nothing, as grace is capped at 1 hour). Total window = `interval_sec + LEAST(interval_sec * grace_period, 3600)` — the grace portion is capped at 1 hour so long-interval monitors aren't silent for days. |
 | `status` | `TEXT` (default `'pending'`, CHECK constraint) | `pending` / `active` / `down` / `paused` |
 | `notify_email` | `BOOLEAN` (default `true`) | Send email alerts for this monitor (down + recovery) |
 | `notify_discord` | `BOOLEAN` (default `false`) | Send Discord alerts for this monitor (down + recovery) |
@@ -499,7 +499,7 @@ Monitoring logic is decoupled from the main HTTP server into two separate DB-dri
 
 Replaces the in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers). Uses a DB-driven polling approach instead of in-memory timers.
 
-- **Deadline formula:** `trigger_at = last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. The first interval is the normal heartbeat window; `grace_period` is the number of additional missed intervals tolerated, with the grace portion capped at 1 hour to keep long-interval monitors from being silent for days. Examples: interval=60s, grace=3 → 240s (cap not hit); interval=86400s (24h), grace=3 → 90000s (25h after last ping; grace capped at 1h, was 96h pre-cap).
+- **Deadline formula:** `trigger_at = last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. The first interval is the normal heartbeat window; `grace_period` is the number of additional missed intervals tolerated, with the grace portion capped at 1 hour to keep long-interval monitors from being silent for days. Examples: interval=60s, grace=3 → 240s (cap not hit); interval=86400s (24h), grace=3 → 90000s (25h after last ping; grace capped at 1h, was 96h pre-cap). Computed in `bigint`: `interval_sec * grace_period` can exceed the 32-bit range before `LEAST` caps it, which used to fail every heartbeat and edit for such a monitor with `integer out of range`.
 - **`trigger_at` lifecycle:**
   - **Updated on heartbeat:** `RecordHeartbeat` recalculates `trigger_at` after updating `last_ping_at`.
   - **Updated on config change:** `UpdateMonitor` recalculates `trigger_at` when interval or grace period changes.

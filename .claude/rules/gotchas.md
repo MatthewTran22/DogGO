@@ -7,12 +7,14 @@ Past mistakes that must not be repeated.
 - **Quote `-e` values in `docker run`** — always use `-e "VAR=${{ secrets.VAR }}"` (quoted). Unquoted values break when secrets contain spaces or shell metacharacters.
 
 ## sqlc
+- **Never hand-edit generated types — fix the query instead.** sqlc can't tell that columns from a `LEFT JOIN (subquery)` may be NULL and emits `time.Time`; someone hand-edited `GetMonitorPageRow` to `pgtype.Timestamptz`, and the next `sqlc generate` silently reverted it (and broke `recovery_test.go`). `LEFT JOIN` the table itself (filter in the `ON` clause) and sqlc emits the nullable type.
 - **Comments in generated `.sql.go` files get wiped on `sqlc generate`** — only comments in the `.sql` source files survive regeneration. Do not add explanatory comments directly to generated code; put them in the `.sql` query files (as `-- ` comments above the query) or in `docs/`.
 
 ## Environment Variables
 - **No hardcoded fallbacks for env vars** — never use patterns like `os.getenv("X") or "default"`. Env vars are the single source of truth. If a required env var is missing or invalid, log an error and fail — don't silently default.
 
 ## PostgreSQL
+- **INTEGER × INTEGER overflows before `LEAST` caps apply** — `LEAST(interval_sec * grace_period, 3600)` raised `integer out of range` for large values, failing every heartbeat for that monitor. Cast to `bigint` before multiplying, and bound user input at the API.
 - **CTE refs in RETURNING are NULL** — PostgreSQL CTE subqueries referenced in `RETURNING` clauses of DML statements return NULL. The CTE result is not accessible from RETURNING. Use `UPDATE ... FROM (subquery) ... RETURNING` instead to capture pre-update column values (e.g., `previous_status`). The `FROM` subquery's columns are directly available in RETURNING as real column references.
 
 ## gorilla/sessions

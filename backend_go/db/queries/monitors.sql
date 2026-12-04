@@ -23,9 +23,11 @@ SELECT m.id, m.name, m.status, m.last_ping_at, m.trigger_at,
        (sqlc.narg('viewer_user_id')::uuid IS NOT NULL
         AND m.user_id = sqlc.narg('viewer_user_id')::uuid) AS is_owner
 FROM monitors m
-LEFT JOIN (
-    SELECT started_at, ended_at FROM monitoring_gaps ORDER BY id DESC LIMIT 1
-) outage ON outage.ended_at > now() - interval '24 hours'
+-- Joined as a table (not a subquery) so sqlc knows the outage columns can be
+-- NULL: the latest gap, only if it ended within the last 24 hours.
+LEFT JOIN monitoring_gaps outage
+    ON outage.id = (SELECT id FROM monitoring_gaps ORDER BY id DESC LIMIT 1)
+   AND outage.ended_at > now() - interval '24 hours'
 WHERE m.id = @id
   AND (
     m.is_public
@@ -60,11 +62,13 @@ ORDER BY CASE m.status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, m.cre
 LIMIT $2 OFFSET $3;
 
 -- name: UpdateMonitor :one
+-- Deadline math is done in bigint: interval_sec * grace_period can exceed the
+-- 32-bit INTEGER range before LEAST applies the 1-hour cap.
 UPDATE monitors
 SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
     trigger_at = CASE
         WHEN status = 'active' AND last_ping_at IS NOT NULL
-        THEN last_ping_at + make_interval(secs => $3::int + LEAST($3::int * $4::int, 3600))
+        THEN last_ping_at + make_interval(secs => $3::int::bigint + LEAST($3::int::bigint * $4::int::bigint, 3600))
         ELSE trigger_at
     END
 WHERE id = $1 AND user_id = $11
@@ -116,7 +120,7 @@ updated AS (
         monitoring_gap_ended_at = CASE WHEN sqlc.arg(heartbeat_at)::timestamptz >= m.monitoring_gap_ended_at THEN NULL ELSE m.monitoring_gap_ended_at END,
         status = CASE WHEN m.status IN ('pending', 'down') AND (m.last_ping_at IS NULL OR sqlc.arg(heartbeat_at)::timestamptz > m.last_ping_at)
             AND (m.monitoring_gap_ended_at IS NULL OR sqlc.arg(heartbeat_at)::timestamptz >= m.monitoring_gap_ended_at) THEN 'active' ELSE m.status END,
-        trigger_at = GREATEST(m.last_ping_at, sqlc.arg(heartbeat_at)::timestamptz) + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600))
+        trigger_at = GREATEST(m.last_ping_at, sqlc.arg(heartbeat_at)::timestamptz) + make_interval(secs => m.interval_sec::bigint + LEAST(m.interval_sec::bigint * m.grace_period, 3600))
     FROM previous
     WHERE m.id = previous.id
     RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period,

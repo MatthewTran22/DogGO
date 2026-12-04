@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatInterval, parseInterval } from './intervalUtils'
+import { formatInterval, parseInterval, validateSchedule } from './intervalUtils'
 
 describe('formatInterval', () => {
   it('formats zero as 00:00:00', () => {
@@ -66,5 +66,27 @@ describe('parseInterval', () => {
 
   it('returns null for missing leading zero on minutes', () => {
     expect(parseInterval('00:1:00')).toBeNull()
+  })
+})
+
+describe('validateSchedule', () => {
+  it.each([
+    ['00:00:10', '1', 10, 1],
+    ['720:00:00', '3', 2_592_000, 3],
+    ['00:05:00', '100', 300, 100],
+  ])('accepts %s with grace %s (limits are inclusive)', (interval, grace, intervalSec, gracePeriod) => {
+    expect(validateSchedule(interval, grace)).toEqual({ ok: true, intervalSec, gracePeriod })
+  })
+
+  it.each([
+    ['bad format', '5m', '3', 'Interval must be in HH:MM:SS format'],
+    ['zero', '00:00:00', '3', 'Interval must be in HH:MM:SS format'],
+    ['under 10 seconds', '00:00:09', '3', 'Interval must be at least 10 seconds (00:00:10)'],
+    ['over 30 days', '720:00:01', '3', 'Interval can be at most 30 days (720:00:00)'],
+    ['zero grace', '00:05:00', '0', 'Grace period must be at least 1.'],
+    ['empty grace', '00:05:00', '', 'Grace period must be at least 1.'],
+    ['grace over 100', '00:05:00', '101', 'Grace period can be at most 100.'],
+  ])('rejects %s', (_label, interval, grace, error) => {
+    expect(validateSchedule(interval, grace)).toEqual({ ok: false, error })
   })
 })

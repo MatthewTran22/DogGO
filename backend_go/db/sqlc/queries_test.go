@@ -3,6 +3,7 @@ package sqlc_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"sync"
 	"testing"
@@ -567,6 +568,42 @@ func TestRotateAPIKey(t *testing.T) {
 	fetched, err := q.GetMonitorByID(ctx, created.ID)
 	require.NoError(t, err)
 	assert.Equal(t, newKey, fetched.ApiKey)
+}
+
+// interval_sec * grace_period used to be computed in 32-bit INTEGER before
+// LEAST applied the 1-hour grace cap, so a large interval made every heartbeat
+// and every edit fail with "integer out of range". The API now rejects such
+// values, but rows stored before that limit must keep working.
+func TestDeadlineMathHandlesOversizedIntervals(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+	user := createTestUser(t, q, "mon-overflow@example.com")
+	m := createTestMonitor(t, q, user.ID, "hb-overflow")
+
+	const interval = 100_000_000 // ~3.2 years; × 30 exceeds int32
+	_, err := pool.Exec(ctx, "UPDATE monitors SET interval_sec = $1, grace_period = 30 WHERE id = $2", interval, m.ID)
+	require.NoError(t, err)
+
+	heartbeatAt := time.Now().UTC().Truncate(time.Microsecond)
+	_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: heartbeatAt})
+	require.NoError(t, err, "heartbeat must not overflow")
+
+	var triggerAt time.Time
+	require.NoError(t, pool.QueryRow(ctx, "SELECT trigger_at FROM monitors WHERE id = $1", m.ID).Scan(&triggerAt))
+	want := heartbeatAt.Add(interval*time.Second + time.Hour) // grace capped at 1h
+	assert.True(t, want.Equal(triggerAt), "trigger_at = %v, want %v", triggerAt, want)
+
+	updated, err := q.UpdateMonitor(ctx, sqlc.UpdateMonitorParams{
+		ID:          m.ID,
+		Name:        "hb-overflow",
+		IntervalSec: math.MaxInt32,
+		GracePeriod: 3,
+		NotifyEmail: true,
+		UserID:      user.ID,
+	})
+	require.NoError(t, err, "update must not overflow")
+	want = heartbeatAt.Add(math.MaxInt32*time.Second + time.Hour)
+	assert.True(t, want.Equal(updated.TriggerAt.Time), "trigger_at = %v, want %v", updated.TriggerAt.Time, want)
 }
 
 func TestRecordHeartbeat(t *testing.T) {
