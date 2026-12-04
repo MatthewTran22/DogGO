@@ -28,7 +28,7 @@ docker compose down
 # Run tests (auth + encrypt + handlers — no Postgres needed)
 SESSION_SECRET=test go test -v -race ./...
 
-# Run all tests incl. database-backed ones, with coverage (requires Postgres on localhost:5432)
+# Run all tests incl. database-backed ones (backend_go/tests/), with coverage (requires Postgres on localhost:5432)
 docker compose up -d postgres
 DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" \
   SESSION_SECRET=test go test -race -p 1 -coverpkg=./... -coverprofile=coverage.out ./...
