@@ -168,15 +168,16 @@ describe('ServiceCard', () => {
       />,
     )
 
-    fireEvent.click(getByRole('button', { name: '⋮' }))
+    fireEvent.click(getByRole('button', { name: 'Actions for web' }))
+    expect(getByRole('button', { name: 'Actions for web' })).toHaveAttribute('aria-expanded', 'true')
     fireEvent.click(getByText('Edit'))
     expect(onEdit).toHaveBeenCalledWith(baseMonitor)
 
-    fireEvent.click(getByRole('button', { name: '⋮' }))
+    fireEvent.click(getByRole('button', { name: 'Actions for web' }))
     fireEvent.click(getByText('Rotate API key'))
     expect(onRotate).toHaveBeenCalledWith(baseMonitor)
 
-    fireEvent.click(getByRole('button', { name: '⋮' }))
+    fireEvent.click(getByRole('button', { name: 'Actions for web' }))
     fireEvent.click(getByText('Delete'))
     expect(onDelete).toHaveBeenCalledWith(baseMonitor)
     expect(onOpen).not.toHaveBeenCalled()

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { Route, Routes } from 'react-router-dom'
 import MonitorEvents from './MonitorEvents'
 import { absolutePublicUrl } from './publicUrl'
@@ -195,4 +195,327 @@ it.each([
   expect(await findByText(label)).toBeInTheDocument()
   expect(await findByText(/DogGO experienced downtime/)).toBeInTheDocument()
   expect(queryByText('Public access')).not.toBeInTheDocument()
+})
+
+describe('MonitorEvents page states', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'clipboard')
+    Reflect.deleteProperty(document, 'execCommand')
+  })
+
+  function signedOut() {
+    vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'not authenticated'))
+  }
+
+  function ownerPage(access: { enabled: boolean; public_url: string | null }) {
+    vi.spyOn(endpoints, 'getMe').mockResolvedValue(owner)
+    vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue({ ...page, is_owner: true })
+    mockEmptyEvents()
+    return vi.spyOn(endpoints, 'getPublicAccess').mockResolvedValue(access)
+  }
+
+  const shared = { enabled: true, public_url: '/monitor/m1' }
+
+  it('offers a dashboard link on the 404 page to signed-in viewers', async () => {
+    vi.spyOn(endpoints, 'getMe').mockResolvedValue(owner)
+    vi.spyOn(endpoints, 'getMonitorPage').mockRejectedValue(new ApiError(404, 'monitor not found'))
+    const { findByRole } = renderPage()
+    expect(await findByRole('heading', { name: 'Monitor not found' })).toBeInTheDocument()
+    expect(await findByRole('link', { name: 'Back to dashboard' })).toHaveAttribute(
+      'href',
+      '/dashboard',
+    )
+  })
+
+  it('shows a retryable unavailable state for non-404 failures', async () => {
+    signedOut()
+    const get = vi
+      .spyOn(endpoints, 'getMonitorPage')
+      .mockRejectedValue(new ApiError(500, 'boom'))
+    mockEmptyEvents()
+    const { findByRole, queryByRole } = renderPage()
+    expect(
+      await findByRole('heading', { name: 'Monitor temporarily unavailable' }),
+    ).toBeInTheDocument()
+    expect(queryByRole('heading', { name: 'Monitor not found' })).not.toBeInTheDocument()
+
+    get.mockResolvedValue(page)
+    fireEvent.click(await findByRole('button', { name: 'Try again' }))
+    expect(await findByRole('heading', { name: 'Production API' })).toBeInTheDocument()
+  })
+
+  it('treats network errors as temporarily unavailable, not missing', async () => {
+    signedOut()
+    vi.spyOn(endpoints, 'getMonitorPage').mockRejectedValue(new TypeError('Failed to fetch'))
+    const { findByRole } = renderPage()
+    expect(
+      await findByRole('heading', { name: 'Monitor temporarily unavailable' }),
+    ).toBeInTheDocument()
+  })
+
+  it('describes missing and invalid timestamps', async () => {
+    signedOut()
+    vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue({
+      ...page,
+      last_heartbeat_at: null,
+      observed_at: 'not-a-date',
+    })
+    mockEmptyEvents()
+    const { findByText } = renderPage()
+    expect(await findByText('No heartbeat received yet')).toBeInTheDocument()
+    expect(await findByText('Unavailable')).toBeInTheDocument()
+  })
+
+  it('sets the document title while mounted and restores it afterwards', async () => {
+    document.title = 'Before'
+    signedOut()
+    vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue(page)
+    mockEmptyEvents()
+    const { findByRole, unmount } = renderPage()
+    await findByRole('heading', { name: 'Production API' })
+    expect(document.title).toBe('Production API · DogGO')
+    unmount()
+    expect(document.title).toBe('Before')
+  })
+
+  it('shows the owner a back link and a loading state for sharing settings', async () => {
+    vi.spyOn(endpoints, 'getMe').mockResolvedValue(owner)
+    vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue({ ...page, is_owner: true })
+    vi.spyOn(endpoints, 'getPublicAccess').mockReturnValue(new Promise(() => {}))
+    mockEmptyEvents()
+    const { findByRole, findByText } = renderPage()
+    expect(await findByRole('link', { name: '← Back to dashboard' })).toHaveAttribute(
+      'href',
+      '/dashboard',
+    )
+    expect(await findByText('Loading public access settings…')).toBeInTheDocument()
+  })
+
+  it('lets the owner retry loading sharing settings after an error', async () => {
+    const access = ownerPage(shared)
+    access.mockRejectedValueOnce(new ApiError(500, 'boom'))
+    const { findByRole, findByText } = renderPage()
+    expect(await findByText(/Couldn.t load public access settings/)).toBeInTheDocument()
+    fireEvent.click(await findByRole('button', { name: 'Retry' }))
+    expect(
+      await findByRole('link', { name: 'https://localhost/monitor/m1' }),
+    ).toBeInTheDocument()
+    expect(access).toHaveBeenCalledTimes(2)
+  })
+
+  it('treats enabled access without a URL as private', async () => {
+    ownerPage({ enabled: true, public_url: null })
+    const { findByRole, queryByRole } = renderPage()
+    expect(await findByRole('button', { name: 'Enable Public Access' })).toBeInTheDocument()
+    expect(queryByRole('button', { name: 'Copy public monitor URL' })).not.toBeInTheDocument()
+  })
+
+  it('shows Enabling… while the enable request is pending', async () => {
+    ownerPage({ enabled: false, public_url: null })
+    let finish: (v: { enabled: boolean; public_url: string | null }) => void = () => {}
+    vi.spyOn(endpoints, 'setPublicAccess').mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    const { findByRole } = renderPage()
+    fireEvent.click(await findByRole('button', { name: 'Enable Public Access' }))
+    expect(await findByRole('button', { name: 'Enabling…' })).toBeDisabled()
+    act(() => finish(shared))
+    expect(
+      await findByRole('link', { name: 'https://localhost/monitor/m1' }),
+    ).toBeInTheDocument()
+  })
+
+  it('shows the server message when enabling fails', async () => {
+    ownerPage({ enabled: false, public_url: null })
+    vi.spyOn(endpoints, 'setPublicAccess').mockRejectedValue(
+      new ApiError(403, 'forbidden'),
+    )
+    const { findByRole, findByText } = renderPage()
+    fireEvent.click(await findByRole('button', { name: 'Enable Public Access' }))
+    expect(await findByText('forbidden')).toBeInTheDocument()
+    expect(await findByRole('button', { name: 'Enable Public Access' })).toBeEnabled()
+  })
+
+  it('shows a generic message when enabling fails without an API error', async () => {
+    ownerPage({ enabled: false, public_url: null })
+    vi.spyOn(endpoints, 'setPublicAccess').mockRejectedValue(new TypeError('offline'))
+    const { findByRole, findByText } = renderPage()
+    fireEvent.click(await findByRole('button', { name: 'Enable Public Access' }))
+    expect(await findByText('Could not update public access.')).toBeInTheDocument()
+  })
+
+  it('cancels the disable confirmation without calling the API', async () => {
+    ownerPage(shared)
+    const setAccess = vi.spyOn(endpoints, 'setPublicAccess')
+    const { findByRole, findByText, queryByText } = renderPage()
+    fireEvent.click(await findByRole('button', { name: 'Disable' }))
+    expect(await findByText(/This shared URL will stop working/)).toBeInTheDocument()
+    fireEvent.click(await findByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(queryByText(/This shared URL will stop working/)).not.toBeInTheDocument(),
+    )
+    expect(setAccess).not.toHaveBeenCalled()
+    expect(await findByRole('button', { name: 'Disable' })).toBeInTheDocument()
+  })
+
+  it('disables sharing: pending state, then back to the private view', async () => {
+    ownerPage(shared)
+    let finish: (v: { enabled: boolean; public_url: string | null }) => void = () => {}
+    const setAccess = vi.spyOn(endpoints, 'setPublicAccess').mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    const { findByRole, getByRole, queryByRole } = renderPage()
+    fireEvent.click(await findByRole('button', { name: 'Disable' }))
+    fireEvent.click(getByRole('button', { name: 'Disable' }))
+    expect(await findByRole('button', { name: 'Disabling…' })).toBeDisabled()
+    expect(getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(setAccess).toHaveBeenCalledWith('m1', false)
+
+    act(() => finish({ enabled: false, public_url: null }))
+    expect(await findByRole('button', { name: 'Enable Public Access' })).toBeInTheDocument()
+    expect(queryByRole('link', { name: 'https://localhost/monitor/m1' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the confirmation open with the error when disabling fails, and clears it on cancel', async () => {
+    ownerPage(shared)
+    vi.spyOn(endpoints, 'setPublicAccess').mockRejectedValue(
+      new ApiError(500, 'could not save'),
+    )
+    const { findByRole, findByText, getByRole, queryByText } = renderPage()
+    fireEvent.click(await findByRole('button', { name: 'Disable' }))
+    fireEvent.click(getByRole('button', { name: 'Disable' }))
+    expect(await findByText('could not save')).toBeInTheDocument()
+    expect(queryByText(/This shared URL will stop working/)).toBeInTheDocument()
+
+    fireEvent.click(getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(queryByText('could not save')).not.toBeInTheDocument())
+    // Re-opening the confirmation starts without the old error.
+    fireEvent.click(await findByRole('button', { name: 'Disable' }))
+    expect(await findByText(/This shared URL will stop working/)).toBeInTheDocument()
+    expect(queryByText('could not save')).not.toBeInTheDocument()
+  })
+
+  it('falls back to execCommand when the clipboard API is unavailable', async () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    let copiedText = ''
+    const exec = vi.fn(() => {
+      copiedText = document.querySelector('textarea')?.value ?? ''
+      return true
+    })
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: exec })
+    ownerPage(shared)
+    const { findByRole, findByText } = renderPage()
+    fireEvent.click(await findByRole('button', { name: 'Copy public monitor URL' }))
+    expect(await findByText('Copied!')).toBeInTheDocument()
+    expect(exec).toHaveBeenCalledWith('copy')
+    expect(copiedText).toBe('https://localhost/monitor/m1')
+    // The temporary textarea is removed again.
+    expect(document.querySelector('textarea')).toBeNull()
+  })
+
+  it('falls back to execCommand when the clipboard API rejects', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    })
+    const exec = vi.fn(() => true)
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: exec })
+    ownerPage(shared)
+    const { findByRole, findByText } = renderPage()
+    fireEvent.click(await findByRole('button', { name: 'Copy public monitor URL' }))
+    expect(await findByText('Copied!')).toBeInTheDocument()
+    expect(exec).toHaveBeenCalledWith('copy')
+  })
+
+  it('does not claim success when copying fails', async () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    const exec = vi.fn(() => false)
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: exec })
+    ownerPage(shared)
+    const { findByRole, queryByText } = renderPage()
+    const copy = await findByRole('button', { name: 'Copy public monitor URL' })
+    fireEvent.click(copy)
+    await waitFor(() => expect(exec).toHaveBeenCalled())
+    expect(copy).toHaveTextContent('Copy')
+    expect(queryByText('Copied!')).not.toBeInTheDocument()
+  })
+
+  it('resets the Copied! label after a short delay', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    ownerPage(shared)
+    const { findByRole, findByText } = renderPage()
+    const copy = await findByRole('button', { name: 'Copy public monitor URL' })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      fireEvent.click(copy)
+      expect(await findByText('Copied!')).toBeInTheDocument()
+      act(() => {
+        vi.advanceTimersByTime(1500)
+      })
+      expect(copy).toHaveTextContent('Copy')
+      expect(copy).not.toHaveTextContent('Copied!')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('opens and closes Settings from the user menu', async () => {
+    ownerPage(shared)
+    vi.spyOn(endpoints, 'getUserProfile').mockResolvedValue({
+      name: owner.name,
+      email: owner.email,
+    })
+    vi.spyOn(endpoints, 'listProviders').mockResolvedValue([])
+    const { findByRole, getByRole, queryByRole } = renderPage()
+    fireEvent.click(await findByRole('button', { name: 'Ada' }))
+    fireEvent.click(getByRole('button', { name: 'Settings' }))
+    expect(await findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+    fireEvent.click(getByRole('button', { name: 'Close' }))
+    await waitFor(() =>
+      expect(queryByRole('heading', { name: 'Settings' })).not.toBeInTheDocument(),
+    )
+  })
+
+  it('navigates home after the account is deleted from Settings', async () => {
+    ownerPage(shared)
+    vi.spyOn(endpoints, 'getUserProfile').mockResolvedValue({
+      name: owner.name,
+      email: owner.email,
+    })
+    vi.spyOn(endpoints, 'listProviders').mockResolvedValue([])
+    vi.spyOn(endpoints, 'deleteAccount').mockResolvedValue(undefined)
+    const { wrapper: Wrapper } = createRouterWrapper(['/monitor/m1'])
+    const { findByRole, findByText, findByLabelText, getByRole } = render(
+      <Wrapper>
+        <Routes>
+          <Route path="/monitor/:id" element={<MonitorEvents />} />
+          <Route path="/" element={<p>landing page</p>} />
+        </Routes>
+      </Wrapper>,
+    )
+    fireEvent.click(await findByRole('button', { name: 'Ada' }))
+    fireEvent.click(getByRole('button', { name: 'Settings' }))
+    fireEvent.click(await findByRole('button', { name: 'Delete…' }))
+    const input = await findByLabelText('Type your email to confirm')
+    fireEvent.change(input, { target: { value: owner.email } })
+    const dialog = getByRole('dialog')
+    const del = Array.from(dialog.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Delete',
+    )!
+    fireEvent.click(del)
+    expect(await findByText('landing page')).toBeInTheDocument()
+  })
+
+  it('handles sign out from the user menu', async () => {
+    ownerPage(shared)
+    const { findByRole, getByRole } = renderPage()
+    fireEvent.click(await findByRole('button', { name: 'Ada' }))
+    // jsdom cannot follow the cross-document navigation to /auth/<p>/logout.
+    expect(() => fireEvent.click(getByRole('button', { name: 'Sign out' }))).not.toThrow()
+  })
 })
