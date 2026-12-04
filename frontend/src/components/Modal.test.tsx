@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import Modal from './Modal'
 
 describe('Modal', () => {
@@ -81,5 +81,11 @@ describe('Modal', () => {
     )
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('is announced as a modal dialog named by its title', () => {
+    render(<Modal open onClose={() => {}} title="Delete Service"><p>body</p></Modal>)
+    const dialog = screen.getByRole('dialog', { name: 'Delete Service' })
+    expect(dialog).toHaveAttribute('aria-modal', 'true')
   })
 })

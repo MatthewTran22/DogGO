@@ -42,6 +42,11 @@ cd frontend
 pnpm install
 pnpm run lint
 pnpm test
+pnpm test:coverage   # fails below 80% lines/statements/functions/branches
+
+# Frontend end-to-end (Selenium + Chrome) against the mock-mode stack;
+# see frontend/e2e/README.md
+E2E_BASE_URL=http://localhost pnpm test:e2e
 ```
 
 ## Verification Steps

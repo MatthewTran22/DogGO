@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import Button from './Button'
 import { StatusDot } from './StatusBadge'
 import StatusBadge from './StatusBadge'
@@ -50,6 +50,7 @@ function ServiceCard({
   onDelete,
 }: Props) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const menuId = useId()
 
   return (
     <div
@@ -74,10 +75,16 @@ function ServiceCard({
           className={styles.kebabWrap}
           onClick={(event) => event.stopPropagation()}
         >
-          <Button variant="kebab" onClick={() => setMenuOpen((v) => !v)}>
+          <Button
+            variant="kebab"
+            aria-label={`Actions for ${service.name}`}
+            aria-controls={menuId}
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+          >
             ⋮
           </Button>
-          <DropdownMenu open={menuOpen} onClose={() => setMenuOpen(false)}>
+          <DropdownMenu id={menuId} open={menuOpen} onClose={() => setMenuOpen(false)}>
             <MenuItem
               onClick={() => {
                 setMenuOpen(false)

@@ -1,5 +1,6 @@
 import { useMonitorEvents } from '../api/hooks/useMonitorEvents'
 import type { MonitorEvent, MonitorEventType } from '../types'
+import Skeleton from './Skeleton'
 import styles from './MonitorEventLog.module.css'
 
 type Props = {
@@ -85,7 +86,7 @@ function MonitorEventLog({ monitorId }: Props) {
   const query = useMonitorEvents(monitorId)
 
   if (query.isLoading) {
-    return <div className={styles.empty}>Loading events…</div>
+    return <Skeleton label="Loading events…" variant="row" count={5} />
   }
 
   if (query.isError) {

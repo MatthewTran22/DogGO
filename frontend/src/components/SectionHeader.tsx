@@ -51,12 +51,14 @@ function SectionHeader({
         <input
           type="text"
           className={styles.search}
+          aria-label="Search services"
           placeholder="Search services..."
           value={search}
           onChange={(e) => onSearchChange(e.target.value)}
         />
         <select
           className={styles.sort}
+          aria-label="Sort services"
           value={sort}
           onChange={(e) => onSortChange(e.target.value as SortValue)}
         >
