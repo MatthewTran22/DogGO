@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, waitFor } from '@testing-library/react'
+import { render, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import Landing, { GITHUB_URL } from '@/routes/Landing'
+import { LEGAL_PAGES } from '@/siteLinks'
 import * as endpoints from '@/api/endpoints'
 import { ApiError } from '@/api/client'
 import type { SessionUser } from '@/types'
@@ -45,7 +46,7 @@ describe('Landing', () => {
 
   it('shows the page to signed-out visitors, with sign-in and self-host actions', async () => {
     vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'unauthorized'))
-    const { findByRole, getAllByRole } = renderAt('/')
+    const { findByRole, getAllByRole, getByRole } = renderAt('/')
     expect(await findByRole('heading', { level: 1, name: /services stop running/i })).toBeInTheDocument()
     const started = getAllByRole('link', { name: 'Get started' })
     expect(started.length).toBeGreaterThan(0)
@@ -55,6 +56,9 @@ describe('Landing', () => {
     const signIn = getAllByRole('link', { name: 'Sign in' })
     expect(signIn.length).toBeGreaterThanOrEqual(2)
     for (const link of signIn) expect(link).toHaveAttribute('href', '/login')
+    // Every policy is linked from the footer.
+    const footer = within(getByRole('contentinfo'))
+    for (const p of LEGAL_PAGES) expect(footer.getByRole('link', { name: p.title })).toHaveAttribute('href', p.path)
   })
 
   it('still shows the page when the server cannot be reached', async () => {

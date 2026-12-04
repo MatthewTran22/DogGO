@@ -67,6 +67,18 @@
   box-shadow: 0 0 0 1px var(--accent-discord);
 }
 
+/* Sign-up consent notice under the sign-in buttons. */
+.consent {
+  margin-top: var(--space-lg);
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.consent a {
+  color: var(--text);
+}
+
 .note {
   margin-top: var(--space-xl);
   font-size: 12px;
