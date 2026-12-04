@@ -71,6 +71,7 @@ Local configuration lives in the repository-root `.env`, copied from `.env.examp
 | Variable | watchemgo | stalechecker | alertworker |
 |---|:---:|:---:|:---:|
 | `PORT` (default 8080) | x | | |
+| `RECOVERY_MIN_GAP` (required, e.g. `60s`; shorter outages aren't recorded as gaps) | x | | |
 | `ENCRYPT_KEY` (optional; falls back to `SESSION_SECRET`) | x | | x |
 | `GOOGLE_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x | | |
 | `GH_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x | | |

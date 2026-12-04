@@ -175,7 +175,7 @@ func TestReadinessHandler(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Equal(t, map[string]string{"status": "unavailable"}, decodeJSON(t, w))
 
-	m, err := recovery.Start(context.Background(), pool)
+	m, err := recovery.Start(context.Background(), pool, 0)
 	require.NoError(t, err)
 	w = httptest.NewRecorder()
 	ready(w, newRequest(http.MethodGet, "/health/ready"))

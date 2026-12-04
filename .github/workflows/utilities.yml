@@ -167,6 +167,7 @@ jobs:
                 --network watchemgo-net \
                 -p 9090:9090 \
                 -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+                -e "RECOVERY_MIN_GAP=60s" \
                 -e "GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }}" \
                 -e "GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}" \
                 -e "GOOGLE_CALLBACK_URL=${{ secrets.GOOGLE_CALLBACK_URL }}" \
@@ -426,6 +427,7 @@ jobs:
                 --network watchemgo-net \
                 -p 9090:9090 \
                 -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+                -e "RECOVERY_MIN_GAP=60s" \
                 -e "GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }}" \
                 -e "GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}" \
                 -e "GOOGLE_CALLBACK_URL=${{ secrets.GOOGLE_CALLBACK_URL }}" \
