@@ -1,4 +1,4 @@
-package main
+package config
 
 // nginx/nginx.conf (staging/prod) and nginx/nginx.local.conf (Docker Compose)
 // are maintained by hand. In April the /auth/ proxy buffers were added to the
@@ -120,7 +120,7 @@ func nginxDrift(deployed, local string) []string {
 
 func readNginxConfig(t *testing.T, name string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "nginx", name))
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "nginx", name)) // backend_go/tests/config -> repo root
 	require.NoError(t, err)
 	return string(b)
 }

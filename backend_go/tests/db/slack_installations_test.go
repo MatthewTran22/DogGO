@@ -1,4 +1,4 @@
-package sqlc_test
+package dbtests
 
 import (
 	"context"

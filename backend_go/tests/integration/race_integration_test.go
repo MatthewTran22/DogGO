@@ -1,4 +1,4 @@
-package main
+package integration
 
 // Integration tests for the two check-then-act races fixed alongside them:
 // the per-user monitor limit and the last-provider unlink guard.
