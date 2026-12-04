@@ -16,7 +16,7 @@ function Logo({ size = 'sm' }: Props) {
         DogG
         <img
           className={styles.gopherO}
-          src="/doggo-mascot.png"
+          src="/doggo-mascot-128.webp"
           alt=""
         />
       </span>

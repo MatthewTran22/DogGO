@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import {
   BrowserRouter,
   Navigate,
@@ -8,13 +8,17 @@ import {
   useLocation,
 } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import Login from './routes/Login'
-import Docs from './routes/Docs'
-import Dashboard from './routes/Dashboard'
-import AuthReturn from './routes/AuthReturn'
-import MonitorEvents from './routes/MonitorEvents'
+import Landing from './routes/Landing'
 import { UNAUTHORIZED_EVENT } from './api/client'
 import { queryKeys } from './api/queryKeys'
+
+// The landing page is in the main bundle (most first visits start there); every
+// other page is a separate chunk, fetched only when someone opens it.
+const Login = lazy(() => import('./routes/Login'))
+const Docs = lazy(() => import('./routes/Docs'))
+const Dashboard = lazy(() => import('./routes/Dashboard'))
+const AuthReturn = lazy(() => import('./routes/AuthReturn'))
+const MonitorEvents = lazy(() => import('./routes/MonitorEvents'))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -30,15 +34,15 @@ const queryClient = new QueryClient({
   },
 })
 
-// Listens for 401 events emitted by apiFetch and bounces back to /. Mounted
-// once inside the router so it can call navigate.
+// Listens for 401 events emitted by apiFetch (an expired session) and sends the
+// user to sign in again. Mounted once inside the router so it can call navigate.
 function UnauthorizedRedirect() {
   const navigate = useNavigate()
 
   useEffect(() => {
     function handle() {
       queryClient.removeQueries({ queryKey: queryKeys.me })
-      navigate('/', { replace: true })
+      navigate('/login', { replace: true })
     }
     window.addEventListener(UNAUTHORIZED_EVENT, handle)
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, handle)
@@ -57,16 +61,19 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <UnauthorizedRedirect />
-        <Routes>
-          <Route path="/" element={<Login />} />
-          <Route path="/docs" element={<Docs />} />
-          <Route path="/docs/error-codes" element={<DocsRedirect section="error-codes" />} />
-          <Route path="/docs/heartbeat-request" element={<DocsRedirect section="heartbeat-request" />} />
-          <Route path="/dashboard" element={<Dashboard />} />
-          <Route path="/monitor/:id" element={<MonitorEvents />} />
-          <Route path="/auth/return" element={<AuthReturn />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Suspense fallback={null}>
+          <Routes>
+            <Route path="/" element={<Landing />} />
+            <Route path="/login" element={<Login />} />
+            <Route path="/docs" element={<Docs />} />
+            <Route path="/docs/error-codes" element={<DocsRedirect section="error-codes" />} />
+            <Route path="/docs/heartbeat-request" element={<DocsRedirect section="heartbeat-request" />} />
+            <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/monitor/:id" element={<MonitorEvents />} />
+            <Route path="/auth/return" element={<AuthReturn />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </QueryClientProvider>
   )
