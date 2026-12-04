@@ -223,10 +223,14 @@ func TestCreate_ValidationErrors(t *testing.T) {
 		{"empty name", serverRequest{Name: "", IntervalSec: 60, GracePeriod: 3}, "name is required"},
 		{"whitespace only", serverRequest{Name: "   ", IntervalSec: 60, GracePeriod: 3}, "name is required"},
 		{"long name", serverRequest{Name: strings.Repeat("a", 256), IntervalSec: 60, GracePeriod: 3}, "name must be 255 characters or fewer"},
-		{"zero interval", serverRequest{Name: "x", IntervalSec: 0, GracePeriod: 3}, "interval_sec must be positive"},
-		{"negative interval", serverRequest{Name: "x", IntervalSec: -1, GracePeriod: 3}, "interval_sec must be positive"},
-		{"zero grace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 0}, "grace_period must be positive"},
-		{"negative grace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: -1}, "grace_period must be positive"},
+		{"zero interval", serverRequest{Name: "x", IntervalSec: 0, GracePeriod: 3}, "interval_sec must be at least 10 seconds"},
+		{"negative interval", serverRequest{Name: "x", IntervalSec: -1, GracePeriod: 3}, "interval_sec must be at least 10 seconds"},
+		{"interval just under the minimum", serverRequest{Name: "x", IntervalSec: 9, GracePeriod: 3}, "interval_sec must be at least 10 seconds"},
+		{"interval just over 30 days", serverRequest{Name: "x", IntervalSec: 30*24*60*60 + 1, GracePeriod: 3}, "interval_sec must be at most 2592000 seconds (30 days)"},
+		{"interval that overflowed the deadline math", serverRequest{Name: "x", IntervalSec: 100_000_000, GracePeriod: 30}, "interval_sec must be at most"},
+		{"zero grace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 0}, "grace_period must be between 1 and 100"},
+		{"negative grace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: -1}, "grace_period must be between 1 and 100"},
+		{"grace just over the maximum", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 101}, "grace_period must be between 1 and 100"},
 		{"invalid discord channel id (letters)", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, DiscordChannelID: ptr("abc")}, "discord_channel_id must be a valid snowflake ID"},
 		{"invalid discord channel id (too short)", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, DiscordChannelID: ptr("12345")}, "discord_channel_id must be a valid snowflake ID"},
 		{"invalid discord channel id (path traversal)", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, DiscordChannelID: ptr("../users/@me")}, "discord_channel_id must be a valid snowflake ID"},
@@ -963,8 +967,10 @@ func TestUpdate_ValidationErrors(t *testing.T) {
 	}{
 		{"empty name", serverRequest{Name: "", IntervalSec: 60, GracePeriod: 3}, "name is required"},
 		{"whitespace only", serverRequest{Name: "\t \n", IntervalSec: 60, GracePeriod: 3}, "name is required"},
-		{"zero interval", serverRequest{Name: "x", IntervalSec: 0, GracePeriod: 3}, "interval_sec must be positive"},
-		{"zero grace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 0}, "grace_period must be positive"},
+		{"interval just under the minimum", serverRequest{Name: "x", IntervalSec: 9, GracePeriod: 3}, "interval_sec must be at least 10 seconds"},
+		{"interval just over 30 days", serverRequest{Name: "x", IntervalSec: 30*24*60*60 + 1, GracePeriod: 3}, "interval_sec must be at most"},
+		{"zero grace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 0}, "grace_period must be between 1 and 100"},
+		{"grace just over the maximum", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 101}, "grace_period must be between 1 and 100"},
 		{"invalid discord channel id", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, DiscordChannelID: ptr("../users/@me")}, "discord_channel_id must be a valid snowflake ID"},
 	}
 
@@ -1684,6 +1690,25 @@ func TestList_SearchEscapesILIKEChars(t *testing.T) {
 			h.List(rec, req)
 
 			assert.Equal(t, http.StatusOK, rec.Code)
+		})
+	}
+}
+
+// The interval and grace limits are inclusive: the boundary values themselves
+// are accepted.
+func TestValidate_AcceptsIntervalAndGraceBoundaries(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		interval int32
+		grace    int32
+	}{
+		{"minimum interval", 10, 1},
+		{"maximum interval", 30 * 24 * 60 * 60, 3},
+		{"maximum grace", 60, 100},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := serverRequest{Name: "x", IntervalSec: tt.interval, GracePeriod: tt.grace}
+			assert.Empty(t, req.validate())
 		})
 	}
 }

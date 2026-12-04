@@ -18,7 +18,7 @@ import {
   getPendingMonitor,
   setPendingMonitor,
 } from '../../api/hooks/useOAuthReturn'
-import { parseInterval, useIntervalMask } from './intervalUtils'
+import { MAX_GRACE_PERIOD, useIntervalMask, validateSchedule } from './intervalUtils'
 import pickerStyles from './ChannelPicker.module.css'
 import styles from './ResultModal.module.css'
 
@@ -132,16 +132,12 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
       setValidationError('Service name is required')
       return
     }
-    const intervalSec = parseInterval(interval)
-    if (intervalSec === null) {
-      setValidationError('Interval must be in HH:MM:SS format')
+    const schedule = validateSchedule(interval, grace)
+    if (!schedule.ok) {
+      setValidationError(schedule.error)
       return
     }
-    const gracePeriod = parseInt(grace, 10)
-    if (!gracePeriod || gracePeriod < 1) {
-      setValidationError('Grace period must be at least 1.')
-      return
-    }
+    const { intervalSec, gracePeriod } = schedule
     setValidationError(undefined)
 
     const notifyChannels = (
@@ -220,6 +216,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
               id="srv-grace"
               type="number"
               min={1}
+              max={MAX_GRACE_PERIOD}
               value={grace}
               onChange={(e) => setGrace(e.target.value)}
               required

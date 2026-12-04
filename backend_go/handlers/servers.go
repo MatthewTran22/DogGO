@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"regexp"
@@ -374,6 +375,16 @@ func (req *serverRequest) slackWorkspacePG() pgtype.Text {
 // maxNameLen is the maximum allowed length for a server name.
 const maxNameLen = 255
 
+// Heartbeat interval and grace limits. The stale checker polls every 10s and
+// nginx allows 10 heartbeats per minute per key, so shorter intervals can't be
+// honoured. The upper bounds keep the deadline math sane; grace beyond 100
+// misses changes nothing because the grace window is capped at one hour.
+const (
+	minIntervalSec = 10
+	maxIntervalSec = 30 * 24 * 60 * 60 // 30 days
+	maxGracePeriod = 100
+)
+
 func (req *serverRequest) validate() string {
 	if req.NotifyChannels == nil {
 		req.NotifyChannels = []string{"email"}
@@ -388,11 +399,14 @@ func (req *serverRequest) validate() string {
 	if len(req.Name) > maxNameLen {
 		return "name must be 255 characters or fewer"
 	}
-	if req.IntervalSec <= 0 {
-		return "interval_sec must be positive"
+	if req.IntervalSec < minIntervalSec {
+		return fmt.Sprintf("interval_sec must be at least %d seconds", minIntervalSec)
 	}
-	if req.GracePeriod <= 0 {
-		return "grace_period must be positive"
+	if req.IntervalSec > maxIntervalSec {
+		return fmt.Sprintf("interval_sec must be at most %d seconds (30 days)", maxIntervalSec)
+	}
+	if req.GracePeriod < 1 || req.GracePeriod > maxGracePeriod {
+		return fmt.Sprintf("grace_period must be between 1 and %d", maxGracePeriod)
 	}
 	if req.DiscordChannelID != nil && *req.DiscordChannelID != "" && !discordSnowflakeRe.MatchString(*req.DiscordChannelID) {
 		return "discord_channel_id must be a valid snowflake ID (17-21 digits)"

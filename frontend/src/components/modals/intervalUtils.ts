@@ -27,6 +27,39 @@ export function parseInterval(value: string): number | null {
   return total > 0 ? total : null
 }
 
+// Same limits as the API (handlers/servers.go): DogGO checks for missed pings
+// every 10 seconds, the grace window is capped at one hour, and the upper
+// bounds keep deadline math in range.
+export const MIN_INTERVAL_SEC = 10
+export const MAX_INTERVAL_SEC = 30 * 24 * 60 * 60
+export const MAX_GRACE_PERIOD = 100
+
+export type Schedule =
+  | { ok: true; intervalSec: number; gracePeriod: number }
+  | { ok: false; error: string }
+
+// Validates the Add/Edit form's interval (HH:MM:SS) and grace fields.
+export function validateSchedule(interval: string, grace: string): Schedule {
+  const intervalSec = parseInterval(interval)
+  if (intervalSec === null) {
+    return { ok: false, error: 'Interval must be in HH:MM:SS format' }
+  }
+  if (intervalSec < MIN_INTERVAL_SEC) {
+    return { ok: false, error: 'Interval must be at least 10 seconds (00:00:10)' }
+  }
+  if (intervalSec > MAX_INTERVAL_SEC) {
+    return { ok: false, error: 'Interval can be at most 30 days (720:00:00)' }
+  }
+  const gracePeriod = parseInt(grace, 10)
+  if (!gracePeriod || gracePeriod < 1) {
+    return { ok: false, error: 'Grace period must be at least 1.' }
+  }
+  if (gracePeriod > MAX_GRACE_PERIOD) {
+    return { ok: false, error: `Grace period can be at most ${MAX_GRACE_PERIOD}.` }
+  }
+  return { ok: true, intervalSec, gracePeriod }
+}
+
 // Port of the legacy `setupIntervalMask` from backend_go/static/app.js. Keeps
 // the input pinned to `HH:MM:SS` and shifts digits in/out on type or backspace,
 // matching the original behavior (e.g. backspace on "00:00:10" -> "00:00:01").
