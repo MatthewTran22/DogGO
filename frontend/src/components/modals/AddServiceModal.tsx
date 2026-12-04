@@ -288,7 +288,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
         </>
       ) : (
         <div className={styles.result}>
-          <h3 className={styles.heading}>Service &quot;{name}&quot; created</h3>
+          <h3 className={styles.heading}>Service &quot;{name.trim()}&quot; created</h3>
           <div className={styles.label}>API Key</div>
           <CodeBlock value={apiKey} />
           <p className={styles.note}>

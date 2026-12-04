@@ -1,0 +1,85 @@
+.label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.card,
+.row,
+.page {
+  display: grid;
+}
+
+.card {
+  gap: var(--space-md);
+}
+
+.card .item {
+  display: grid;
+  gap: var(--space-md);
+  padding: var(--space-lg) var(--space-xl);
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-xl);
+}
+
+.row .item {
+  display: grid;
+  grid-template-columns: 9em 1fr;
+  gap: var(--space-xl);
+  padding: 12px;
+  border-bottom: 1px solid var(--card-border);
+}
+
+.page {
+  gap: var(--space-xl);
+  padding: var(--space-xl) 0;
+}
+
+.page .item {
+  display: grid;
+  gap: var(--space-md);
+}
+
+.bar {
+  display: block;
+  height: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--card-border);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.title {
+  width: 35%;
+  height: 14px;
+}
+
+.text {
+  width: 60%;
+}
+
+.row .title,
+.row .text {
+  width: auto;
+  height: 12px;
+}
+
+.page .title {
+  width: 45%;
+  height: 24px;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar {
+    animation: none;
+  }
+}

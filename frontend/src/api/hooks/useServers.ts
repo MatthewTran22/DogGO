@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   createServer,
   deleteServer,
-  getServer,
   listServers,
   rotateApiKey,
   updateServer,
@@ -18,17 +17,6 @@ export function useServers(params: ServersListParams) {
     queryFn: () => listServers(params),
     refetchInterval: POLL_MS,
     placeholderData: (prev) => prev,
-  })
-}
-
-export function useServer(id: string | undefined) {
-  return useQuery({
-    queryKey: id ? queryKeys.servers.detail(id) : queryKeys.servers.detail(''),
-    queryFn: () => getServer(id as string),
-    enabled: Boolean(id),
-    // Same cadence as the dashboard list: the monitor page shows live status,
-    // which would otherwise sit stale on screen.
-    refetchInterval: POLL_MS,
   })
 }
 

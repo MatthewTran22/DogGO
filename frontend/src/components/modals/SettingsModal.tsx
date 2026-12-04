@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useId } from 'react'
 import Modal from '../Modal'
 import Button from '../Button'
 import { Field, FormError, TextInput } from '../Field'
@@ -42,6 +42,7 @@ function SettingsModal({
   const [tab, setTab] = useState<Tab>(initialTab ?? 'profile')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
+  const headingId = useId()
   const [deleteTyped, setDeleteTyped] = useState('')
   const [unlinkTarget, setUnlinkTarget] = useState<Provider | null>(null)
 
@@ -105,14 +106,17 @@ function SettingsModal({
       ? 'That account is already linked to a different user.'
       : undefined
 
-  const canDelete = deleteTyped === email && email !== ''
+  // Confirm against the saved address, not the profile form's (possibly
+  // unsaved) email field.
+  const savedEmail = profileQuery.data?.email ?? ''
+  const canDelete = deleteTyped === savedEmail && savedEmail !== ''
   const linkedProviders = providersQuery.data ?? []
   const linkedSet = new Set(linkedProviders.map((p) => p.provider))
 
   return (
-    <Modal open={open} onClose={onClose} size="settings" flush>
+    <Modal open={open} onClose={onClose} size="settings" flush labelledBy={headingId}>
       <div className={styles.header}>
-        <h2 className={styles.title}>Settings</h2>
+        <h2 id={headingId} className={styles.title}>Settings</h2>
         <button
           type="button"
           className={styles.close}
@@ -284,7 +288,7 @@ function SettingsModal({
               <TextInput
                 id="delete-account-input"
                 autoComplete="off"
-                placeholder={email}
+                placeholder={savedEmail}
                 value={deleteTyped}
                 onChange={(e) => setDeleteTyped(e.target.value)}
               />

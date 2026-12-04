@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useId } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import styles from './Modal.module.css'
 
@@ -11,6 +11,9 @@ type ModalProps = {
   titleTone?: 'default' | 'danger'
   size?: ModalSize
   flush?: boolean
+  // For modals that render their own heading instead of `title`: the id of
+  // that heading, so the dialog is still announced by name.
+  labelledBy?: string
   children: ReactNode
 }
 
@@ -21,8 +24,11 @@ function Modal({
   titleTone = 'default',
   size = 'md',
   flush = false,
+  labelledBy,
   children,
 }: ModalProps) {
+  const titleId = useId()
+
   useEffect(() => {
     if (!open) return
     function onKey(event: KeyboardEvent) {
@@ -47,8 +53,13 @@ function Modal({
 
   return (
     <div className={styles.overlay} onClick={onOverlayClick}>
-      <div className={modalClass}>
-        {title ? <div className={titleClass}>{title}</div> : null}
+      <div
+        className={modalClass}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={title ? titleId : labelledBy}
+      >
+        {title ? <div id={titleId} className={titleClass}>{title}</div> : null}
         {children}
       </div>
     </div>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import Skeleton from '../components/Skeleton'
 import Header from '../components/Header'
 import Button from '../components/Button'
 import { FormError } from '../components/Field'
@@ -114,7 +115,7 @@ function MonitorEvents() {
       />
 
       {monitor.isLoading ? (
-        <p className={styles.statusMessage}>Loading monitor…</p>
+        <Skeleton label="Loading monitor…" variant="page" count={2} />
       ) : notFound ? (
         <div className={styles.notFound} role="alert">
           <h1>Monitor not found</h1>
@@ -270,10 +271,10 @@ function MonitorEvents() {
         </>
       )}
 
-      {me.data ? (
+      {/* Mounted only while open, so its profile/provider queries don't run on every page view. */}
+      {me.data && settingsOpen ? (
         <SettingsModal
-          key={`monitor-settings-${settingsOpen}`}
-          open={settingsOpen}
+          open
           onClose={() => setSettingsOpen(false)}
           onSignedOut={() => navigate('/', { replace: true })}
         />

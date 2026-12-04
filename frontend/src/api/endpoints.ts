@@ -60,9 +60,6 @@ export const listServers = ({ page, sort, search }: ServersListParams) => {
   return apiFetch<ListServersResponse>(`/api/servers?${params.toString()}`)
 }
 
-export const getServer = (id: string) =>
-  apiFetch<Monitor>(`/api/servers/${id}`)
-
 export const createServer = (body: ServerRequest) =>
   apiFetch<MonitorWithKey>('/api/servers', { method: 'POST', body })
 
