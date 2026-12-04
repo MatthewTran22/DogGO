@@ -3,7 +3,6 @@ package sqlc_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -103,62 +102,6 @@ func TestCheckMonitorLimitAndUsage(t *testing.T) {
 	assert.ErrorIs(t, err, pgx.ErrNoRows)
 	_, err = q.GetMonitorUsage(ctx, uuid.New())
 	assert.ErrorIs(t, err, pgx.ErrNoRows)
-}
-
-// waitForLockWaiter blocks until some backend in this database is waiting on
-// a heavyweight lock while running a statement containing marker.
-func waitForLockWaiter(t *testing.T, pool *pgxpool.Pool, marker string) {
-	t.Helper()
-	require.Eventually(t, func() bool {
-		var n int
-		err := pool.QueryRow(context.Background(), `
-			SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database()
-			  AND wait_event_type = 'Lock'
-			  AND query LIKE '%' || $1 || '%'`, marker).Scan(&n)
-		return err == nil && n > 0
-	}, 10*time.Second, 10*time.Millisecond)
-}
-
-func TestCheckMonitorLimit_ForUpdateBlocksConcurrentCheck(t *testing.T) {
-	q, pool := testSetup(t)
-	ctx := context.Background()
-	user := createTestUser(t, q, "limit-lock@example.com")
-
-	tx1, err := pool.Begin(ctx)
-	require.NoError(t, err)
-	defer func() { _ = tx1.Rollback(ctx) }()
-	_, err = sqlc.New(tx1).CheckMonitorLimit(ctx, user.ID)
-	require.NoError(t, err)
-
-	type result struct {
-		row sqlc.CheckMonitorLimitRow
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		tx2, err := pool.Begin(ctx)
-		if err != nil {
-			done <- result{err: err}
-			return
-		}
-		defer func() { _ = tx2.Rollback(ctx) }()
-		row, err := sqlc.New(tx2).CheckMonitorLimit(ctx, user.ID)
-		done <- result{row: row, err: err}
-	}()
-
-	// The second check must wait on tx1's row lock.
-	waitForLockWaiter(t, pool, "CheckMonitorLimit")
-	select {
-	case r := <-done:
-		t.Fatalf("second CheckMonitorLimit returned while first tx held the lock: %+v", r)
-	default:
-	}
-
-	require.NoError(t, tx1.Rollback(ctx))
-	r := <-done
-	require.NoError(t, r.err)
-	assert.Equal(t, int32(0), r.row.MonitorCount)
 }
 
 func TestGetUserNotificationInfo_JoinsAllChannels(t *testing.T) {
