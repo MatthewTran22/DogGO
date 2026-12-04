@@ -96,9 +96,10 @@ Detailed project knowledge is split across rule files that Claude loads automati
 
 ## Recovery database tests
 
-Multiple APIs may serve one database. Only the recovery leader retains the
-advisory-lock connection; followers retry election every five seconds. Failed
-checkpoint/acquisition sessions are discarded before reconnecting. All nodes
-use shared database readiness; takeover still reconciles a conservative gap.
+DogGO runs one API per database. The API owns recovery through an advisory
+lock on one dedicated connection; a second API against the same database
+refuses to start (`recovery.ErrAnotherOwner`). Failed checkpoint/acquisition
+sessions are discarded and the next tick reconnects and reconciles a
+conservative gap.
 
 Explicit `DATABASE_URL` in Go system tests must identify an isolated test database; unavailable configured databases fail instead of silently skipping. Tests truncate fixture tables, so never use an application database.

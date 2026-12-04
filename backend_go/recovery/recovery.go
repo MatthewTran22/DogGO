@@ -16,16 +16,24 @@ import (
 const CheckpointInterval = 5 * time.Second
 const ownerLock = 87023145
 
-// Manager competes for leadership and owns a dedicated connection while leader.
-// Call methods serially; the API lifecycle owns this manager.
+// ErrAnotherOwner means another API process already owns recovery for this
+// database. DogGO runs exactly one API per database; a second one is a
+// misconfiguration, so it refuses to start rather than run alongside.
+var ErrAnotherOwner = errors.New("another API process owns monitoring recovery for this database (DogGO runs one API per database)")
+
+// Manager owns monitoring recovery for its database. It holds a session-level
+// advisory lock on one dedicated connection. That lock is the liveness signal
+// monitoring_is_ready() checks: if the API crashes, its session ends, the lock
+// disappears and workers stop at once instead of waiting out the 15-second
+// lease. Call methods serially; the API lifecycle owns this manager.
 type Manager struct {
 	pool   *pgxpool.Pool
 	conn   *pgxpool.Conn
 	closed bool
 }
 
-// Start attempts leadership. A follower may serve through the shared readiness
-// gate while another API owns recovery; it retries election on each checkpoint.
+// Start takes ownership and reconciles any coverage gap since the last
+// checkpoint. It returns ErrAnotherOwner if another process holds the lock.
 func Start(ctx context.Context, pool *pgxpool.Pool) (*Manager, error) {
 	m := &Manager{pool: pool}
 	if err := m.acquire(ctx); err != nil {
@@ -51,19 +59,20 @@ func (m *Manager) acquire(ctx context.Context) error {
 	}
 	if !owned {
 		conn.Release()
-		return nil
+		return ErrAnotherOwner
 	}
 	m.conn = conn
 	if err := m.checkpoint(ctx, true); err != nil {
 		m.release()
 		return err
 	}
-	log.Printf("Recovery leadership acquired")
+	log.Printf("Monitoring recovery ownership acquired")
 	return nil
 }
 
-// Checkpoint renews leadership or attempts takeover. After any renewal error,
-// discard the session so the next tick can reconnect and compete again.
+// Checkpoint renews the lease. After any error the session is discarded (it
+// may still hold the lock server-side), and the next tick reconnects, takes
+// the lock again and reconciles the gap, e.g. after a database restart.
 func (m *Manager) Checkpoint(ctx context.Context) error {
 	if m.closed {
 		return errors.New("recovery manager is closed")
@@ -73,7 +82,7 @@ func (m *Manager) Checkpoint(ctx context.Context) error {
 	}
 	if err := m.checkpoint(ctx, false); err != nil {
 		m.release()
-		log.Printf("Recovery leadership released after checkpoint failure")
+		log.Printf("Monitoring recovery session discarded after checkpoint failure; reconnecting on the next tick")
 		return err
 	}
 	return nil
@@ -103,8 +112,8 @@ func (m *Manager) checkpoint(ctx context.Context, startup bool) error {
 			return tx.Commit(ctx)
 		}
 	}
-	// Startup and invalid/expired leases still exclude all gate readers before
-	// locking monitor evidence. Recheck state under that exclusive barrier.
+	// Startup, reconnection and invalid/expired leases exclude all gate readers
+	// before locking monitor evidence. Recheck state under that exclusive barrier.
 	var last pgtype.Timestamptz
 	var current bool
 	err = tx.QueryRow(ctx, `SELECT last_seen_at, ready AND owner_pid = pg_backend_pid()
@@ -119,7 +128,7 @@ func (m *Manager) checkpoint(ctx context.Context, startup bool) error {
 		// global gate, only their own monitor row, so every row is locked here, not
 		// just active ones: a pending or down monitor cannot flip to active mid-
 		// reconciliation, and no accepted ping can be clobbered. Rare (startup and
-		// takeover only), so the cost of locking every row is paid off the hot path.
+		// reconnection only), so the cost of locking every row is paid off the hot path.
 		if _, err := tx.Exec(ctx, `SELECT id FROM monitors ORDER BY id FOR UPDATE`); err != nil {
 			return err
 		}
