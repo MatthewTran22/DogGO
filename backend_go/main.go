@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -45,6 +46,11 @@ func main() {
 	}
 
 	// Run DB migrations
+	minGap, err := recoveryMinGap(os.Getenv("RECOVERY_MIN_GAP"))
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
 		log.Fatal("DATABASE_URL is required")
@@ -179,7 +185,7 @@ func main() {
 		return
 	}
 	startupCtx, startupCancel := context.WithTimeout(context.Background(), 60*time.Second)
-	coverage, err := recovery.Start(startupCtx, pool)
+	coverage, err := recovery.Start(startupCtx, pool, minGap)
 	startupCancel()
 	if err != nil {
 		_ = listener.Close()
@@ -567,4 +573,22 @@ func configHandler(w http.ResponseWriter, _ *http.Request) {
 	if err := json.NewEncoder(w).Encode(cfg); err != nil {
 		log.Printf("configHandler: failed to write response: %v", err)
 	}
+}
+
+// recoveryMinGap parses RECOVERY_MIN_GAP, the shortest DogGO outage that is
+// recorded as a monitoring gap (with an outage notice and gap alerts). Shorter
+// ones, such as a deploy restart of a few seconds, are ignored. Required, as a
+// Go duration (e.g. "60s"); no default.
+func recoveryMinGap(raw string) (time.Duration, error) {
+	if raw == "" {
+		return 0, errors.New("RECOVERY_MIN_GAP is required (a duration such as 60s)")
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("RECOVERY_MIN_GAP: invalid duration %q: %w", raw, err)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("RECOVERY_MIN_GAP must not be negative, got %s", d)
+	}
+	return d, nil
 }

@@ -5,7 +5,7 @@ DogGO now keeps its own coverage history separately from client heartbeat eviden
 ## Restart sequence
 
 1. The API binds its listener and takes a dedicated PostgreSQL session lock. DogGO runs one API per database: if another process already holds the lock, startup fails with `recovery.ErrAnotherOwner` instead of running alongside it.
-2. In a transaction, it locks the persisted service checkpoint, records a conservative gap from the last saved checkpoint, and flags affected active monitors. It records a gap event and queues a coverage notice atomically.
+2. In a transaction, it locks the persisted service checkpoint and, if the time since the last saved checkpoint is at least `RECOVERY_MIN_GAP` (required; `60s` in Compose and the deploy workflow), records a conservative gap, flags affected active monitors, and atomically records a gap event and queues a coverage notice. Shorter outages, such as a deploy restart, record none of these, so they show no outage notice.
 3. The transaction publishes readiness with the current PostgreSQL boot timestamp and owner PID. The API starts serving; stale scans and alert dequeue can proceed.
 4. Every five seconds the API refreshes its checkpoint. Workers require a live owner lock, matching database boot identity, and a checkpoint newer than fifteen seconds. Losing the owner session (e.g. an API crash), lease expiry, or PostgreSQL restart closes the gate. On a checkpoint error, the API closes its dedicated session and reacquires the lock with a new connection on the next tick, reconciling the gap. Acquisition errors also discard the session, because a lost reply could conceal a successfully acquired lock.
 

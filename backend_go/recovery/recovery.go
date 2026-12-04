@@ -30,12 +30,19 @@ type Manager struct {
 	pool   *pgxpool.Pool
 	conn   *pgxpool.Conn
 	closed bool
+	// minGap is the shortest gap that is recorded. Shorter ones (e.g. a
+	// deploy restart of a few seconds) leave no gap, notice or alert.
+	minGap time.Duration
 }
 
 // Start takes ownership and reconciles any coverage gap since the last
-// checkpoint. It returns ErrAnotherOwner if another process holds the lock.
-func Start(ctx context.Context, pool *pgxpool.Pool) (*Manager, error) {
-	m := &Manager{pool: pool}
+// checkpoint. Gaps shorter than minGap are not recorded (0 records every gap).
+// It returns ErrAnotherOwner if another process holds the lock.
+func Start(ctx context.Context, pool *pgxpool.Pool, minGap time.Duration) (*Manager, error) {
+	if minGap < 0 {
+		return nil, fmt.Errorf("recovery: minimum gap must not be negative, got %s", minGap)
+	}
+	m := &Manager{pool: pool, minGap: minGap}
 	if err := m.acquire(ctx); err != nil {
 		m.Close()
 		return nil, err
@@ -136,6 +143,13 @@ func (m *Manager) checkpoint(ctx context.Context, startup bool) error {
 		if err := tx.QueryRow(ctx, "SELECT GREATEST(clock_timestamp(), $1::timestamptz)", last.Time).Scan(&end); err != nil {
 			return err
 		}
+		if gap := end.Sub(last.Time); gap < m.minGap {
+			// Too short to matter (e.g. a deploy restart): no gap row, flags,
+			// events or alerts, so users see no outage notice. The checkpoint
+			// below still re-establishes readiness.
+			log.Printf("Coverage gap of %s is below RECOVERY_MIN_GAP (%s); not recorded", gap.Round(time.Millisecond), m.minGap)
+			return m.publish(ctx, tx)
+		}
 		if _, err := tx.Exec(ctx, "INSERT INTO monitoring_gaps(started_at, ended_at) VALUES ($1,$2)", last.Time, end); err != nil {
 			return err
 		}
@@ -153,7 +167,13 @@ func (m *Manager) checkpoint(ctx context.Context, startup bool) error {
 			return fmt.Errorf("record coverage gap: %w", err)
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO monitoring_runtime(singleton,owner_pid,database_started_at,last_seen_at,ready)
+	return m.publish(ctx, tx)
+}
+
+// publish writes this session as the ready owner with a fresh checkpoint and
+// commits the reconciliation transaction.
+func (m *Manager) publish(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `INSERT INTO monitoring_runtime(singleton,owner_pid,database_started_at,last_seen_at,ready)
         VALUES(true,pg_backend_pid(),pg_postmaster_start_time(),clock_timestamp(),true)
         ON CONFLICT(singleton) DO UPDATE SET owner_pid=EXCLUDED.owner_pid,
         database_started_at=EXCLUDED.database_started_at,last_seen_at=EXCLUDED.last_seen_at,ready=true`)

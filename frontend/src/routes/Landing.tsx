@@ -77,7 +77,10 @@ function Landing() {
           <Link to="/docs">Docs</Link>
           <a href={GITHUB_URL}>GitHub</a>
         </nav>
-        <Link to="/login" className={`${styles.button} ${styles.primary} ${styles.small}`}>Get started</Link>
+        <div className={styles.navActions}>
+          <Link to="/login" className={`${styles.button} ${styles.secondary} ${styles.small}`}>Sign in</Link>
+          <Link to="/login" className={`${styles.button} ${styles.primary} ${styles.small}`}>Get started</Link>
+        </div>
       </header>
 
       <main>

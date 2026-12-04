@@ -6,6 +6,9 @@ services:
       - .env
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
+      # Shortest DogGO outage recorded as a monitoring gap (outage notice + gap
+      # alerts); shorter restarts such as deploys are ignored. Required.
+      RECOVERY_MIN_GAP: 60s
     ports:
       - "8080:8080"
       - "9090:9090"

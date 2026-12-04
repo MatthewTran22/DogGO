@@ -94,6 +94,12 @@
   color: var(--l-text);
 }
 
+/* Sign in + Get started stay visible on every screen size. */
+.navActions {
+  display: flex;
+  gap: 10px;
+}
+
 /* Buttons (links styled as buttons) */
 .button {
   display: inline-flex;
@@ -374,7 +380,7 @@
     display: none;
   }
 
-  .nav .small {
+  .navActions {
     margin-left: auto;
   }
 }

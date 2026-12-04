@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"watchemgo/db/sqlc"
 	"watchemgo/recovery"
@@ -15,7 +18,7 @@ import (
 func TestHealthyCheckpointDoesNotWaitForHeartbeat(t *testing.T) {
 	q, pool := testDB(t)
 	ctx := context.Background()
-	manager, err := recovery.Start(ctx, pool)
+	manager, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(manager.Close)
 	user := createTestUser(t, q, "renewal@example.com")
@@ -47,7 +50,7 @@ func TestHeartbeatTakesNoRuntimeRowLock(t *testing.T) {
 	q, pool := testDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	manager, err := recovery.Start(ctx, pool)
+	manager, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(manager.Close)
 	user := createTestUser(t, q, "no-gate@example.com")
@@ -74,7 +77,7 @@ func TestCheckpointRechecksLeaseAfterLockWait(t *testing.T) {
 	_, pool := testDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	manager, err := recovery.Start(ctx, pool)
+	manager, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(manager.Close)
 	var gapStart time.Time
@@ -119,7 +122,7 @@ func TestCheckpointReconcilesInvalidRuntime(t *testing.T) {
 		t.Run(condition, func(t *testing.T) {
 			q, pool := testDB(t)
 			ctx := context.Background()
-			manager, err := recovery.Start(ctx, pool)
+			manager, err := recovery.Start(ctx, pool, 0)
 			require.NoError(t, err)
 			t.Cleanup(manager.Close)
 			user := createTestUser(t, q, "invalid-runtime@example.com")
@@ -151,7 +154,7 @@ func TestExpiredCheckpointStillExcludesHeartbeats(t *testing.T) {
 			q, pool := testDB(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			manager, err := recovery.Start(ctx, pool)
+			manager, err := recovery.Start(ctx, pool, 0)
 			require.NoError(t, err)
 			t.Cleanup(manager.Close)
 			user := createTestUser(t, q, "recovery-barrier@example.com")
@@ -323,7 +326,7 @@ func TestHeartbeatNeverRewinds(t *testing.T) {
 func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
 	q, pool := testDB(t)
 	ctx := context.Background()
-	first, err := recovery.Start(ctx, pool)
+	first, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(first.Close)
 	user := createTestUser(t, q, "matrix@example.com")
@@ -355,7 +358,7 @@ func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
 	stale, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
 	require.NoError(t, err)
 	require.Empty(t, stale)
-	second, err := recovery.Start(ctx, pool)
+	second, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(second.Close)
 	defer second.Close()
@@ -414,7 +417,7 @@ func TestRecoverySecondOwnerIsRefused(t *testing.T) {
 	for range 2 {
 		go func() {
 			<-start
-			manager, err := recovery.Start(ctx, pool)
+			manager, err := recovery.Start(ctx, pool, 0)
 			results <- result{manager, err}
 		}()
 	}
@@ -443,7 +446,7 @@ func TestRecoverySecondOwnerIsRefused(t *testing.T) {
 	// Once the owner stops, the next API can start (a normal restart).
 	owners[0].Close()
 	require.Eventually(t, func() bool {
-		m, err := recovery.Start(ctx, pool)
+		m, err := recovery.Start(ctx, pool, 0)
 		if err != nil {
 			return false
 		}
@@ -456,7 +459,7 @@ func TestRecoveryReconnectsAfterLostSession(t *testing.T) {
 	_, pool := testDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	owner, err := recovery.Start(ctx, pool)
+	owner, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(owner.Close)
 
@@ -492,10 +495,10 @@ func TestRecoveryReconnectsAfterLostSession(t *testing.T) {
 func TestRecoveryBootIdentityAndOwnership(t *testing.T) {
 	q, pool := testDB(t)
 	ctx := context.Background()
-	m, err := recovery.Start(ctx, pool)
+	m, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	defer m.Close()
-	_, err = recovery.Start(ctx, pool)
+	_, err = recovery.Start(ctx, pool, 0)
 	require.ErrorIs(t, err, recovery.ErrAnotherOwner, "a second API must not start alongside the owner")
 	var ready bool
 	require.NoError(t, pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready))
@@ -523,7 +526,7 @@ func TestRecoveryBootIdentityAndOwnership(t *testing.T) {
 func TestRepeatedRestartsPreserveSeparateGaps(t *testing.T) {
 	q, pool := testDB(t)
 	ctx := context.Background()
-	first, err := recovery.Start(ctx, pool)
+	first, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(first.Close)
 	user := createTestUser(t, q, "repeated@example.com")
@@ -533,7 +536,7 @@ func TestRepeatedRestartsPreserveSeparateGaps(t *testing.T) {
 	_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET last_seen_at=now()-interval '30 minutes'")
 	require.NoError(t, err)
 	first.Close()
-	second, err := recovery.Start(ctx, pool)
+	second, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(second.Close)
 	before, err := q.GetMonitorByID(ctx, monitor.ID)
@@ -541,7 +544,7 @@ func TestRepeatedRestartsPreserveSeparateGaps(t *testing.T) {
 	_, err = pool.Exec(ctx, "UPDATE monitors SET monitoring_gap_started_at=now()-interval '8 hours', monitoring_gap_ended_at=now()-interval '7 hours' WHERE id=$1", monitor.ID)
 	require.NoError(t, err)
 	second.Close()
-	third, err := recovery.Start(ctx, pool)
+	third, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	defer third.Close()
 	after, err := q.GetMonitorByID(ctx, monitor.ID)
@@ -680,4 +683,81 @@ func TestHeartbeatTransitionEventIsAtomic(t *testing.T) {
 			require.Equal(t, 1, count)
 		})
 	}
+}
+
+// restartAfter simulates DogGO having been down since `downFor` ago: it
+// starts an owner, backdates the last checkpoint, stops it, and starts a new
+// owner with the given minimum gap.
+func restartAfter(t *testing.T, pool *pgxpool.Pool, downFor, minGap time.Duration) *recovery.Manager {
+	t.Helper()
+	ctx := context.Background()
+	first, err := recovery.Start(ctx, pool, 0)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET last_seen_at = clock_timestamp() - make_interval(secs => $1)", downFor.Seconds())
+	require.NoError(t, err)
+	first.Close()
+	var second *recovery.Manager
+	require.Eventually(t, func() bool {
+		second, err = recovery.Start(ctx, pool, minGap)
+		return err == nil
+	}, 3*time.Second, 20*time.Millisecond, "the restarted API must take ownership")
+	t.Cleanup(second.Close)
+	return second
+}
+
+func gapCounts(t *testing.T, pool *pgxpool.Pool, monitorID uuid.UUID) (gaps, flagged, events, alerts int) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitors WHERE id = $1 AND monitoring_gap_started_at IS NOT NULL", monitorID).Scan(&flagged))
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitor_events WHERE monitor_id = $1 AND event_type = 'monitoring_gap'", monitorID).Scan(&events))
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE monitor_id = $1 AND alert_type = 'monitoring_gap'", monitorID).Scan(&alerts))
+	return
+}
+
+// activeMonitorDueLater creates an active monitor whose deadline is in the
+// future, i.e. one a recorded gap would flag.
+func activeMonitorDueLater(t *testing.T, q *sqlc.Queries, pool *pgxpool.Pool, email string) sqlc.Monitor {
+	t.Helper()
+	user := createTestUser(t, q, email)
+	m := createTestMonitor(t, q, user.ID, "min-gap")
+	_, err := pool.Exec(context.Background(),
+		"UPDATE monitors SET status='active', last_ping_at=now(), trigger_at=now() + interval '10 minutes' WHERE id=$1", m.ID)
+	require.NoError(t, err)
+	return m
+}
+
+func TestShortGapBelowMinimumIsNotRecorded(t *testing.T) {
+	q, pool := testDB(t)
+	m := activeMonitorDueLater(t, q, pool, "short-gap@example.com")
+
+	restartAfter(t, pool, 10*time.Second, time.Minute) // a deploy-sized restart
+
+	gaps, flagged, events, alerts := gapCounts(t, pool, m.ID)
+	assert.Zero(t, gaps, "no gap row, so no outage notice")
+	assert.Zero(t, flagged, "the monitor must not be flagged")
+	assert.Zero(t, events, "no monitoring_gap event")
+	assert.Zero(t, alerts, "no gap alert")
+	var ready bool
+	require.NoError(t, pool.QueryRow(context.Background(), "SELECT monitoring_is_ready()").Scan(&ready))
+	assert.True(t, ready, "readiness is still restored")
+}
+
+func TestGapAtOrAboveMinimumIsRecorded(t *testing.T) {
+	q, pool := testDB(t)
+	m := activeMonitorDueLater(t, q, pool, "long-gap@example.com")
+
+	restartAfter(t, pool, 2*time.Minute, time.Minute) // a real outage
+
+	gaps, flagged, events, alerts := gapCounts(t, pool, m.ID)
+	assert.Equal(t, 1, gaps)
+	assert.Equal(t, 1, flagged)
+	assert.Equal(t, 1, events)
+	assert.Equal(t, 1, alerts)
+}
+
+func TestRecoveryRejectsNegativeMinimumGap(t *testing.T) {
+	_, pool := testDB(t)
+	_, err := recovery.Start(context.Background(), pool, -time.Second)
+	assert.Error(t, err)
 }

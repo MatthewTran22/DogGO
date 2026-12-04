@@ -40,7 +40,7 @@ func databaseURL() string {
 // that truncates all tables after the test.
 func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 	q, pool := testDB(t)
-	m, err := recovery.Start(context.Background(), pool)
+	m, err := recovery.Start(context.Background(), pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(m.Close)
 	return q, pool
