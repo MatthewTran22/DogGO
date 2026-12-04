@@ -28,10 +28,11 @@ docker compose down
 # Run tests (auth + encrypt + handlers — no Postgres needed)
 SESSION_SECRET=test go test -v -race ./...
 
-# Run sqlc system tests (requires Postgres on localhost:5432)
+# Run all tests incl. database-backed ones, with coverage (requires Postgres on localhost:5432)
 docker compose up -d postgres
 DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" \
-  SESSION_SECRET=test go test -v -race ./db/sqlc/
+  SESSION_SECRET=test go test -race -p 1 -coverpkg=./... -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out | tail -1   # CI fails below 80%
 
 # Lint (install once: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest)
 ~/go/bin/golangci-lint run ./...
@@ -49,7 +50,7 @@ After every code change, run these before considering the task complete:
 
 1. `SESSION_SECRET=test go test -v -race ./...`
 2. `~/go/bin/golangci-lint run ./...`
-3. `DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" SESSION_SECRET=test go test -v -race ./db/sqlc/` (requires `docker compose up -d postgres`)
+3. `DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" SESSION_SECRET=test go test -race -p 1 ./...` (requires `docker compose up -d postgres`). `-p 1` is required: several packages' database tests truncate the same tables. CI also enforces 80% Go statement coverage (cross-package).
 4. Update relevant `.claude/rules/` files, `CLAUDE.md`, and `docs/api-design.md` if the change affects schema, API behavior, architecture decisions, or project structure.
 
 ## Environment Variables

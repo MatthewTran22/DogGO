@@ -115,6 +115,7 @@ $RECYCLE.BIN/
 # Testing & Coverage
 # ===========================
 coverage/
+coverage.out
 .coverage
 htmlcov/
 .nyc_output/
