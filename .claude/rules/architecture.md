@@ -144,6 +144,7 @@
 - Path filters: CI runs only when `backend_go/**`,  `frontend/**`,`nginx/**`, `db/**`, or `.github/workflows/**` changes.
 - **nginx config parity:** `TestNginxConfigsAgree` (`backend_go/nginx_parity_test.go`) fails if `nginx.conf` and `nginx.local.conf` disagree on proxy/gzip/keepalive/rate-limit settings in any shared location. The Go `build` job runs on `backend` **or** `nginx` changes so the check always runs; the app image build stays backend-only.
 - **Go coverage gate:** the Go `build` job runs `go test -race -p 1 -coverpkg=./...` against its Postgres service (packages one at a time, since their database tests truncate shared tables) and fails below 80% total statement coverage.
+- **Test layout:** frontend unit/integration tests live in `frontend/tests/`, mirroring `src/`, and import app code through the `@/` alias (Vite + tsconfig `paths`); Selenium e2e lives in `frontend/e2e/`. Go tests stay as `_test.go` files beside their package: Go requires same-directory tests to reach unexported identifiers, and most backend tests do.
 - **Frontend gate:** `build-frontend` job runs `pnpm run lint` + `pnpm test` (Vitest) in parallel with the Go `build` job. Both must pass before `build-images` runs. Node 20 + pnpm 10.33.0 via corepack to match `frontend/Dockerfile`.
 - `concurrency` group prevents overlapping deploys.
 - Firewall rules in DOCKER-USER iptables chain restrict monitoring ports (9090, 9091, 3000) to internal + monitoring VM only.

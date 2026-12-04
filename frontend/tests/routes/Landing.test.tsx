@@ -1,0 +1,76 @@
+import { describe, expect, it, vi } from 'vitest'
+import { render, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import Landing, { GITHUB_URL } from '@/routes/Landing'
+import * as endpoints from '@/api/endpoints'
+import { ApiError } from '@/api/client'
+import type { SessionUser } from '@/types'
+
+const ME: SessionUser = { user_id: 'u1', email: 'a@b.com', name: 'A', avatar_url: '', provider: 'google' }
+
+// The dashboard route records where navigation landed, including router state.
+function DashboardProbe() {
+  const location = useLocation()
+  return <p data-testid="dashboard">{JSON.stringify(location.state)}</p>
+}
+
+function renderAt(path: string) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <QueryClientProvider client={qc}>
+        <Routes>
+          <Route path="/" element={<Landing />} />
+          <Route path="/dashboard" element={<DashboardProbe />} />
+        </Routes>
+      </QueryClientProvider>
+    </MemoryRouter>,
+  )
+}
+
+describe('Landing', () => {
+  it('renders nothing while the session check is in flight', () => {
+    vi.spyOn(endpoints, 'getMe').mockReturnValue(new Promise(() => {}))
+    const { container } = renderAt('/')
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('sends signed-in visitors to the dashboard without showing the page', async () => {
+    vi.spyOn(endpoints, 'getMe').mockResolvedValue(ME)
+    const { findByTestId, queryByRole } = renderAt('/')
+    expect(await findByTestId('dashboard')).toBeInTheDocument()
+    expect(queryByRole('heading', { level: 1 })).not.toBeInTheDocument()
+  })
+
+  it('shows the page to signed-out visitors, with sign-in and self-host actions', async () => {
+    vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'unauthorized'))
+    const { findByRole, getAllByRole } = renderAt('/')
+    expect(await findByRole('heading', { level: 1, name: /services stop running/i })).toBeInTheDocument()
+    const started = getAllByRole('link', { name: 'Get started' })
+    expect(started.length).toBeGreaterThan(0)
+    for (const link of started) expect(link).toHaveAttribute('href', '/login')
+    expect(getAllByRole('link', { name: 'Host it yourself' })[0]).toHaveAttribute('href', GITHUB_URL)
+  })
+
+  it('still shows the page when the server cannot be reached', async () => {
+    vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(500, 'boom'))
+    const { findByRole } = renderAt('/')
+    // useMe retries a non-401 failure once (1 s delay) before giving up.
+    expect(await findByRole('heading', { level: 1 }, { timeout: 4000 })).toBeInTheDocument()
+  })
+
+  it('forwards OAuth account-linking returns to the dashboard settings, as the sign-in page did', async () => {
+    vi.spyOn(endpoints, 'getMe').mockResolvedValue(ME)
+    const { findByTestId } = renderAt('/?linked=github')
+    const dashboard = await findByTestId('dashboard')
+    await waitFor(() => expect(JSON.parse(dashboard.textContent ?? 'null')).toMatchObject({ openSettings: 'accounts', linkError: null }))
+  })
+
+  it('carries an OAuth link error through to the dashboard', async () => {
+    vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'unauthorized'))
+    const { findByTestId } = renderAt('/?link_error=provider_taken')
+    const dashboard = await findByTestId('dashboard')
+    expect(JSON.parse(dashboard.textContent ?? 'null')).toMatchObject({ linkError: 'provider_taken' })
+  })
+})

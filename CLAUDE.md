@@ -41,7 +41,7 @@ go tool cover -func=coverage.out | tail -1   # CI fails below 80%
 cd frontend
 pnpm install
 pnpm run lint
-pnpm test
+pnpm test            # unit/integration tests in frontend/tests/ (mirrors src/; import app code via @/)
 pnpm test:coverage   # fails below 80% lines/statements/functions/branches
 
 # Frontend end-to-end (Selenium + Chrome) against the mock-mode stack;
