@@ -7,7 +7,7 @@ Past mistakes that must not be repeated.
 - **Quote `-e` values in `docker run`** — always use `-e "VAR=${{ secrets.VAR }}"` (quoted). Unquoted values break when secrets contain spaces or shell metacharacters.
 
 ## nginx
-- **Change both nginx configs** — `nginx/nginx.conf` (staging/prod) and `nginx/nginx.local.conf` (Docker Compose) are maintained by hand. A `/auth/` proxy-buffer fix went into the local file only, so Google sign-in returned 502 ("upstream sent too big header") on staging for months while working locally. `nginx/check_config_parity.py` (CI job `nginx-config`) now fails when their proxy/gzip/keepalive/rate-limit settings differ.
+- **Change both nginx configs** — `nginx/nginx.conf` (staging/prod) and `nginx/nginx.local.conf` (Docker Compose) are maintained by hand. A `/auth/` proxy-buffer fix went into the local file only, so Google sign-in returned 502 ("upstream sent too big header") on staging for months while working locally. `TestNginxConfigsAgree` (`backend_go/nginx_parity_test.go`, part of `go test ./...`; CI's Go job also runs on `nginx/**` changes) now fails when their proxy/gzip/keepalive/rate-limit settings differ.
 
 ## sqlc
 - **Never hand-edit generated types — fix the query instead.** sqlc can't tell that columns from a `LEFT JOIN (subquery)` may be NULL and emits `time.Time`; someone hand-edited `GetMonitorPageRow` to `pgtype.Timestamptz`, and the next `sqlc generate` silently reverted it (and broke `recovery_test.go`). `LEFT JOIN` the table itself (filter in the `ON` clause) and sqlc emits the nullable type.
