@@ -51,6 +51,10 @@ describe('Landing', () => {
     expect(started.length).toBeGreaterThan(0)
     for (const link of started) expect(link).toHaveAttribute('href', '/login')
     expect(getAllByRole('link', { name: 'Host it yourself' })[0]).toHaveAttribute('href', GITHUB_URL)
+    // Returning users have a sign-in button in the top bar, not only in the footer.
+    const signIn = getAllByRole('link', { name: 'Sign in' })
+    expect(signIn.length).toBeGreaterThanOrEqual(2)
+    for (const link of signIn) expect(link).toHaveAttribute('href', '/login')
   })
 
   it('still shows the page when the server cannot be reached', async () => {
