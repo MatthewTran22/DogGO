@@ -230,4 +230,13 @@ describe('Login', () => {
       expect(button).toBeInTheDocument()
     },
   )
+
+  it('tells people that signing in means agreeing to the Terms and Privacy Policy', async () => {
+    vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'unauthorized'))
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    const { findByText, getByRole } = renderAt('/') // this suite mounts Login at /
+    expect(await findByText(/By continuing, you agree to DogGO’s/)).toBeInTheDocument()
+    expect(getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms')
+    expect(getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy')
+  })
 })

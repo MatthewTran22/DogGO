@@ -19,6 +19,10 @@ const Docs = lazy(() => import('./routes/Docs'))
 const Dashboard = lazy(() => import('./routes/Dashboard'))
 const AuthReturn = lazy(() => import('./routes/AuthReturn'))
 const MonitorEvents = lazy(() => import('./routes/MonitorEvents'))
+const Terms = lazy(() => import('./routes/legal/Terms'))
+const Privacy = lazy(() => import('./routes/legal/Privacy'))
+const Refunds = lazy(() => import('./routes/legal/Refunds'))
+const Accessibility = lazy(() => import('./routes/legal/Accessibility'))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -66,6 +70,10 @@ function App() {
             <Route path="/" element={<Landing />} />
             <Route path="/login" element={<Login />} />
             <Route path="/docs" element={<Docs />} />
+            <Route path="/terms" element={<Terms />} />
+            <Route path="/privacy" element={<Privacy />} />
+            <Route path="/refunds" element={<Refunds />} />
+            <Route path="/accessibility" element={<Accessibility />} />
             <Route path="/docs/error-codes" element={<DocsRedirect section="error-codes" />} />
             <Route path="/docs/heartbeat-request" element={<DocsRedirect section="heartbeat-request" />} />
             <Route path="/dashboard" element={<Dashboard />} />

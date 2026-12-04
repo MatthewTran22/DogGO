@@ -8,7 +8,9 @@ import { useMe } from '../api/hooks/useSession'
 import { useOAuthReturn } from '../api/hooks/useOAuthReturn'
 import styles from './Landing.module.css'
 
-export const GITHUB_URL = 'https://github.com/vietnguyen2358/DogGO'
+import { GITHUB_URL, LEGAL_PAGES } from '../siteLinks'
+
+export { GITHUB_URL }
 
 const STEPS = [
   { title: 'Add a monitor', text: 'Name the job and say how often it runs, plus how long to wait before calling it late.' },
@@ -226,6 +228,9 @@ function Landing() {
           <Link to="/docs">Docs</Link>
           <a href={GITHUB_URL}>GitHub</a>
           <Link to="/login">Sign in</Link>
+          {LEGAL_PAGES.map((p) => (
+            <Link key={p.path} to={p.path}>{p.title}</Link>
+          ))}
         </nav>
         <p>© {new Date().getFullYear()} DogGO</p>
       </footer>
