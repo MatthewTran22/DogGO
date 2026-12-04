@@ -28,6 +28,9 @@ SET access_token = $3, refresh_token = $4
 WHERE user_id = $1 AND provider = $2;
 
 -- name: UnlinkProvider :execresult
+-- Callers must run LockUser first, as a separate statement in the same
+-- transaction: otherwise two concurrent unlinks each see the other's row in
+-- their snapshot and can remove the user's last two providers.
 DELETE FROM user_providers up
 WHERE up.user_id = $1 AND up.provider = $2
   AND (SELECT COUNT(*) FROM user_providers up2 WHERE up2.user_id = $1) > 1;

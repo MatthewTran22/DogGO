@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
@@ -30,6 +32,14 @@ type mockProviderQuerier struct {
 	getUserByIDFn       func(ctx context.Context, id uuid.UUID) (sqlc.User, error)
 	updateUserProfileFn func(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error)
 	deleteUserFn        func(ctx context.Context, id uuid.UUID) error
+	lockUserFn          func(ctx context.Context, id uuid.UUID) error
+}
+
+func (m *mockProviderQuerier) LockUser(ctx context.Context, id uuid.UUID) error {
+	if m.lockUserFn != nil {
+		return m.lockUserFn(ctx, id)
+	}
+	return nil
 }
 
 func (m *mockProviderQuerier) GetProvidersByUserID(ctx context.Context, userID uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error) {
@@ -157,6 +167,67 @@ func TestProviderUnlink_Success(t *testing.T) {
 	h.Unlink(rec, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
+}
+
+// The last-provider guard is only safe if the user row is locked, in its own
+// statement, before the guarded delete runs.
+func TestProviderUnlink_LocksUserBeforeDeleting(t *testing.T) {
+	var order []string
+	h := &ProviderHandler{Queries: &mockProviderQuerier{
+		lockUserFn: func(_ context.Context, id uuid.UUID) error {
+			assert.Equal(t, testUserID, id)
+			order = append(order, "lock")
+			return nil
+		},
+		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+			order = append(order, "unlink")
+			return pgconn.NewCommandTag("DELETE 1"), nil
+		},
+	}}
+
+	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
+	req.SetPathValue("provider", "github")
+	rec := httptest.NewRecorder()
+	h.Unlink(rec, req)
+
+	assert.Equal(t, http.StatusNoContent, rec.Code)
+	assert.Equal(t, []string{"lock", "unlink"}, order)
+}
+
+func TestProviderUnlink_TxPath_LocksThenDeletesThenCommits(t *testing.T) {
+	var sqls []string
+	committed := false
+	tx := &mockTx{
+		execFn:   func(sql string) error { sqls = append(sqls, sql); return nil },
+		commitFn: func() error { committed = true; return nil },
+	}
+	h := &ProviderHandler{
+		Queries: &mockProviderQuerier{getProvidersFn: func(context.Context, uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error) {
+			return nil, nil
+		}},
+		Pool: &mockTxBeginner{beginFn: func(context.Context) (pgx.Tx, error) { return tx, nil }},
+	}
+
+	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
+	req.SetPathValue("provider", "github")
+	h.Unlink(httptest.NewRecorder(), req)
+
+	require.Len(t, sqls, 2)
+	assert.Contains(t, sqls[0], "FOR UPDATE", "first statement must lock the user row")
+	assert.Contains(t, sqls[1], "DELETE FROM user_providers", "the guarded delete must run after the lock")
+	assert.True(t, committed)
+}
+
+func TestProviderUnlink_TxPath_BeginFails(t *testing.T) {
+	h := &ProviderHandler{
+		Queries: &mockProviderQuerier{},
+		Pool:    &mockTxBeginner{beginFn: func(context.Context) (pgx.Tx, error) { return nil, errors.New("no connections") }},
+	}
+	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
+	req.SetPathValue("provider", "github")
+	rec := httptest.NewRecorder()
+	h.Unlink(rec, req)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
 func TestProviderUnlink_LastProvider(t *testing.T) {

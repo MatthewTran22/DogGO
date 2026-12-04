@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +37,14 @@ type mockQuerier struct {
 	updateMonitorFn     func(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
 	deleteMonitorFn     func(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
 	rotateAPIKeyFn      func(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
+	lockUserFn          func(ctx context.Context, id uuid.UUID) error
+}
+
+func (m *mockQuerier) LockUser(ctx context.Context, id uuid.UUID) error {
+	if m.lockUserFn != nil {
+		return m.lockUserFn(ctx, id)
+	}
+	return nil
 }
 
 func (m *mockQuerier) CheckMonitorLimit(ctx context.Context, userID uuid.UUID) (sqlc.CheckMonitorLimitRow, error) {
@@ -347,6 +356,18 @@ type mockTx struct {
 	calls      int
 	queryRowFn func(call int) pgx.Row
 	commitFn   func() error // nil = success
+	execFn     func(sql string) error // nil = success
+	// order records each statement kind in the order it ran ("exec"/"queryRow"),
+	// so tests can assert the user lock is taken before the limit check.
+	order []string
+}
+
+func (m *mockTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+	m.order = append(m.order, "exec")
+	if m.execFn != nil {
+		return pgconn.CommandTag{}, m.execFn(sql)
+	}
+	return pgconn.CommandTag{}, nil
 }
 
 func (m *mockTx) Commit(_ context.Context) error {
@@ -357,6 +378,7 @@ func (m *mockTx) Commit(_ context.Context) error {
 }
 func (m *mockTx) Rollback(_ context.Context) error { return nil }
 func (m *mockTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
+	m.order = append(m.order, "queryRow")
 	m.calls++
 	return m.queryRowFn(m.calls)
 }
@@ -487,6 +509,26 @@ func TestCreate_TxPath_Success(t *testing.T) {
 	h.Create(rec, req)
 
 	assert.Equal(t, http.StatusCreated, rec.Code)
+	// LockUser (exec) must run as its own statement before the limit check,
+	// so the check sees monitors a concurrent create committed meanwhile.
+	assert.Equal(t, []string{"exec", "queryRow", "queryRow"}, tx.order)
+}
+
+func TestCreate_TxPath_LockFails(t *testing.T) {
+	tx := &mockTx{
+		execFn: func(string) error { return errors.New("lock timeout") },
+		queryRowFn: func(call int) pgx.Row {
+			t.Fatalf("no query may run after the lock fails (call %d)", call)
+			return nil
+		},
+	}
+	pool := &mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil }}
+	h := &ServerHandler{Pool: pool}
+
+	rec := httptest.NewRecorder()
+	h.Create(rec, authReq(http.MethodPost, "/api/servers", validBody()))
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
 func TestCreate_TxPath_LimitHit(t *testing.T) {

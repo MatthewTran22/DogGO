@@ -15,7 +15,7 @@
 ## User & Account Linking
 - `callbackHandler` branches on session state: existing session = account-linking flow; no session = login/signup.
 - Email is never used for auto-linking — linking is always an explicit user action.
-- Unlinking last provider prevented by atomic SQL guard (`DELETE ... WHERE (SELECT COUNT(*) ...) > 1`).
+- Unlinking last provider prevented by the SQL guard (`DELETE ... WHERE (SELECT COUNT(*) ...) > 1`), run in a transaction after `LockUser` (a separate `SELECT ... FOR UPDATE` on the user row). The guard alone is not race-safe: two concurrent unlinks each saw the other's row in their snapshot and removed the user's last two providers.
 - Handler disambiguates 0 rows: if provider in list → last-provider guard (409); if not → wasn't linked (404).
 
 ## Heartbeat & Monitoring
@@ -118,7 +118,7 @@
 
 ## Per-User Monitor Limit
 - `users.monitor_limit` column (nullable INTEGER, default 5). NULL = unlimited (grandfathered users).
-- `CheckMonitorLimit` uses `FOR UPDATE OF u` to lock user row, serializing concurrent creates.
+- Create runs `LockUser` (its own `SELECT ... FOR UPDATE` statement) and then `CheckMonitorLimit` + insert in one transaction. The lock must be a separate statement: a `FOR UPDATE` inside the counting query serialised callers but the waiter still counted from its pre-wait snapshot, so concurrent creates exceeded the limit.
 
 ## Migrations
 - Embedded SQL migrations via `golang-migrate`, applied on app startup. No manual init.sql on deploy.

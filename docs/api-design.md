@@ -358,7 +358,7 @@ DELETE    /api/user/providers/{provider}   Unlink a provider (204 success, 404 n
 
 - Linking a new provider is done via the standard OAuth flow (`/auth/{provider}`). If the user has an active session, the callback links the provider instead of creating a new account.
 - If the provider is already linked to a different user, the callback redirects with `?link_error=provider_taken`.
-- Unlinking the last provider is prevented atomically at the DB level — returns 409 "cannot unlink last provider".
+- Unlinking the last provider is prevented at the DB level — returns 409 "cannot unlink last provider". The guarded `DELETE` runs in a transaction after `LockUser` locks the user row in a separate statement, so concurrent unlinks are serialised and the second one sees the first's deletion.
 
 ### Discord (Authenticated — requires OAuth session)
 
@@ -393,7 +393,7 @@ GET       /api/config                Public config (discord_client_id, slack_cli
 - Users can only access their own servers (filter by UserID from session)
 - `GET /api/servers` returns a paginated envelope: `{ servers: [...], total: N, page: N, per_page: 5, monitor_count: N, monitor_limit: N|null }`. Defaults to page 1 if `?page` is omitted. Supports `?sort=` with values: `created` (default, newest first), `name` (A-Z), `status` (down first). Invalid sort values default to `created`. Supports `?search=` for case-insensitive substring matching on monitor name (empty string returns all). The search parameter is trimmed of whitespace. Implemented as 3 separate sqlc queries (one per sort order) dispatched by the handler, each with an optional search filter via SQL `ILIKE`. `monitor_count` is the user's total monitor count (unfiltered by search) and `monitor_limit` is their cap (null = unlimited). These are fetched via the read-only `GetMonitorUsage` query.
 - **Ownership enforced at query level:** User-facing mutating queries (`UpdateMonitor`, `DeleteMonitor`, `RotateAPIKey`) include `AND user_id = ?` in the WHERE clause, so the database itself prevents cross-user access even if a handler has a bug. `DeleteMonitor` returns rows affected so the handler can return 404 when nothing matched (wrong ID or wrong owner). `FindMarkStaleAndEnqueueAlerts` is intentionally unscoped — it's used by the stale checker process as a system action, not a user request.
-- **Per-user monitor limit:** `POST /api/servers` checks `users.monitor_limit` before creating a monitor. NULL = unlimited (grandfathered existing users), default 5 for new users. The limit check and INSERT are wrapped in a single transaction. `CheckMonitorLimit` uses a correlated subquery with `FOR UPDATE OF u` to lock the user row, serializing concurrent creates and preventing TOCTOU races. Returns 403 "monitor limit reached" if at or over the limit.
+- **Per-user monitor limit:** `POST /api/servers` checks `users.monitor_limit` before creating a monitor. NULL = unlimited (grandfathered existing users), default 5 for new users. The lock, limit check and INSERT run in a single transaction: `LockUser` first locks the user row in its own statement, then `CheckMonitorLimit` counts in the next statement — which takes a fresh snapshot and so sees monitors a concurrent create committed while this one waited. (A `FOR UPDATE` inside the counting query itself did not prevent the race: the waiter's count came from its pre-wait snapshot.) Returns 403 "monitor limit reached" if at or over the limit.
 
 ---
 

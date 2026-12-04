@@ -67,6 +67,23 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 	return i, err
 }
 
+const lockUser = `-- name: LockUser :exec
+SELECT id FROM users
+WHERE id = $1
+FOR UPDATE
+`
+
+// Locks the user's row until the transaction ends, serialising per-user
+// check-then-act operations (monitor limit, last-provider guard). Run it as a
+// separate statement BEFORE the check: in READ COMMITTED each statement takes
+// a fresh snapshot, so the check then sees whatever the previous lock holder
+// committed. A lock taken inside the checking statement itself does not
+// refresh that statement's snapshot, which let concurrent requests both pass.
+func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockUser, id)
+	return err
+}
+
 const updateUserProfile = `-- name: UpdateUserProfile :one
 UPDATE users
 SET name = $2, email = $3

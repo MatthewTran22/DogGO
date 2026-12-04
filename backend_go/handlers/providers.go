@@ -33,6 +33,7 @@ type ProviderQuerier interface {
 	GetProvidersByUserID(ctx context.Context, userID uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error)
 	GetProviderTokens(ctx context.Context, arg sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error)
 	UnlinkProvider(ctx context.Context, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error)
+	LockUser(ctx context.Context, id uuid.UUID) error
 	GetUserByID(ctx context.Context, id uuid.UUID) (sqlc.User, error)
 	UpdateUserProfile(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error)
 	DeleteUser(ctx context.Context, id uuid.UUID) error
@@ -41,6 +42,7 @@ type ProviderQuerier interface {
 // ProviderHandler holds dependencies for account provider management endpoints.
 type ProviderHandler struct {
 	Queries ProviderQuerier
+	Pool    TxBeginner      // nil-safe: if nil, unlink runs without a transaction (tests).
 	Discord *DiscordHandler // nil-safe: if nil, no Discord cache to invalidate.
 	BgTasks *sync.WaitGroup // nil-safe: if nil, skip tracking (tests).
 }
@@ -116,7 +118,7 @@ func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 		log.Printf("ProviderHandler.Unlink: fetch tokens: %v", tokErr)
 	}
 
-	result, err := h.Queries.UnlinkProvider(r.Context(), sqlc.UnlinkProviderParams{
+	result, err := h.unlink(r.Context(), sqlc.UnlinkProviderParams{
 		UserID:   userID,
 		Provider: provider,
 	})
@@ -335,4 +337,37 @@ func (h *ProviderHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) 
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// unlink removes one provider while holding the user's row lock, in its own
+// transaction, so two concurrent unlinks cannot both pass the last-provider
+// guard and leave the user with no way to sign in.
+func (h *ProviderHandler) unlink(ctx context.Context, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+	if h.Pool == nil {
+		return lockedUnlink(ctx, h.Queries, arg)
+	}
+	tx, err := h.Pool.Begin(ctx)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	result, err := lockedUnlink(ctx, sqlc.New(tx), arg)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return result, nil
+}
+
+// lockedUnlink locks the user row in one statement, then runs the guarded
+// delete in the next, which therefore sees any concurrent unlink that
+// committed while this one waited for the lock.
+func lockedUnlink(ctx context.Context, q ProviderQuerier, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+	if err := q.LockUser(ctx, arg.UserID); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return q.UnlinkProvider(ctx, arg)
 }
