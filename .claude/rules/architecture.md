@@ -2,6 +2,7 @@
 
 ## Routing & Auth
 - **Go is API-only.** It serves `/api/*`, `/auth/*`, and `/health*` only. The SPA at `/` and all assets are served by nginx (which bakes the React build into its image — see Docker containers section). The Go server has no `/`, `/static/`, or asset handlers.
+- **SPA routes:** `/` is the public landing page (signed-in visitors are forwarded to `/dashboard`; OAuth `?linked=` / `?link_error=` returns are forwarded with their state), and sign-in lives at `/login`. An expired session (a 401 from any API call not marked `skipUnauthorizedRedirect`) goes to `/login`. Public endpoints such as `/api/config` skip that redirect. Every route except the landing page is a lazily loaded chunk.
 - Go 1.22+ enhanced `http.ServeMux` with `r.PathValue()` — no manual string parsing or third-party router.
 - `withProvider()` in main.go clones the request before injecting the `provider` query param for gothic. Never mutate `r.URL` directly.
 - Auth routes: `/auth/{provider}`, `/auth/{provider}/callback`, `/auth/{provider}/logout`, `/auth/verify`.

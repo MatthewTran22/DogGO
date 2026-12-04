@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act } from 'react'
 import App from './App'
+import { UNAUTHORIZED_EVENT } from './api/client'
 
 describe('App', () => {
   beforeEach(() => {
@@ -8,9 +10,10 @@ describe('App', () => {
   })
   afterEach(() => window.history.replaceState({}, '', '/'))
 
-  it('serves all docs on one public page without any API request', () => {
+  it('serves all docs on one public page without any API request', async () => {
     window.history.replaceState({}, '', '/docs')
     render(<App />)
+    await screen.findByRole('heading', { name: 'Heartbeat request' })  // docs load as their own chunk
 
     expect(screen.getByRole('heading', { name: 'Heartbeat request' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Error handling' })).toBeInTheDocument()
@@ -22,9 +25,10 @@ describe('App', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
-  it('keeps every subsection visible even when linking to the later topic', () => {
+  it('keeps every subsection visible even when linking to the later topic', async () => {
     window.history.replaceState({}, '', '/docs#error-codes')
     render(<App />)
+    await screen.findByRole('navigation', { name: 'Documentation sections' })
     const nav = within(screen.getByRole('navigation', { name: 'Documentation sections' }))
     const links = [
       ['Heartbeat request', '#heartbeat-request'],
@@ -78,9 +82,10 @@ describe('App', () => {
     ['/docs/error-codes', '#error-codes'],
     ['/docs/error-codes#server-errors', '#server-errors'],
     ['/docs/heartbeat-request#optional-fields', '#optional-fields'],
-  ])('preserves the destination of the old URL %s', (path, hash) => {
+  ])('preserves the destination of the old URL %s', async (path, hash) => {
     window.history.replaceState({}, '', path)
     render(<App />)
+    await screen.findByRole('heading', { name: 'Heartbeat request' })
     expect(window.location.pathname).toBe('/docs')
     expect(window.location.hash).toBe(hash)
     expect(screen.getByRole('heading', { name: 'Heartbeat request' })).toBeInTheDocument()
@@ -89,7 +94,22 @@ describe('App', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
-  it('renders the login screen at / when /api/me returns 401', async () => {
+  it('renders the landing page at / when /api/me returns 401', async () => {
+    render(<App />)
+    expect(await screen.findByRole('heading', { level: 1, name: /services stop running/i })).toBeInTheDocument()
+    expect(screen.queryByText(/Sign in to continue/i)).not.toBeInTheDocument()
+  })
+
+  it('sends an expired session to the sign-in screen, not the landing page', async () => {
+    window.history.replaceState({}, '', '/docs')
+    render(<App />)
+    act(() => { window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT)) })
+    expect(await screen.findByText(/Sign in to continue/i)).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/login')
+  })
+
+  it('renders the login screen at /login when /api/me returns 401', async () => {
+    window.history.replaceState({}, '', '/login')
     render(<App />)
     expect(await screen.findByText(/Sign in to continue/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /Sign in with Google/i })).toBeInTheDocument()

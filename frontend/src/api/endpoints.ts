@@ -27,7 +27,8 @@ import type {
 export const getMe = () =>
   apiFetch<SessionUser>('/api/me', { skipUnauthorizedRedirect: true })
 
-export const getConfig = () => apiFetch<AppConfig>('/api/config')
+// Public endpoint: a 401 here must not bounce a signed-out visitor off /login.
+export const getConfig = () => apiFetch<AppConfig>('/api/config', { skipUnauthorizedRedirect: true })
 
 // ── User profile ────────────────────────────────────────────────────────────
 
