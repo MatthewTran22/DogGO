@@ -75,7 +75,9 @@ jobs:
 
   build:
     needs: [changes]
-    if: needs.changes.outputs.backend == 'true'
+    # Also on nginx changes: TestNginxConfigsAgree checks nginx.conf and
+    # nginx.local.conf haven't drifted apart.
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.nginx == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
