@@ -156,7 +156,7 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if page.IsOwner.Valid && page.IsOwner.Bool {
-		writeJSON(w, http.StatusOK, listEventsResponse{
+		WriteJSON(w, http.StatusOK, listEventsResponse{
 			Events:       rows,
 			NextBefore:   nextBefore,
 			NextBeforeID: nextBeforeID,
@@ -168,7 +168,7 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 	for i, row := range rows {
 		public[i] = publicEvent{ID: row.ID, EventType: row.EventType, OccurredAt: row.OccurredAt}
 	}
-	writeJSON(w, http.StatusOK, listPublicEventsResponse{
+	WriteJSON(w, http.StatusOK, listPublicEventsResponse{
 		Events:       public,
 		NextBefore:   nextBefore,
 		NextBeforeID: nextBeforeID,

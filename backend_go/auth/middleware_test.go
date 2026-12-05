@@ -353,3 +353,41 @@ func TestSaveSession_OverwritesUndecodableCookie(t *testing.T) {
 	require.True(t, ok, "newly written cookie must parse")
 	assert.Equal(t, "uid-new", got.UserID)
 }
+
+func TestClearSession_ExpiresCookie(t *testing.T) {
+	initTestStore(t)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+
+	require.NoError(t, ClearSession(rec, req))
+
+	cookies := rec.Result().Cookies()
+	require.Len(t, cookies, 1)
+	assert.Equal(t, SessionName, cookies[0].Name)
+	assert.Negative(t, cookies[0].MaxAge)
+}
+
+// A cookie signed under a previous SESSION_SECRET can't be decoded; it must
+// still be expired rather than left in the browser (see gotchas.md).
+func TestClearSession_UndecodableCookieStillExpired(t *testing.T) {
+	initTestStore(t)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: SessionName, Value: "not-a-valid-signed-value"})
+	rec := httptest.NewRecorder()
+
+	require.NoError(t, ClearSession(rec, req))
+
+	cookies := rec.Result().Cookies()
+	require.Len(t, cookies, 1)
+	assert.Negative(t, cookies[0].MaxAge)
+}
+
+func TestWithProvider_ClonesWithoutMutatingOriginal(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/auth/github?keep=1", nil)
+
+	got := WithProvider(req, "github")
+
+	assert.Equal(t, "github", got.URL.Query().Get("provider"))
+	assert.Equal(t, "1", got.URL.Query().Get("keep"))
+	assert.Empty(t, req.URL.Query().Get("provider"), "original request must not be mutated")
+}

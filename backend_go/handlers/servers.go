@@ -250,21 +250,27 @@ func (req *serverRequest) validate() string {
 	return ""
 }
 
-// userID extracts and parses the DB UUID from the session user in context.
-// Returns 401 "not authenticated" if middleware didn't inject a user, or
-// "invalid session" if the user_id can't be parsed as a UUID.
-func userID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+// sessionUser returns the session user injected by auth middleware and its
+// parsed DB UUID. Writes 401 "not authenticated" if middleware didn't inject a
+// user, or "invalid session" if the user_id can't be parsed as a UUID.
+func sessionUser(w http.ResponseWriter, r *http.Request) (auth.SessionUser, uuid.UUID, bool) {
 	user, ok := auth.UserFromContext(r.Context())
 	if !ok {
 		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return uuid.Nil, false
+		return auth.SessionUser{}, uuid.Nil, false
 	}
 	id, err := uuid.Parse(user.UserID)
 	if err != nil {
 		http.Error(w, "invalid session", http.StatusUnauthorized)
-		return uuid.Nil, false
+		return auth.SessionUser{}, uuid.Nil, false
 	}
-	return id, true
+	return user, id, true
+}
+
+// userID is sessionUser for handlers that only need the DB UUID.
+func userID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	_, id, ok := sessionUser(w, r)
+	return id, ok
 }
 
 // monitorID extracts and parses the {id} path parameter.
@@ -300,9 +306,9 @@ func decodeAndValidate(w http.ResponseWriter, r *http.Request) (serverRequest, b
 // perPage is the number of monitors returned per page.
 const perPage = 5
 
-// writeJSON encodes v as JSON and writes it with the given status code.
+// WriteJSON encodes v as JSON and writes it with the given status code.
 // Logs an error if encoding fails (status code can't be changed at that point).
-func writeJSON(w http.ResponseWriter, status int, v any) {
+func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
@@ -342,7 +348,7 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, monitorWithKeyResponse{
+	WriteJSON(w, http.StatusCreated, monitorWithKeyResponse{
 		monitorResponse: toMonitorResponse(monitor),
 		APIKey:          monitor.ApiKey.String(),
 	})
@@ -463,7 +469,7 @@ func (h *ServerHandler) List(w http.ResponseWriter, r *http.Request) {
 		servers[i] = toListResponse(row)
 	}
 
-	writeJSON(w, http.StatusOK, listResponse{
+	WriteJSON(w, http.StatusOK, listResponse{
 		Servers:      servers,
 		Total:        total,
 		Page:         page,
@@ -497,7 +503,7 @@ func (h *ServerHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toMonitorResponse(monitor))
+	WriteJSON(w, http.StatusOK, toMonitorResponse(monitor))
 }
 
 func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -538,7 +544,7 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, toMonitorResponse(monitor))
+	WriteJSON(w, http.StatusOK, toMonitorResponse(monitor))
 }
 
 func (h *ServerHandler) Delete(w http.ResponseWriter, r *http.Request) {
@@ -592,7 +598,7 @@ func (h *ServerHandler) RotateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
+	WriteJSON(w, http.StatusOK, map[string]string{
 		"api_key": apiKey.String(),
 	})
 }

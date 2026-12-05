@@ -231,7 +231,7 @@ func (h *SlackHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 
 	// Short-circuit if Slack client isn't configured (avoids unnecessary decrypt).
 	if h.Client == nil {
-		writeJSON(w, http.StatusOK, slackChannelsResponse{
+		WriteJSON(w, http.StatusOK, slackChannelsResponse{
 			Installed: true,
 			Channels:  []notify.SlackChannel{},
 		})
@@ -268,7 +268,7 @@ func (h *SlackHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, slackChannelsResponse{
+	WriteJSON(w, http.StatusOK, slackChannelsResponse{
 		Installed: true,
 		Channels:  channels,
 	})
@@ -315,7 +315,7 @@ func (h *SlackHandler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, resp)
+	WriteJSON(w, http.StatusOK, resp)
 }
 
 // backfillTeamName fetches the workspace name via Slack API, persists it, and

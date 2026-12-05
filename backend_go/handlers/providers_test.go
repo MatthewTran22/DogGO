@@ -734,3 +734,34 @@ func TestDeleteAccount_DBError(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
+
+// Every provider endpoint shares the userID helper, so a session whose user_id
+// isn't a UUID is rejected the same way as on every other authenticated route.
+func TestProviderHandlers_MalformedSessionUserID(t *testing.T) {
+	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	endpoints := []struct {
+		name   string
+		method string
+		path   string
+		call   http.HandlerFunc
+	}{
+		{"List", http.MethodGet, "/api/user/providers", h.List},
+		{"Unlink", http.MethodDelete, "/api/user/providers/github", h.Unlink},
+		{"GetProfile", http.MethodGet, "/api/user", h.GetProfile},
+		{"UpdateProfile", http.MethodPut, "/api/user", h.UpdateProfile},
+		{"DeleteAccount", http.MethodDelete, "/api/user", h.DeleteAccount},
+	}
+	for _, ep := range endpoints {
+		t.Run(ep.name, func(t *testing.T) {
+			req := httptest.NewRequest(ep.method, ep.path, nil)
+			req.SetPathValue("provider", "github")
+			req = req.WithContext(auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: "not-a-uuid"}))
+			rec := httptest.NewRecorder()
+
+			ep.call(rec, req)
+
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
+			assert.Contains(t, rec.Body.String(), "invalid session")
+		})
+	}
+}

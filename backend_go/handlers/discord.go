@@ -108,7 +108,7 @@ func (h *DiscordHandler) InvalidateUserCache(uid uuid.UUID) {
 // frontend can prompt re-authentication.
 func (h *DiscordHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 	if h.Client == nil {
-		writeJSON(w, http.StatusOK, []notify.GuildChannels{})
+		WriteJSON(w, http.StatusOK, []notify.GuildChannels{})
 		return
 	}
 
@@ -170,7 +170,7 @@ func (h *DiscordHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 
 	// No point fetching bot channels if user isn't in any guilds.
 	if len(userGuilds) == 0 {
-		writeJSON(w, http.StatusOK, []notify.GuildChannels{})
+		WriteJSON(w, http.StatusOK, []notify.GuildChannels{})
 		return
 	}
 
@@ -185,7 +185,7 @@ func (h *DiscordHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 	// Intersect: only return guilds where both bot and user are members.
 	filtered := intersectGuilds(botGuildChannels, userGuilds)
 
-	writeJSON(w, http.StatusOK, filtered)
+	WriteJSON(w, http.StatusOK, filtered)
 }
 
 // loadTokens fetches and decrypts the user's Discord tokens from the DB.
@@ -293,7 +293,7 @@ func intersectGuilds(botGuildChannels []notify.GuildChannels, userGuilds []notif
 // writeReauthRequired sends a 403 response indicating the frontend should
 // prompt the user to re-authenticate with Discord.
 func writeReauthRequired(w http.ResponseWriter) {
-	writeJSON(w, http.StatusForbidden, map[string]string{
+	WriteJSON(w, http.StatusForbidden, map[string]string{
 		"error": "discord_reauth_required",
 	})
 }

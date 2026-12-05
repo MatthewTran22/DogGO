@@ -118,7 +118,7 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		h.recordServiceMessage(row.ID, svcMsg)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
+	WriteJSON(w, http.StatusOK, map[string]string{
 		"status":     row.Status,
 		"monitor_id": row.ID.String(),
 	})

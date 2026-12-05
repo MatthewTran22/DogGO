@@ -92,7 +92,7 @@ func (h *UptimeHandler) Show(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to load uptime", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, buildUptimeResponse(tz, rows))
+	WriteJSON(w, http.StatusOK, buildUptimeResponse(tz, rows))
 }
 
 func uptimeTimeZone(w http.ResponseWriter, r *http.Request) (string, bool) {

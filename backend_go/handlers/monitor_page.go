@@ -116,7 +116,7 @@ func (h *MonitorPageHandler) Show(w http.ResponseWriter, r *http.Request) {
 	if monitor.LastPingAt.Valid {
 		lastHeartbeat = &monitor.LastPingAt.Time
 	}
-	writeJSON(w, http.StatusOK, monitorPageResponse{
+	WriteJSON(w, http.StatusOK, monitorPageResponse{
 		ID:                     monitor.ID,
 		Name:                   monitor.Name,
 		Status:                 gapStatus(monitor.Status, monitor.TriggerAt, monitor.MonitoringGapStartedAt),
@@ -156,7 +156,7 @@ func (h *MonitorPageHandler) GetPublicAccess(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to get public access", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, publicAccessSettingsResponse(mid, enabled))
+	WriteJSON(w, http.StatusOK, publicAccessSettingsResponse(mid, enabled))
 }
 
 // SetPublicAccess enables or disables public reads while keeping the monitor's
@@ -203,7 +203,7 @@ func (h *MonitorPageHandler) SetPublicAccess(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to set public access", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, publicAccessSettingsResponse(mid, enabled))
+	WriteJSON(w, http.StatusOK, publicAccessSettingsResponse(mid, enabled))
 }
 
 var _ MonitorPageQuerier = (*sqlc.Queries)(nil)
