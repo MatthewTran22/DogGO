@@ -234,6 +234,12 @@ function Landing() {
           ))}
         </nav>
         <p>© {new Date().getFullYear()} DogGO</p>
+        {/* Required by the Go gopher's CC BY 4.0 license (the mascot is adapted from it). */}
+        <p className={styles.credit}>
+          Code under the <a href={`${GITHUB_URL}/blob/main/LICENSE`}>MIT License</a>. Mascot adapted from
+          the <a href="https://go.dev/blog/gopher">Go gopher</a> by Renée French,{' '}
+          <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.
+        </p>
       </footer>
     </div>
   )

@@ -352,6 +352,17 @@
   color: var(--l-text);
 }
 
+/* License and artwork credit: full-width line under the footer links. */
+.credit {
+  flex-basis: 100%;
+  font-size: 12px;
+}
+
+.credit a {
+  color: var(--l-muted);
+  text-decoration: underline;
+}
+
 .visuallyHidden {
   position: absolute;
   width: 1px;

@@ -61,6 +61,10 @@ describe('Landing', () => {
     // Every policy is linked from the footer.
     const footer = within(getByRole('contentinfo'))
     for (const p of LEGAL_PAGES) expect(footer.getByRole('link', { name: p.title })).toHaveAttribute('href', p.path)
+    // The mascot is adapted from the Go gopher (CC BY 4.0), which requires credit.
+    expect(footer.getByText(/Renée French/)).toBeInTheDocument()
+    expect(footer.getByRole('link', { name: 'CC BY 4.0' })).toHaveAttribute('href', 'https://creativecommons.org/licenses/by/4.0/')
+    expect(footer.getByRole('link', { name: 'MIT License' })).toHaveAttribute('href', `${GITHUB_URL}/blob/main/LICENSE`)
   })
 
   it('still shows the page when the server cannot be reached', async () => {
