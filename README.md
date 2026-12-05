@@ -148,7 +148,20 @@ The body is optional. Either nonempty field creates an event and alerts the moni
 
 ## License
 
-This project is licensed under the <FILL IN> License - see the [LICENSE](LICENSE) file for details.
+DogGO's code is licensed under the [MIT License](LICENSE). Contributions are
+accepted under the same license; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Credits
+
+- **Mascot artwork:** the DogGO gopher, its bell animation and the favicon are
+  adapted from the [Go gopher](https://go.dev/blog/gopher) by **Renée French**,
+  licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Modified:
+  dog ears added (AI-generated) and animated. The artwork is licensed CC BY 4.0,
+  not MIT. DogGO is not affiliated with or endorsed by the Go project.
+- **Policy pages:** the Terms of Service, Privacy Policy and Refund Policy are
+  adapted from [Basecamp's open-source policies](https://github.com/basecamp/policies)
+  ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The Accessibility
+  statement follows the [W3C WAI template](https://www.w3.org/WAI/planning/statements/).
 
 ---
 
