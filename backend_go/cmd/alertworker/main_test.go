@@ -20,20 +20,20 @@ import (
 // ---------------------------------------------------------------------------
 
 type mockAlertQuerier struct {
-	getUserNotificationInfoFn       func(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error)
-	completeAlertFn                 func(ctx context.Context, id uuid.UUID) (int64, error)
-	retryAlertFn                    func(ctx context.Context, arg sqlc.RetryAlertParams) error
-	failAlertFinalFn                func(ctx context.Context, arg sqlc.FailAlertFinalParams) (int64, error)
-	updateAlertChannelsCompletedFn  func(ctx context.Context, arg sqlc.UpdateAlertChannelsCompletedParams) error
-	dequeueAlertsFn                 func(ctx context.Context, batchSize int32) ([]sqlc.AlertQueue, error)
-	archiveStaleProcessingFailedFn  func(ctx context.Context) (int64, error)
-	resetStaleProcessingToRetryFn   func(ctx context.Context) (int64, error)
+	getUserNotificationInfoFn      func(ctx context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error)
+	completeAlertFn                func(ctx context.Context, id uuid.UUID) (int64, error)
+	retryAlertFn                   func(ctx context.Context, arg sqlc.RetryAlertParams) error
+	failAlertFinalFn               func(ctx context.Context, arg sqlc.FailAlertFinalParams) (int64, error)
+	updateAlertChannelsCompletedFn func(ctx context.Context, arg sqlc.UpdateAlertChannelsCompletedParams) error
+	dequeueAlertsFn                func(ctx context.Context, batchSize int32) ([]sqlc.AlertQueue, error)
+	archiveStaleProcessingFailedFn func(ctx context.Context) (int64, error)
+	resetStaleProcessingToRetryFn  func(ctx context.Context) (int64, error)
 
 	// Call tracking
-	completeAlertCalls              []uuid.UUID
-	retryAlertCalls                 []sqlc.RetryAlertParams
-	failAlertFinalCalls             []sqlc.FailAlertFinalParams
-	updateChannelsCompletedCalls    []sqlc.UpdateAlertChannelsCompletedParams
+	completeAlertCalls           []uuid.UUID
+	retryAlertCalls              []sqlc.RetryAlertParams
+	failAlertFinalCalls          []sqlc.FailAlertFinalParams
+	updateChannelsCompletedCalls []sqlc.UpdateAlertChannelsCompletedParams
 }
 
 func newMockAlertQuerier() *mockAlertQuerier {
@@ -694,13 +694,13 @@ func TestDispatchAlert_AlertContextFromNotificationInfo(t *testing.T) {
 	q := newMockAlertQuerier()
 	q.getUserNotificationInfoFn = func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
 		return sqlc.GetUserNotificationInfoRow{
-			MonitorName:   "prod-server",
-			Email:         "admin@example.com",
-			NotifyEmail:   true,
-			NotifyDiscord: true,
+			MonitorName:      "prod-server",
+			Email:            "admin@example.com",
+			NotifyEmail:      true,
+			NotifyDiscord:    true,
 			DiscordChannelID: pgtype.Text{String: "123456789", Valid: true},
 			DiscordUserID:    pgtype.Text{String: "987654321", Valid: true},
-			NotifySlack:   false,
+			NotifySlack:      false,
 		}, nil
 	}
 
@@ -721,6 +721,47 @@ func TestDispatchAlert_AlertContextFromNotificationInfo(t *testing.T) {
 	assert.Equal(t, "123456789", capturedAC.DiscordChannelID)
 	assert.Equal(t, "987654321", capturedAC.DiscordUserID)
 	assert.False(t, capturedAC.NotifySlack)
+}
+
+func TestAlertContext(t *testing.T) {
+	t.Run("all fields populated", func(t *testing.T) {
+		info := sqlc.GetUserNotificationInfoRow{
+			MonitorName:      "prod-api",
+			Email:            "user@example.com",
+			NotifyEmail:      true,
+			NotifyDiscord:    true,
+			DiscordChannelID: pgtype.Text{String: "123456789012345678", Valid: true},
+			DiscordUserID:    pgtype.Text{String: "987654321098765432", Valid: true},
+			NotifySlack:      true,
+			SlackChannelID:   pgtype.Text{String: "C01234ABCDE", Valid: true},
+			SlackBotToken:    pgtype.Text{String: "encrypted-token", Valid: true},
+		}
+		alert := makeCustomAlert("pool exhausted", "degraded")
+
+		assert.Equal(t, notify.AlertContext{
+			MonitorName:      "prod-api",
+			Email:            "user@example.com",
+			NotifyEmail:      true,
+			NotifyDiscord:    true,
+			DiscordChannelID: "123456789012345678",
+			DiscordUserID:    "987654321098765432",
+			NotifySlack:      true,
+			SlackChannelID:   "C01234ABCDE",
+			SlackBotToken:    "encrypted-token",
+			ServiceMessage:   "pool exhausted",
+			ServiceStatus:    "degraded",
+		}, alertContext(info, alert))
+	})
+
+	t.Run("NULL columns map to empty strings", func(t *testing.T) {
+		info := sqlc.GetUserNotificationInfoRow{MonitorName: "my-monitor", Email: "user@example.com", NotifyEmail: true}
+
+		assert.Equal(t, notify.AlertContext{
+			MonitorName: "my-monitor",
+			Email:       "user@example.com",
+			NotifyEmail: true,
+		}, alertContext(info, makeAlert("down", 0, 3)))
+	})
 }
 
 // ---------------------------------------------------------------------------

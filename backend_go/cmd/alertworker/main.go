@@ -140,6 +140,27 @@ func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier,
 	}
 }
 
+// alertContext builds the channel-agnostic alert input. NULL text columns map
+// to empty strings. Unlike every other field, the service-reported text comes
+// from the alert row rather than the monitor's notification config: it is
+// per-alert data captured from the heartbeat that raised it, and empty for
+// down/recovery, where both columns are NULL.
+func alertContext(info sqlc.GetUserNotificationInfoRow, alert sqlc.AlertQueue) notify.AlertContext {
+	return notify.AlertContext{
+		MonitorName:      info.MonitorName,
+		Email:            info.Email,
+		NotifyEmail:      info.NotifyEmail,
+		DiscordUserID:    info.DiscordUserID.String,
+		DiscordChannelID: info.DiscordChannelID.String,
+		NotifyDiscord:    info.NotifyDiscord,
+		NotifySlack:      info.NotifySlack,
+		SlackChannelID:   info.SlackChannelID.String,
+		SlackBotToken:    info.SlackBotToken.String,
+		ServiceMessage:   alert.ServiceMessage.String,
+		ServiceStatus:    alert.ServiceStatus.String,
+	}
+}
+
 func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier, alert sqlc.AlertQueue) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -151,14 +172,7 @@ func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier,
 		return
 	}
 
-	ac := notify.NewAlertContext(info)
-
-	// Unlike every other AlertContext field, the service-reported text comes
-	// from the alert row rather than the monitor's notification config — it is
-	// per-alert data, captured from the heartbeat that raised it. Empty for
-	// down/recovery, where both columns are NULL.
-	ac.ServiceMessage = alert.ServiceMessage.String
-	ac.ServiceStatus = alert.ServiceStatus.String
+	ac := alertContext(info, alert)
 
 	// Build set of channels already sent on prior attempts so we don't
 	// re-send to them (prevents duplicate notifications on retry).

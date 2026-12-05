@@ -9,8 +9,9 @@ import (
 )
 
 // AlertContext holds all the information needed to dispatch alerts across
-// multiple notification channels. Handlers populate it from the DB query
-// result (GetUserNotificationInfo) and pass it to NotificationService.
+// multiple notification channels. The alertworker builds it from the
+// GetUserNotificationInfo row plus the alert row and passes it to
+// NotificationService.
 type AlertContext struct {
 	MonitorName      string
 	Email            string
@@ -25,41 +26,9 @@ type AlertContext struct {
 	// ServiceMessage and ServiceStatus carry text the monitored service reported
 	// on its own heartbeat. Set only for custom alerts, and only one of the two
 	// is guaranteed non-empty. Unlike every other field here they come from the
-	// alert row, not from GetUserNotificationInfo, so NewAlertContext leaves
-	// them empty and the caller fills them in.
+	// alert row, not from GetUserNotificationInfo.
 	ServiceMessage string
 	ServiceStatus  string
-}
-
-// NotificationInfoLike abstracts the sqlc.GetUserNotificationInfoRow type so
-// the notify package doesn't import sqlc. Both pgtype.Text fields expose a
-// String field that is empty when the column is NULL.
-type NotificationInfoLike interface {
-	GetMonitorName() string
-	GetEmail() string
-	GetNotifyEmail() bool
-	GetNotifyDiscord() bool
-	GetDiscordChannelID() string
-	GetDiscordUserID() string
-	GetNotifySlack() bool
-	GetSlackChannelID() string
-	GetSlackBotToken() string
-}
-
-// NewAlertContext builds an AlertContext from the DB notification info row.
-// Centralises the conversion so callers don't repeat the field mapping.
-func NewAlertContext(info NotificationInfoLike) AlertContext {
-	return AlertContext{
-		MonitorName:      info.GetMonitorName(),
-		Email:            info.GetEmail(),
-		NotifyEmail:      info.GetNotifyEmail(),
-		DiscordUserID:    info.GetDiscordUserID(),
-		DiscordChannelID: info.GetDiscordChannelID(),
-		NotifyDiscord:    info.GetNotifyDiscord(),
-		NotifySlack:      info.GetNotifySlack(),
-		SlackChannelID:   info.GetSlackChannelID(),
-		SlackBotToken:    info.GetSlackBotToken(),
-	}
 }
 
 // channelAlerter dispatches alerts via a specific notification channel.

@@ -122,16 +122,15 @@ func TestGetUserNotificationInfo_JoinsAllChannels(t *testing.T) {
 
 	info, err := q.GetUserNotificationInfo(ctx, m.ID)
 	require.NoError(t, err)
-	// Exercise the notify.NotificationInfoLike accessors.
-	assert.Equal(t, "full", info.GetMonitorName())
-	assert.Equal(t, "notify-alice@example.com", info.GetEmail())
-	assert.True(t, info.GetNotifyEmail())
-	assert.True(t, info.GetNotifyDiscord())
-	assert.Equal(t, "123456789012345678", info.GetDiscordChannelID())
-	assert.Equal(t, "123456789", info.GetDiscordUserID())
-	assert.True(t, info.GetNotifySlack())
-	assert.Equal(t, "C01234567", info.GetSlackChannelID())
-	assert.Equal(t, "enc-bot", info.GetSlackBotToken(), "token of the monitor's workspace, not another one")
+	assert.Equal(t, "full", info.MonitorName)
+	assert.Equal(t, "notify-alice@example.com", info.Email)
+	assert.True(t, info.NotifyEmail)
+	assert.True(t, info.NotifyDiscord)
+	assert.Equal(t, "123456789012345678", info.DiscordChannelID.String)
+	assert.Equal(t, "123456789", info.DiscordUserID.String)
+	assert.True(t, info.NotifySlack)
+	assert.Equal(t, "C01234567", info.SlackChannelID.String)
+	assert.Equal(t, "enc-bot", info.SlackBotToken.String, "token of the monitor's workspace, not another one")
 }
 
 func TestGetUserNotificationInfo_MissingOptionalJoins(t *testing.T) {
@@ -142,14 +141,14 @@ func TestGetUserNotificationInfo_MissingOptionalJoins(t *testing.T) {
 
 	info, err := q.GetUserNotificationInfo(ctx, m.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "minimal", info.GetMonitorName())
+	assert.Equal(t, "minimal", info.MonitorName)
 	assert.False(t, info.DiscordUserID.Valid)
 	assert.False(t, info.SlackBotToken.Valid)
 	assert.False(t, info.DiscordChannelID.Valid)
-	assert.Equal(t, "", info.GetDiscordUserID())
-	assert.Equal(t, "", info.GetSlackBotToken())
-	assert.Equal(t, "", info.GetSlackChannelID())
-	assert.Equal(t, "", info.GetDiscordChannelID())
+	assert.Equal(t, "", info.DiscordUserID.String)
+	assert.Equal(t, "", info.SlackBotToken.String)
+	assert.Equal(t, "", info.SlackChannelID.String)
+	assert.Equal(t, "", info.DiscordChannelID.String)
 
 	_, err = q.GetUserNotificationInfo(ctx, uuid.New())
 	assert.ErrorIs(t, err, pgx.ErrNoRows)
@@ -183,7 +182,7 @@ func TestSlackWorkspaceJoin_DoesNotLeakAcrossUsers(t *testing.T) {
 	upsertSlack(t, q, sqlc.UpsertSlackInstallationParams{UserID: alice.ID, TeamID: "TSHARED", TeamName: "Alice WS", BotToken: "alice-bot"})
 	info, err = q.GetUserNotificationInfo(ctx, m.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "alice-bot", info.GetSlackBotToken())
+	assert.Equal(t, "alice-bot", info.SlackBotToken.String)
 
 	byName, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "name", UserID: alice.ID, PageLimit: 10})
 	require.NoError(t, err)

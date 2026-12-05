@@ -80,65 +80,6 @@ func (m *mockSMTPAlerter) SendCustomAlert(_ context.Context, monitorName, toEmai
 	return m.customErr
 }
 
-// mockNotificationInfo implements NotificationInfoLike for testing NewAlertContext.
-type mockNotificationInfo struct {
-	monitorName      string
-	email            string
-	notifyEmail      bool
-	notifyDiscord    bool
-	discordChannelID string
-	discordUserID    string
-	notifySlack      bool
-	slackChannelID   string
-	slackBotToken    string
-}
-
-func (m mockNotificationInfo) GetMonitorName() string      { return m.monitorName }
-func (m mockNotificationInfo) GetEmail() string            { return m.email }
-func (m mockNotificationInfo) GetNotifyEmail() bool        { return m.notifyEmail }
-func (m mockNotificationInfo) GetNotifyDiscord() bool      { return m.notifyDiscord }
-func (m mockNotificationInfo) GetDiscordChannelID() string { return m.discordChannelID }
-func (m mockNotificationInfo) GetDiscordUserID() string    { return m.discordUserID }
-func (m mockNotificationInfo) GetNotifySlack() bool        { return m.notifySlack }
-func (m mockNotificationInfo) GetSlackChannelID() string   { return m.slackChannelID }
-func (m mockNotificationInfo) GetSlackBotToken() string    { return m.slackBotToken }
-
-func TestNewAlertContext(t *testing.T) {
-	t.Run("all fields populated", func(t *testing.T) {
-		info := mockNotificationInfo{
-			monitorName:      "prod-api",
-			email:            "user@example.com",
-			notifyEmail:      true,
-			notifyDiscord:    true,
-			discordChannelID: "123456789012345678",
-			discordUserID:    "987654321098765432",
-		}
-		ac := NewAlertContext(info)
-
-		assert.Equal(t, "prod-api", ac.MonitorName)
-		assert.Equal(t, "user@example.com", ac.Email)
-		assert.True(t, ac.NotifyEmail)
-		assert.True(t, ac.NotifyDiscord)
-		assert.Equal(t, "123456789012345678", ac.DiscordChannelID)
-		assert.Equal(t, "987654321098765432", ac.DiscordUserID)
-	})
-
-	t.Run("NULL discord fields map to empty strings", func(t *testing.T) {
-		info := mockNotificationInfo{
-			monitorName: "my-monitor",
-			email:       "user@example.com",
-			notifyEmail: true,
-			// discordChannelID and discordUserID are zero-value (empty string),
-			// simulating NULL pgtype.Text with Valid=false.
-		}
-		ac := NewAlertContext(info)
-
-		assert.Equal(t, "", ac.DiscordUserID)
-		assert.Equal(t, "", ac.DiscordChannelID)
-		assert.False(t, ac.NotifyDiscord)
-	})
-}
-
 // newTestDiscordAlerter creates a DiscordAlerter pointed at a test server.
 func newTestDiscordAlerter(serverURL string) *DiscordAlerter {
 	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
@@ -513,22 +454,6 @@ func TestNotificationService_SlackError_DoesNotBlockOthers(t *testing.T) {
 
 	assert.Error(t, err, "should return error when Slack fails")
 	assert.Len(t, smtp.downCalls, 1, "SMTP should still be called even if Slack fails")
-}
-
-func TestNewAlertContext_SlackFields(t *testing.T) {
-	info := mockNotificationInfo{
-		monitorName:    "prod-api",
-		email:          "user@example.com",
-		notifyEmail:    true,
-		notifySlack:    true,
-		slackChannelID: "C01234ABCDE",
-		slackBotToken:  "encrypted-token",
-	}
-	ac := NewAlertContext(info)
-
-	assert.True(t, ac.NotifySlack)
-	assert.Equal(t, "C01234ABCDE", ac.SlackChannelID)
-	assert.Equal(t, "encrypted-token", ac.SlackBotToken)
 }
 
 // --- Custom (service-reported) alert tests ---
