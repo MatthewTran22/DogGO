@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -25,17 +26,20 @@ import (
 
 // mockDiscordQuerier is a test double for DiscordQuerier.
 type mockDiscordQuerier struct {
-	tokens               sqlc.GetDiscordTokensRow
-	tokensErr            error
-	GetDiscordTokensFunc func(ctx context.Context, uid uuid.UUID) (sqlc.GetDiscordTokensRow, error)
-	mu                   sync.Mutex
-	updatedArgs          *sqlc.UpdateProviderTokensParams
-	updateErr            error
+	tokens        sqlc.GetProviderTokensRow
+	tokensErr     error
+	getTokensFunc func(ctx context.Context, uid uuid.UUID) (sqlc.GetProviderTokensRow, error)
+	mu            sync.Mutex
+	updatedArgs   *sqlc.UpdateProviderTokensParams
+	updateErr     error
 }
 
-func (m *mockDiscordQuerier) GetDiscordTokens(ctx context.Context, uid uuid.UUID) (sqlc.GetDiscordTokensRow, error) {
-	if m.GetDiscordTokensFunc != nil {
-		return m.GetDiscordTokensFunc(ctx, uid)
+func (m *mockDiscordQuerier) GetProviderTokens(ctx context.Context, arg sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error) {
+	if arg.Provider != "discord" {
+		return sqlc.GetProviderTokensRow{}, fmt.Errorf("unexpected provider %q", arg.Provider)
+	}
+	if m.getTokensFunc != nil {
+		return m.getTokensFunc(ctx, arg.UserID)
 	}
 	return m.tokens, m.tokensErr
 }
@@ -140,7 +144,7 @@ func TestDiscordHandler_ListChannels_Success(t *testing.T) {
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetDiscordTokensRow{
+			tokens: sqlc.GetProviderTokensRow{
 				AccessToken:  pgtype.Text{String: encryptToken(t, "user-access-token"), Valid: true},
 				RefreshToken: pgtype.Text{String: encryptToken(t, "user-refresh-token"), Valid: true},
 			},
@@ -242,7 +246,7 @@ func TestDiscordHandler_ListChannels_ExpiredToken_RefreshSuccess(t *testing.T) {
 
 	uid := uuid.New()
 	mock := &mockDiscordQuerier{
-		tokens: sqlc.GetDiscordTokensRow{
+		tokens: sqlc.GetProviderTokensRow{
 			AccessToken:  pgtype.Text{String: encryptToken(t, "user-access-token"), Valid: true},
 			RefreshToken: pgtype.Text{String: encryptToken(t, "user-refresh-token"), Valid: true},
 		},
@@ -296,7 +300,7 @@ func TestDiscordHandler_ListChannels_ExpiredToken_RefreshFails(t *testing.T) {
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetDiscordTokensRow{
+			tokens: sqlc.GetProviderTokensRow{
 				AccessToken:  pgtype.Text{String: encryptToken(t, "expired-token"), Valid: true},
 				RefreshToken: pgtype.Text{String: encryptToken(t, "bad-refresh"), Valid: true},
 			},
@@ -325,7 +329,7 @@ func TestDiscordHandler_ListChannels_EmptyGuilds(t *testing.T) {
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetDiscordTokensRow{
+			tokens: sqlc.GetProviderTokensRow{
 				AccessToken:  pgtype.Text{String: encryptToken(t, "token"), Valid: true},
 				RefreshToken: pgtype.Text{String: encryptToken(t, "refresh"), Valid: true},
 			},
@@ -371,7 +375,7 @@ func TestDiscordHandler_ListChannels_BotAPIError(t *testing.T) {
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetDiscordTokensRow{
+			tokens: sqlc.GetProviderTokensRow{
 				AccessToken:  pgtype.Text{String: encryptToken(t, "token"), Valid: true},
 				RefreshToken: pgtype.Text{String: encryptToken(t, "refresh"), Valid: true},
 			},
@@ -412,7 +416,7 @@ func TestDiscordHandler_ListChannels_MultipleGuilds_Intersection(t *testing.T) {
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetDiscordTokensRow{
+			tokens: sqlc.GetProviderTokensRow{
 				AccessToken:  pgtype.Text{String: encryptToken(t, "token"), Valid: true},
 				RefreshToken: pgtype.Text{String: encryptToken(t, "refresh"), Valid: true},
 			},
@@ -465,7 +469,7 @@ func TestDiscordHandler_ListChannels_CacheHit(t *testing.T) {
 
 	uid := uuid.New()
 	mock := &mockDiscordQuerier{
-		tokens: sqlc.GetDiscordTokensRow{
+		tokens: sqlc.GetProviderTokensRow{
 			AccessToken:  pgtype.Text{String: encryptToken(t, "token"), Valid: true},
 			RefreshToken: pgtype.Text{String: encryptToken(t, "refresh"), Valid: true},
 		},
@@ -587,7 +591,7 @@ func TestDiscordHandler_ListChannels_RefreshSuccess_StoreFails(t *testing.T) {
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetDiscordTokensRow{
+			tokens: sqlc.GetProviderTokensRow{
 				AccessToken:  pgtype.Text{String: encryptToken(t, "user-access-token"), Valid: true},
 				RefreshToken: pgtype.Text{String: encryptToken(t, "user-refresh-token"), Valid: true},
 			},
@@ -654,7 +658,7 @@ func TestDiscordHandler_ListChannels_ConcurrentRefresh_Coalesced(t *testing.T) {
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetDiscordTokensRow{
+			tokens: sqlc.GetProviderTokensRow{
 				AccessToken:  pgtype.Text{String: encryptToken(t, "expired-token"), Valid: true},
 				RefreshToken: pgtype.Text{String: encryptToken(t, "refresh-token"), Valid: true},
 			},
@@ -733,7 +737,7 @@ func TestDiscordHandler_ListChannels_ConcurrentRefresh_DifferentUsers_Independen
 	dhttp.SetBaseURL(api.URL)
 	client := notify.NewDiscordClient(dhttp)
 
-	tokensByUser := map[uuid.UUID]sqlc.GetDiscordTokensRow{
+	tokensByUser := map[uuid.UUID]sqlc.GetProviderTokensRow{
 		uidA: {
 			AccessToken:  pgtype.Text{String: encryptToken(t, "expired-a"), Valid: true},
 			RefreshToken: pgtype.Text{String: encryptToken(t, "refresh-a"), Valid: true},
@@ -746,10 +750,10 @@ func TestDiscordHandler_ListChannels_ConcurrentRefresh_DifferentUsers_Independen
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			GetDiscordTokensFunc: func(_ context.Context, uid uuid.UUID) (sqlc.GetDiscordTokensRow, error) {
+			getTokensFunc: func(_ context.Context, uid uuid.UUID) (sqlc.GetProviderTokensRow, error) {
 				row, ok := tokensByUser[uid]
 				if !ok {
-					return sqlc.GetDiscordTokensRow{}, pgx.ErrNoRows
+					return sqlc.GetProviderTokensRow{}, pgx.ErrNoRows
 				}
 				return row, nil
 			},
@@ -817,7 +821,7 @@ func TestDiscordHandler_ListChannels_ConcurrentRefresh_LeaderFails_AllGet403(t *
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetDiscordTokensRow{
+			tokens: sqlc.GetProviderTokensRow{
 				AccessToken:  pgtype.Text{String: encryptToken(t, "expired-token"), Valid: true},
 				RefreshToken: pgtype.Text{String: encryptToken(t, "refresh-token"), Valid: true},
 			},
@@ -931,7 +935,7 @@ func TestDiscordHandler_ListChannels_TwoUserCacheIsolation(t *testing.T) {
 	client := notify.NewDiscordClient(dhttp)
 
 	// Per-user tokens: mock returns different tokens based on user ID.
-	tokensByUser := map[uuid.UUID]sqlc.GetDiscordTokensRow{
+	tokensByUser := map[uuid.UUID]sqlc.GetProviderTokensRow{
 		uidA: {
 			AccessToken:  pgtype.Text{String: encryptToken(t, "token-a"), Valid: true},
 			RefreshToken: pgtype.Text{String: encryptToken(t, "refresh-a"), Valid: true},
@@ -942,10 +946,10 @@ func TestDiscordHandler_ListChannels_TwoUserCacheIsolation(t *testing.T) {
 		},
 	}
 	mock := &mockDiscordQuerier{
-		GetDiscordTokensFunc: func(_ context.Context, uid uuid.UUID) (sqlc.GetDiscordTokensRow, error) {
+		getTokensFunc: func(_ context.Context, uid uuid.UUID) (sqlc.GetProviderTokensRow, error) {
 			row, ok := tokensByUser[uid]
 			if !ok {
-				return sqlc.GetDiscordTokensRow{}, pgx.ErrNoRows
+				return sqlc.GetProviderTokensRow{}, pgx.ErrNoRows
 			}
 			return row, nil
 		},
@@ -1012,7 +1016,7 @@ func TestDiscordHandler_ListChannels_CacheExpiration_RefetchesGuilds(t *testing.
 
 	uid := uuid.New()
 	mock := &mockDiscordQuerier{
-		tokens: sqlc.GetDiscordTokensRow{
+		tokens: sqlc.GetProviderTokensRow{
 			AccessToken:  pgtype.Text{String: encryptToken(t, "token"), Valid: true},
 			RefreshToken: pgtype.Text{String: encryptToken(t, "refresh"), Valid: true},
 		},
@@ -1071,7 +1075,7 @@ func TestDiscordHandler_ListChannels_ExpiredToken_NoRefreshToken(t *testing.T) {
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetDiscordTokensRow{
+			tokens: sqlc.GetProviderTokensRow{
 				// Valid access token but no refresh token.
 				AccessToken:  pgtype.Text{String: encryptToken(t, "expired-token"), Valid: true},
 				RefreshToken: pgtype.Text{Valid: false},
@@ -1098,7 +1102,7 @@ func TestDiscordHandler_ListChannels_DecryptionFailure_Returns500(t *testing.T) 
 	h := &DiscordHandler{
 		Client: client,
 		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetDiscordTokensRow{
+			tokens: sqlc.GetProviderTokensRow{
 				AccessToken:  pgtype.Text{String: "not-valid-ciphertext", Valid: true},
 				RefreshToken: pgtype.Text{String: "also-garbage", Valid: true},
 			},

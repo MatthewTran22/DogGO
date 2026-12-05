@@ -472,13 +472,9 @@ func storeOAuthTokens(ctx context.Context, pool *pgxpool.Pool, discord *handlers
 				log.Printf("failed to store discord tokens for user %s: %v", uid, err)
 			}
 		}
-	case "github":
-		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, "github", gothUser.AccessToken); err != nil {
-			log.Printf("failed to store github tokens for user %s: %v", uid, err)
-		}
-	case "google":
-		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, "google", gothUser.AccessToken); err != nil {
-			log.Printf("failed to store google tokens for user %s: %v", uid, err)
+	case "github", "google":
+		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, gothUser.Provider, gothUser.AccessToken, ""); err != nil {
+			log.Printf("failed to store %s tokens for user %s: %v", gothUser.Provider, uid, err)
 		}
 	}
 }

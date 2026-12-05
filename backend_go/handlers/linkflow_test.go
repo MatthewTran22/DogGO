@@ -191,7 +191,7 @@ func TestStoreProviderTokens_Encrypts(t *testing.T) {
 	uid := uuid.New()
 	upd := &fakeTokenUpdater{}
 
-	err := StoreProviderTokens(context.Background(), upd, uid, "github", "plaintext-token")
+	err := StoreProviderTokens(context.Background(), upd, uid, "github", "plaintext-token", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -220,11 +220,30 @@ func TestStoreProviderTokens_Encrypts(t *testing.T) {
 	}
 }
 
+func TestStoreProviderTokens_EncryptsRefreshToken(t *testing.T) {
+	upd := &fakeTokenUpdater{}
+
+	err := StoreProviderTokens(context.Background(), upd, uuid.New(), "discord", "access", "refresh")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !upd.got.RefreshToken.Valid {
+		t.Fatal("RefreshToken should be stored when provided")
+	}
+	plain, err := encrypt.DecryptNoTTL(upd.got.RefreshToken.String)
+	if err != nil {
+		t.Fatalf("decrypt stored refresh token: %v", err)
+	}
+	if string(plain) != "refresh" {
+		t.Errorf("decrypted refresh: want %q, got %q", "refresh", string(plain))
+	}
+}
+
 func TestStoreProviderTokens_DBError(t *testing.T) {
 	sentinel := errors.New("db down")
 	upd := &fakeTokenUpdater{err: sentinel}
 
-	err := StoreProviderTokens(context.Background(), upd, uuid.New(), "github", "tok")
+	err := StoreProviderTokens(context.Background(), upd, uuid.New(), "github", "tok", "")
 	if !errors.Is(err, sentinel) {
 		t.Errorf("want sentinel error, got %v", err)
 	}

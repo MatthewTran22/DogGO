@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/sync/singleflight"
 
 	"watchemgo/db/sqlc"
@@ -24,7 +23,7 @@ var errNoDiscordTokens = errors.New("no discord tokens stored")
 
 // DiscordQuerier defines the database methods used by DiscordHandler.
 type DiscordQuerier interface {
-	GetDiscordTokens(ctx context.Context, userID uuid.UUID) (sqlc.GetDiscordTokensRow, error)
+	GetProviderTokens(ctx context.Context, arg sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error)
 	UpdateProviderTokens(ctx context.Context, arg sqlc.UpdateProviderTokensParams) error
 }
 
@@ -197,7 +196,7 @@ func (h *DiscordHandler) loadTokens(ctx context.Context, uid uuid.UUID) (accessT
 		return "", "", errNoDiscordTokens
 	}
 
-	tokens, err := h.Queries.GetDiscordTokens(ctx, uid)
+	tokens, err := h.Queries.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: uid, Provider: "discord"})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", errNoDiscordTokens
 	}
@@ -253,21 +252,7 @@ func (h *DiscordHandler) StoreTokens(ctx context.Context, uid uuid.UUID, accessT
 		return errors.New("no queries configured")
 	}
 
-	encAccess, err := encrypt.Encrypt([]byte(accessToken))
-	if err != nil {
-		return err
-	}
-	encRefresh, err := encrypt.Encrypt([]byte(refreshToken))
-	if err != nil {
-		return err
-	}
-
-	return h.Queries.UpdateProviderTokens(ctx, sqlc.UpdateProviderTokensParams{
-		UserID:       uid,
-		Provider:     "discord",
-		AccessToken:  pgtype.Text{String: encAccess, Valid: true},
-		RefreshToken: pgtype.Text{String: encRefresh, Valid: true},
-	})
+	return StoreProviderTokens(ctx, h.Queries, uid, "discord", accessToken, refreshToken)
 }
 
 // intersectGuilds returns only the bot guild/channel entries where the user
