@@ -250,6 +250,34 @@ func TestConnect_DefaultsAndDBMaxConns(t *testing.T) {
 	}
 }
 
+func TestPoolConfig_DurabilitySettings(t *testing.T) {
+	cfg, err := poolConfig("postgres://u:p@db.example.invalid:5432/app?sslmode=disable")
+	require.NoError(t, err)
+	assert.Equal(t, 3*time.Second, cfg.ConnConfig.ConnectTimeout)
+	assert.Equal(t, 2*time.Second, cfg.PingTimeout)
+	assert.NotNil(t, cfg.ConnConfig.DialFunc)
+}
+
+func TestPoolConfig_URLConnectTimeoutWins(t *testing.T) {
+	cfg, err := poolConfig("postgres://u:p@db.example.invalid:5432/app?sslmode=disable&connect_timeout=7")
+	require.NoError(t, err)
+	assert.Equal(t, 7*time.Second, cfg.ConnConfig.ConnectTimeout)
+}
+
+func TestPoolConfig_ConnectTimeoutBoundsAnUnreachableHost(t *testing.T) {
+	// 192.0.2.0/24 (TEST-NET-1) is reserved and never routed: the connect
+	// attempt hangs until our timeout instead of the OS's minutes.
+	cfg, err := poolConfig("postgres://u:p@192.0.2.1:5432/app?sslmode=disable&connect_timeout=1")
+	require.NoError(t, err)
+	start := time.Now()
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	require.NoError(t, err)
+	defer pool.Close()
+	err = pool.Ping(context.Background())
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
 // ---------------------------------------------------------------------------
 // WaitForReady
 // ---------------------------------------------------------------------------

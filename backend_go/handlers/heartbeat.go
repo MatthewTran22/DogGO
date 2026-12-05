@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"watchemgo/db/sqlc"
@@ -22,7 +23,15 @@ import (
 const (
 	recoveryHeartbeatRetryLimit     = 5
 	recoveryHeartbeatRetryBaseDelay = 25 * time.Millisecond
+	// Pause before the one retry of a request that never reached the database.
+	unsentRetryDelay = 100 * time.Millisecond
 )
+
+// heartbeatDBTimeout bounds all database work for one heartbeat, retries
+// included, well inside nginx's 10 s proxy timeout. Without it a hung
+// database held a pool connection per request until every endpoint queued.
+// A var so tests can shorten it.
+var heartbeatDBTimeout = 3 * time.Second
 
 // maxServiceFieldBytes caps each service-reported field. Matches Discord's
 // 2000-character message limit, since the text is interpolated verbatim into
@@ -81,9 +90,16 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	row, err := h.recordHeartbeatWithRecoveryRetry(r.Context(), apiKey, heartbeatAt)
+	ctx, cancel := context.WithTimeout(r.Context(), heartbeatDBTimeout)
+	defer cancel()
+	row, err := h.recordHeartbeatWithRecoveryRetry(ctx, apiKey, heartbeatAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "monitor not found", http.StatusNotFound)
+		return
+	}
+	if isDBUnavailable(err) {
+		log.Printf("heartbeat: database unavailable: %v", err)
+		writeDBUnavailable(w)
 		return
 	}
 	if err != nil {
@@ -115,7 +131,7 @@ func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context,
 		ApiKey:      apiKey,
 		HeartbeatAt: heartbeatAt,
 	}
-	row, err := h.Queries.RecordHeartbeat(ctx, params)
+	row, err := h.recordOnce(ctx, params)
 	if err == nil || errors.Is(err, pgx.ErrNoRows) {
 		return row, err
 	}
@@ -146,7 +162,7 @@ func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context,
 			return sqlc.RecordHeartbeatRow{}, ctx.Err()
 		}
 
-		row, err = h.Queries.RecordHeartbeat(ctx, params)
+		row, err = h.recordOnce(ctx, params)
 		if err == nil || errors.Is(err, pgx.ErrNoRows) {
 			return row, err
 		}
@@ -159,6 +175,23 @@ func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context,
 	}
 
 	return sqlc.RecordHeartbeatRow{}, err
+}
+
+// recordOnce runs RecordHeartbeat, retrying once when the request provably
+// never reached PostgreSQL (pgconn.SafeToRetry: e.g. a pooled connection that
+// died while idle, or a refused connect). Those can't have committed, so the
+// retry cannot double-apply; anything else is returned unchanged.
+func (h *HeartbeatHandler) recordOnce(ctx context.Context, params sqlc.RecordHeartbeatParams) (sqlc.RecordHeartbeatRow, error) {
+	row, err := h.Queries.RecordHeartbeat(ctx, params)
+	if err == nil || !pgconn.SafeToRetry(err) {
+		return row, err
+	}
+	select {
+	case <-time.After(unsentRetryDelay):
+	case <-ctx.Done():
+		return sqlc.RecordHeartbeatRow{}, err
+	}
+	return h.Queries.RecordHeartbeat(ctx, params)
 }
 
 // recordServiceMessage writes the 'custom' event row and its alert as one

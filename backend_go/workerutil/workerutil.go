@@ -54,6 +54,9 @@ func Run(cfg Config) {
 		pollInterval = d
 	}
 
+	if err := db.WaitForConnection(context.Background(), databaseURL); err != nil {
+		log.Fatal(err)
+	}
 	pool, err := db.Connect(context.Background(), databaseURL)
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)

@@ -29,6 +29,9 @@
 - `RecordHeartbeat` atomically locks the monitor, updates the heartbeat, and enqueues recovery when `previous_status == "down"`.
 - Every attempt reuses the request timestamp, preventing jitter and retry drift. Failed recoveries retry five times; other heartbeat errors do not retry.
 - Enqueue failure rolls back the heartbeat. Row locking ensures concurrent recoveries enqueue once.
+- **Database trouble returns 503, not 500.** All database work for one heartbeat (retries included) is bounded by `heartbeatDBTimeout` (3 s, inside nginx's 10 s), so a hung database can't hold a pool connection per request until every endpoint queues. `db.IsUnavailable` classifies outages (time limit, never-sent/refused, network errors, SQLSTATE class 08, 57P01/02/03, 53300) → `503` + `Retry-After: 5`; anything else (SQL bugs, constraint errors) stays 500. A request that provably never reached Postgres (`pgconn.SafeToRetry`) is retried once after 100 ms; errors that may have reached it are not re-run blindly.
+- **Durable connections (`db.poolConfig`):** connect timeout 3 s unless the URL sets `connect_timeout`, pgx ping timeout 2 s (pgx already pings connections idle >1 s before handing them out), TCP keepalive 10 s idle / 5 s interval / 3 probes (~25 s to drop a dead in-use connection).
+- **Patient startup:** the API (before migrations) and both workers call `db.WaitForConnection`, which retries outages with 1 s → 10 s backoff and logs every 30 s instead of exiting into a Docker restart loop. Errors waiting can't fix (wrong password, missing database, bad URL) still fail immediately.
 
 ## Unified Monitor Pages
 - `/monitor/{id}` uses the stable `monitors.id` primary UUID for both owner analytics and optional public viewing; there is no separate public token.

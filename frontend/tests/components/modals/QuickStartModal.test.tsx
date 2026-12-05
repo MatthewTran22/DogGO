@@ -6,11 +6,32 @@ import { CURL_CRON_SAMPLE, SAMPLES, type Lang } from '@/components/modals/quickS
 const LANGUAGES: Lang[] = ['curl', 'python', 'node', 'go', 'java']
 const AUTOMATION_MARKERS: Partial<Record<Lang, string>> = {
   python: 'time.sleep(INTERVAL_SECONDS)',
-  node: 'setTimeout(sendHeartbeat, INTERVAL_SECONDS * 1000)',
+  node: 'setTimeout(run, INTERVAL_SECONDS * 1000)',
   go: 'time.Sleep(interval)',
   java: 'scheduleWithFixedDelay',
 }
 const AUTOMATED_LANGUAGES: Lang[] = ['python', 'node', 'go', 'java']
+
+// The docs' retry policy (Errors → Retrying): up to 4 attempts, 1 → 2 → 4 s
+// backoff, retry only temporary failures, honour a longer Retry-After. The
+// samples are what people copy, so they must follow it.
+describe('heartbeat samples follow the retry policy', () => {
+  it.each(['python', 'node', 'go', 'java'] as Lang[])('%s retries temporary failures', (language) => {
+    const code = SAMPLES[language].map(([text]) => text).join('')
+    for (const status of ['408', '429', '500', '502', '503', '504']) expect(code).toContain(status)
+    expect(code).toContain('Retry-After')
+    expect(code).toMatch(/attempt < 4|range\(4\)/)
+    expect(code).toContain('after 4 attempts')
+  })
+
+  it('cURL samples use curl\'s own retries and timeout', () => {
+    const oneOff = SAMPLES.curl.map(([text]) => text).join('')
+    for (const command of [oneOff, CURL_CRON_SAMPLE]) {
+      expect(command).toContain('--retry 3 --retry-max-time 30 --max-time 10')
+      expect(command).toContain('-X POST')
+    }
+  })
+})
 
 describe('QuickStartModal', () => {
   it.each(LANGUAGES)('provides a heartbeat request for %s', (language) => {
