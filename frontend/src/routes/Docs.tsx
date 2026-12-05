@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useLocation } from 'react-router-dom'
 import HeartbeatDocs from './HeartbeatDocs'
+import MonitorQuickstart from './MonitorQuickstart'
 import DocsLayout from './DocsLayout'
 import styles from './Docs.module.css'
 
@@ -12,6 +13,7 @@ function Docs() {
   return (
     <DocsLayout>
       <h1>Documentation</h1>
+      <MonitorQuickstart />
       <HeartbeatDocs />
       <section id="error-codes" className={styles.topic}>
         <h2 className={styles.topicTitle}>Error handling</h2>

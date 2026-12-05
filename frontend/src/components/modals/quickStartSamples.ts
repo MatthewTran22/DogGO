@@ -233,14 +233,14 @@ public class Heartbeat {
 export const CURL_CRON_SAMPLE =
   '# Run every minute\n' +
   'HEARTBEAT_URL=https://doggo.ink/api/heartbeat\n' +
-  'WATCH_EM_GO_API_KEY=YOUR_API_KEY\n' +
-  '* * * * * curl -sX POST "$HEARTBEAT_URL" -H "Authorization: Bearer $WATCH_EM_GO_API_KEY"'
+  'DOGGO_API_KEY=YOUR_API_KEY\n' +
+  '* * * * * curl -sX POST "$HEARTBEAT_URL" -H "Authorization: Bearer $DOGGO_API_KEY"'
 
 export const CURL_CRON_TOKENS: Token[] = [
   ['# Run every minute\n', 'kw'],
   ['HEARTBEAT_URL='],
   ['https://doggo.ink/api/heartbeat', 'str'],
-  ['\nWATCH_EM_GO_API_KEY='],
+  ['\nDOGGO_API_KEY='],
   ['YOUR_API_KEY', 'key'],
   ['\n* * * * * '],
   ['curl', 'fn'],
@@ -251,5 +251,5 @@ export const CURL_CRON_TOKENS: Token[] = [
   [' '],
   ['-H', 'flag'],
   [' '],
-  ['"Authorization: Bearer $WATCH_EM_GO_API_KEY"', 'str'],
+  ['"Authorization: Bearer $DOGGO_API_KEY"', 'str'],
 ]
