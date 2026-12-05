@@ -3,3 +3,5 @@ Allow: /
 Disallow: /dashboard
 Disallow: /auth/
 Disallow: /api/
+
+Sitemap: https://doggo.ink/sitemap.xml

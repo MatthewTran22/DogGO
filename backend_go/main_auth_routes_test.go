@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/markbates/goth/gothic"
@@ -182,11 +183,16 @@ func TestReadinessHandler(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, map[string]string{"status": "ok"}, decodeJSON(t, w))
 
-	// Losing the leader's advisory-lock session drops readiness immediately.
+	// Losing the owner's advisory-lock session drops readiness well before the
+	// 15-second lease would. PostgreSQL releases the lock asynchronously after
+	// the session closes, so wait briefly instead of checking the same instant
+	// (checking immediately was flaky on CI).
 	m.Close()
-	w = httptest.NewRecorder()
-	ready(w, newRequest(http.MethodGet, "/health/ready"))
-	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.Eventually(t, func() bool {
+		w := httptest.NewRecorder()
+		ready(w, newRequest(http.MethodGet, "/health/ready"))
+		return w.Code == http.StatusServiceUnavailable
+	}, 2*time.Second, 10*time.Millisecond, "closing the owner must invalidate readiness before its 15-second lease expires")
 
 	// Database unreachable.
 	w = httptest.NewRecorder()

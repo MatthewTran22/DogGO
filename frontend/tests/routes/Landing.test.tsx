@@ -31,13 +31,15 @@ function renderAt(path: string) {
 }
 
 describe('Landing', () => {
-  it('renders nothing while the session check is in flight', () => {
+  it('renders the page straight away, before the session check finishes', () => {
+    // The page is prerendered at build time, so the first client render must
+    // show the same content for hydration to match.
     vi.spyOn(endpoints, 'getMe').mockReturnValue(new Promise(() => {}))
-    const { container } = renderAt('/')
-    expect(container).toBeEmptyDOMElement()
+    const { getByRole } = renderAt('/')
+    expect(getByRole('heading', { level: 1, name: /services stop running/i })).toBeInTheDocument()
   })
 
-  it('sends signed-in visitors to the dashboard without showing the page', async () => {
+  it('sends signed-in visitors to the dashboard', async () => {
     vi.spyOn(endpoints, 'getMe').mockResolvedValue(ME)
     const { findByTestId, queryByRole } = renderAt('/')
     expect(await findByTestId('dashboard')).toBeInTheDocument()
