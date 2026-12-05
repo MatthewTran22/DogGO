@@ -216,16 +216,9 @@ func (h *HeartbeatHandler) recordServiceMessage(monitorID uuid.UUID, svcMsg Serv
 }
 
 func (h *HeartbeatHandler) recordServiceMessageInTx(ctx context.Context, monitorID uuid.UUID, svcMsg ServiceMonitorMSG) error {
-	tx, err := h.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := writeServiceMessage(ctx, sqlc.New(tx), monitorID, svcMsg); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return WithTx(ctx, h.Pool, func(q *sqlc.Queries) error {
+		return writeServiceMessage(ctx, q, monitorID, svcMsg)
+	})
 }
 
 // writeServiceMessage inserts the 'custom' event and enqueues the 'custom'

@@ -30,6 +30,21 @@ type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
+// WithTx runs fn with a transaction-bound *sqlc.Queries and commits only if fn
+// returns nil; any error rolls back and is returned unchanged.
+func WithTx(ctx context.Context, db TxBeginner, fn func(*sqlc.Queries) error) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := fn(sqlc.New(tx)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // Querier defines the database methods used by ServerHandler.
 // *sqlc.Queries satisfies this interface.
 type Querier interface {
@@ -86,6 +101,20 @@ func pgtextPtr(t pgtype.Text) *string {
 		return &t.String
 	}
 	return nil
+}
+
+// nonEmpty reports whether an optional request field was sent with a value.
+func nonEmpty(p *string) bool {
+	return p != nil && *p != ""
+}
+
+// optText maps an optional request field to a nullable column: absent or
+// empty is NULL.
+func optText(p *string) pgtype.Text {
+	if p == nil {
+		return pgtype.Text{}
+	}
+	return nullableText(*p)
 }
 
 func gapStatus(status string, deadline, gap pgtype.Timestamptz) string {
@@ -169,30 +198,6 @@ func (req *serverRequest) hasChannel(name string) bool {
 	return false
 }
 
-// discordChannelPG returns a pgtype.Text for the discord_channel_id column.
-func (req *serverRequest) discordChannelPG() pgtype.Text {
-	if req.DiscordChannelID != nil && *req.DiscordChannelID != "" {
-		return pgtype.Text{String: *req.DiscordChannelID, Valid: true}
-	}
-	return pgtype.Text{}
-}
-
-// slackChannelPG returns a pgtype.Text for the slack_channel_id column.
-func (req *serverRequest) slackChannelPG() pgtype.Text {
-	if req.SlackChannelID != nil && *req.SlackChannelID != "" {
-		return pgtype.Text{String: *req.SlackChannelID, Valid: true}
-	}
-	return pgtype.Text{}
-}
-
-// slackWorkspacePG returns a pgtype.Text for the slack_workspace_id column.
-func (req *serverRequest) slackWorkspacePG() pgtype.Text {
-	if req.SlackWorkspaceID != nil && *req.SlackWorkspaceID != "" {
-		return pgtype.Text{String: *req.SlackWorkspaceID, Valid: true}
-	}
-	return pgtype.Text{}
-}
-
 // validate returns an error message if the request is invalid, or "" if valid.
 // maxNameLen is the maximum allowed length for a server name.
 const maxNameLen = 255
@@ -230,20 +235,20 @@ func (req *serverRequest) validate() string {
 	if req.GracePeriod < 1 || req.GracePeriod > maxGracePeriod {
 		return fmt.Sprintf("grace_period must be between 1 and %d", maxGracePeriod)
 	}
-	if req.DiscordChannelID != nil && *req.DiscordChannelID != "" && !discordSnowflakeRe.MatchString(*req.DiscordChannelID) {
+	if nonEmpty(req.DiscordChannelID) && !discordSnowflakeRe.MatchString(*req.DiscordChannelID) {
 		return "discord_channel_id must be a valid snowflake ID (17-21 digits)"
 	}
-	if req.SlackChannelID != nil && *req.SlackChannelID != "" && !notify.ValidSlackChannelID(*req.SlackChannelID) {
+	if nonEmpty(req.SlackChannelID) && !notify.ValidSlackChannelID(*req.SlackChannelID) {
 		return "slack_channel_id must be a valid Slack channel ID"
 	}
-	if req.SlackWorkspaceID != nil && *req.SlackWorkspaceID != "" && !slackWorkspaceIDRe.MatchString(*req.SlackWorkspaceID) {
+	if nonEmpty(req.SlackWorkspaceID) && !slackWorkspaceIDRe.MatchString(*req.SlackWorkspaceID) {
 		return "slack_workspace_id must be a valid Slack workspace ID"
 	}
 	if req.hasChannel("slack") {
-		if req.SlackWorkspaceID == nil || *req.SlackWorkspaceID == "" {
+		if !nonEmpty(req.SlackWorkspaceID) {
 			return "slack_workspace_id is required when Slack notifications are enabled"
 		}
-		if req.SlackChannelID == nil || *req.SlackChannelID == "" {
+		if !nonEmpty(req.SlackChannelID) {
 			return "slack_channel_id is required when Slack notifications are enabled"
 		}
 	}
@@ -357,22 +362,27 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 // createInTx wraps the limit check and monitor insert in a single transaction.
 // The FOR UPDATE on the user row serializes concurrent creates for the same user.
 func (h *ServerHandler) createInTx(ctx context.Context, uid uuid.UUID, req serverRequest) (sqlc.Monitor, bool, error) {
-	tx, err := h.Pool.Begin(ctx)
+	var monitor sqlc.Monitor
+	var limitHit bool
+	err := WithTx(ctx, h.Pool, func(q *sqlc.Queries) error {
+		var err error
+		monitor, limitHit, err = h.createMonitor(ctx, q, uid, req)
+		if err == nil && limitHit {
+			return errLimitHit // roll back; nothing was written
+		}
+		return err
+	})
+	if errors.Is(err, errLimitHit) {
+		return sqlc.Monitor{}, true, nil
+	}
 	if err != nil {
-		return sqlc.Monitor{}, false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	monitor, limitHit, err := h.createMonitor(ctx, sqlc.New(tx), uid, req)
-	if err != nil || limitHit {
-		return monitor, limitHit, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
 		return sqlc.Monitor{}, false, err
 	}
 	return monitor, false, nil
 }
+
+// errLimitHit rolls back createInTx when the user is at their monitor limit.
+var errLimitHit = errors.New("monitor limit reached")
 
 // createMonitor checks the monitor limit and inserts a new monitor.
 // It works with any Querier (real *sqlc.Queries or a mock).
@@ -397,10 +407,10 @@ func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.U
 		GracePeriod:      req.GracePeriod,
 		NotifyEmail:      req.hasChannel("email"),
 		NotifyDiscord:    req.hasChannel("discord"),
-		DiscordChannelID: req.discordChannelPG(),
+		DiscordChannelID: optText(req.DiscordChannelID),
 		NotifySlack:      req.hasChannel("slack"),
-		SlackChannelID:   req.slackChannelPG(),
-		SlackWorkspaceID: req.slackWorkspacePG(),
+		SlackChannelID:   optText(req.SlackChannelID),
+		SlackWorkspaceID: optText(req.SlackWorkspaceID),
 	})
 	if err != nil {
 		return sqlc.Monitor{}, false, err
@@ -529,10 +539,10 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		GracePeriod:      req.GracePeriod,
 		NotifyEmail:      req.hasChannel("email"),
 		NotifyDiscord:    req.hasChannel("discord"),
-		DiscordChannelID: req.discordChannelPG(),
+		DiscordChannelID: optText(req.DiscordChannelID),
 		NotifySlack:      req.hasChannel("slack"),
-		SlackChannelID:   req.slackChannelPG(),
-		SlackWorkspaceID: req.slackWorkspacePG(),
+		SlackChannelID:   optText(req.SlackChannelID),
+		SlackWorkspaceID: optText(req.SlackWorkspaceID),
 		UserID:           uid,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

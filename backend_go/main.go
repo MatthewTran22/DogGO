@@ -315,30 +315,21 @@ func (s *pgUserStore) FindUserByProvider(ctx context.Context, arg sqlc.FindUserB
 }
 
 func (s *pgUserStore) CreateUserTx(ctx context.Context, params sqlc.CreateUserParams, provider, providerID string) (sqlc.User, error) {
-	tx, err := s.pool.Begin(ctx)
+	var user sqlc.User
+	err := handlers.WithTx(ctx, s.pool, func(q *sqlc.Queries) error {
+		var err error
+		if user, err = q.CreateUser(ctx, params); err != nil {
+			return err
+		}
+		return q.LinkProvider(ctx, sqlc.LinkProviderParams{
+			UserID:     user.ID,
+			Provider:   provider,
+			ProviderID: providerID,
+		})
+	})
 	if err != nil {
 		return sqlc.User{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	q := sqlc.New(tx)
-	user, err := q.CreateUser(ctx, params)
-	if err != nil {
-		return sqlc.User{}, err
-	}
-
-	if err := q.LinkProvider(ctx, sqlc.LinkProviderParams{
-		UserID:     user.ID,
-		Provider:   provider,
-		ProviderID: providerID,
-	}); err != nil {
-		return sqlc.User{}, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return sqlc.User{}, err
-	}
-
 	return user, nil
 }
 

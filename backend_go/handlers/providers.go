@@ -296,17 +296,13 @@ func (h *ProviderHandler) unlink(ctx context.Context, arg sqlc.UnlinkProviderPar
 	if h.Pool == nil {
 		return lockedUnlink(ctx, h.Queries, arg)
 	}
-	tx, err := h.Pool.Begin(ctx)
+	var result pgconn.CommandTag
+	err := WithTx(ctx, h.Pool, func(q *sqlc.Queries) error {
+		var err error
+		result, err = lockedUnlink(ctx, q, arg)
+		return err
+	})
 	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	result, err := lockedUnlink(ctx, sqlc.New(tx), arg)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return pgconn.CommandTag{}, err
 	}
 	return result, nil

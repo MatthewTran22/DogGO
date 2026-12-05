@@ -524,9 +524,13 @@ func TestCreate_TxPath_LockFails(t *testing.T) {
 }
 
 func TestCreate_TxPath_LimitHit(t *testing.T) {
-	tx := &mockTx{queryRowFn: func(call int) pgx.Row {
-		return limitCheckRow(5, true, 5) // at limit
-	}}
+	committed := false
+	tx := &mockTx{
+		queryRowFn: func(call int) pgx.Row {
+			return limitCheckRow(5, true, 5) // at limit
+		},
+		commitFn: func() error { committed = true; return nil },
+	}
 	pool := &mockTxBeginner{
 		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
 	}
@@ -538,6 +542,7 @@ func TestCreate_TxPath_LimitHit(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Body.String(), "monitor limit reached")
+	assert.False(t, committed, "a limit hit must roll back, not commit")
 }
 
 func TestCreate_TxPath_BeginError(t *testing.T) {
