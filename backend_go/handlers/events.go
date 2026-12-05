@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"watchemgo/db/sqlc"
@@ -24,7 +22,7 @@ const (
 // MonitorEventsQuerier defines the database methods used by EventsHandler.
 // *sqlc.Queries satisfies this interface.
 type MonitorEventsQuerier interface {
-	GetMonitorPage(ctx context.Context, arg sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error)
+	monitorPageGetter
 	ListMonitorEvents(ctx context.Context, arg sqlc.ListMonitorEventsParams) ([]sqlc.ListMonitorEventsRow, error)
 }
 
@@ -33,10 +31,12 @@ type EventsHandler struct {
 	Queries MonitorEventsQuerier
 }
 
-type listEventsResponse struct {
-	Events       []sqlc.ListMonitorEventsRow `json:"events"`
-	NextBefore   *time.Time                  `json:"next_before"`
-	NextBeforeID *uuid.UUID                  `json:"next_before_id"`
+// eventsPage is one page of the event log. T is the full row for owners and
+// publicEvent for everyone else.
+type eventsPage[T any] struct {
+	Events       []T        `json:"events"`
+	NextBefore   *time.Time `json:"next_before"`
+	NextBeforeID *uuid.UUID `json:"next_before_id"`
 }
 
 // publicEvent is the non-owner projection of an event row. It deliberately has
@@ -46,12 +46,6 @@ type publicEvent struct {
 	ID         uuid.UUID `json:"id"`
 	EventType  string    `json:"event_type"`
 	OccurredAt time.Time `json:"occurred_at"`
-}
-
-type listPublicEventsResponse struct {
-	Events       []publicEvent `json:"events"`
-	NextBefore   *time.Time    `json:"next_before"`
-	NextBeforeID *uuid.UUID    `json:"next_before_id"`
 }
 
 // List handles GET /api/monitors/{id}/events.
@@ -64,29 +58,11 @@ type listPublicEventsResponse struct {
 // service_status) is owner-only: non-owners receive publicEvent rows without
 // those keys, and the query never returns 'custom' rows to them.
 func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-
-	mid, ok := publicMonitorID(w, r)
-	if !ok {
-		return
-	}
-	viewerID := optionalUserID(r)
-
 	// This explicit access lookup distinguishes an accessible monitor with no
 	// events from an inaccessible or nonexistent monitor. The event query below
 	// repeats the visibility predicate as defense in depth.
-	page, err := h.Queries.GetMonitorPage(r.Context(), sqlc.GetMonitorPageParams{
-		ViewerUserID: viewerID,
-		ID:           mid,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		http.Error(w, monitorNotFoundMessage, http.StatusNotFound)
-		return
-	}
-	if err != nil {
-		log.Printf("authorize monitor events: %v", err)
-		http.Error(w, "failed to list events", http.StatusInternalServerError)
+	page, mid, viewerID, ok := loadMonitorPage(w, r, h.Queries, "failed to list events")
+	if !ok {
 		return
 	}
 
@@ -156,7 +132,7 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if page.IsOwner.Valid && page.IsOwner.Bool {
-		WriteJSON(w, http.StatusOK, listEventsResponse{
+		WriteJSON(w, http.StatusOK, eventsPage[sqlc.ListMonitorEventsRow]{
 			Events:       rows,
 			NextBefore:   nextBefore,
 			NextBeforeID: nextBeforeID,
@@ -168,7 +144,7 @@ func (h *EventsHandler) List(w http.ResponseWriter, r *http.Request) {
 	for i, row := range rows {
 		public[i] = publicEvent{ID: row.ID, EventType: row.EventType, OccurredAt: row.OccurredAt}
 	}
-	WriteJSON(w, http.StatusOK, listPublicEventsResponse{
+	WriteJSON(w, http.StatusOK, eventsPage[publicEvent]{
 		Events:       public,
 		NextBefore:   nextBefore,
 		NextBeforeID: nextBeforeID,

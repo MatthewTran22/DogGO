@@ -11,7 +11,6 @@ import (
 	// zone except UTC.
 	_ "time/tzdata"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"watchemgo/db/sqlc"
@@ -26,7 +25,7 @@ const maxTimeZoneLen = 64
 // MonitorUptimeQuerier defines the database methods used by UptimeHandler.
 // *sqlc.Queries satisfies this interface.
 type MonitorUptimeQuerier interface {
-	GetMonitorPage(ctx context.Context, arg sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error)
+	monitorPageGetter
 	GetMonitorUptimeDays(ctx context.Context, arg sqlc.GetMonitorUptimeDaysParams) ([]sqlc.GetMonitorUptimeDaysRow, error)
 }
 
@@ -54,26 +53,12 @@ type uptimeResponse struct {
 // the monitor is public; private and missing monitors share a generic 404.
 // tz defaults to UTC and must be an IANA time zone name.
 func (h *UptimeHandler) Show(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-
-	mid, ok := publicMonitorID(w, r)
+	_, mid, viewerID, ok := loadMonitorPage(w, r, h.Queries, "failed to load uptime")
 	if !ok {
 		return
 	}
 	tz, ok := uptimeTimeZone(w, r)
 	if !ok {
-		return
-	}
-	viewerID := optionalUserID(r)
-
-	if _, err := h.Queries.GetMonitorPage(r.Context(), sqlc.GetMonitorPageParams{ViewerUserID: viewerID, ID: mid}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			http.Error(w, monitorNotFoundMessage, http.StatusNotFound)
-			return
-		}
-		log.Printf("authorize monitor uptime: %v", err)
-		http.Error(w, "failed to load uptime", http.StatusInternalServerError)
 		return
 	}
 

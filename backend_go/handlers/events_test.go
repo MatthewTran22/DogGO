@@ -54,9 +54,9 @@ func authedEventsRequest(t *testing.T, userID, monitorID uuid.UUID, query string
 	return req.WithContext(ctx)
 }
 
-func decodeListEvents(t *testing.T, body []byte) listEventsResponse {
+func decodeListEvents(t *testing.T, body []byte) eventsPage[sqlc.ListMonitorEventsRow] {
 	t.Helper()
-	var resp listEventsResponse
+	var resp eventsPage[sqlc.ListMonitorEventsRow]
 	require.NoError(t, json.Unmarshal(body, &resp))
 	return resp
 }
@@ -541,7 +541,7 @@ func TestEvents_List_NonOwnerStillGetsPaginationCursor(t *testing.T) {
 	(&EventsHandler{Queries: q}).List(w, req)
 
 	require.Equal(t, http.StatusOK, w.Code)
-	var resp listPublicEventsResponse
+	var resp eventsPage[publicEvent]
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Len(t, resp.Events, 2)
 	require.NotNil(t, resp.NextBefore)
