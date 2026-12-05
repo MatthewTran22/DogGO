@@ -557,70 +557,28 @@ func TestUpdateProfile_Success(t *testing.T) {
 	assert.Equal(t, "bob@example.com", got["email"])
 }
 
-func TestUpdateProfile_EmptyEmail(t *testing.T) {
+func TestUpdateProfile_ValidationErrors(t *testing.T) {
 	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
 
-	req := authReq(http.MethodPut, "/api/user", map[string]string{
-		"name":  "Bob",
-		"email": "",
-	})
-	rec := serve(h.UpdateProfile, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Contains(t, rec.Body.String(), "email is required")
-}
-
-func TestUpdateProfile_InvalidEmailFormat(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
-
-	cases := []struct {
-		name  string
-		email string
+	for _, tc := range []struct {
+		name, nameField, email, wantMsg string
 	}{
-		{"no at sign", "bobexample.com"},
-		{"no domain", "bob@"},
-		{"no local part", "@example.com"},
-		{"spaces", "bob @example.com"},
-	}
-
-	for _, tc := range cases {
+		{"empty email", "Bob", "", "email is required"},
+		{"email without at sign", "Bob", "bobexample.com", "invalid email format"},
+		{"email without domain", "Bob", "bob@", "invalid email format"},
+		{"email without local part", "Bob", "@example.com", "invalid email format"},
+		{"email with spaces", "Bob", "bob @example.com", "invalid email format"},
+		{"name too long", strings.Repeat("a", 101), "bob@example.com", "name exceeds maximum length"},
+		{"email too long", "Bob", strings.Repeat("a", 245) + "@example.com", "email exceeds maximum length"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := authReq(http.MethodPut, "/api/user", map[string]string{
-				"name":  "Bob",
-				"email": tc.email,
-			})
+			req := authReq(http.MethodPut, "/api/user", map[string]string{"name": tc.nameField, "email": tc.email})
 			rec := serve(h.UpdateProfile, req)
 
 			assert.Equal(t, http.StatusBadRequest, rec.Code)
-			assert.Contains(t, rec.Body.String(), "invalid email format")
+			assert.Contains(t, rec.Body.String(), tc.wantMsg)
 		})
 	}
-}
-
-func TestUpdateProfile_NameTooLong(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
-
-	req := authReq(http.MethodPut, "/api/user", map[string]string{
-		"name":  strings.Repeat("a", 101),
-		"email": "bob@example.com",
-	})
-	rec := serve(h.UpdateProfile, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Contains(t, rec.Body.String(), "name exceeds maximum length")
-}
-
-func TestUpdateProfile_EmailTooLong(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
-
-	req := authReq(http.MethodPut, "/api/user", map[string]string{
-		"name":  "Bob",
-		"email": strings.Repeat("a", 245) + "@example.com",
-	})
-	rec := serve(h.UpdateProfile, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Contains(t, rec.Body.String(), "email exceeds maximum length")
 }
 
 func TestUpdateProfile_Unauthenticated(t *testing.T) {

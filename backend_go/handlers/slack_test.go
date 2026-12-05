@@ -143,49 +143,31 @@ func TestSlackCallback_Success(t *testing.T) {
 	assert.Equal(t, "xoxb-test-token", string(decrypted))
 }
 
-func TestSlackCallback_MissingState(t *testing.T) {
-	h := &SlackHandler{Queries: &mockSlackQuerier{}}
-
-	req := authReq(http.MethodGet, "/api/slack/callback?code=test-code", nil)
-	rec := serve(h.Callback, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Contains(t, rec.Body.String(), "missing state")
-}
-
-func TestSlackCallback_InvalidState(t *testing.T) {
-	h := &SlackHandler{Queries: &mockSlackQuerier{}}
-
-	req := authReq(http.MethodGet, "/api/slack/callback?code=test-code&state=garbage", nil)
-	rec := serve(h.Callback, req)
-
-	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.Contains(t, rec.Body.String(), "invalid or expired state")
-}
-
-func TestSlackCallback_StateMismatch(t *testing.T) {
-	// Encrypt a different user's ID as the state token.
-	otherUID := uuid.New()
-	state, err := encrypt.Encrypt([]byte(otherUID.String()))
+// The callback rejects a missing, forged or other-user state, and a missing
+// code, before talking to Slack.
+func TestSlackCallback_RejectsBadStateOrCode(t *testing.T) {
+	otherUsersState, err := encrypt.Encrypt([]byte(uuid.New().String()))
 	require.NoError(t, err)
 
-	h := &SlackHandler{Queries: &mockSlackQuerier{}}
+	for _, tc := range []struct {
+		name     string
+		query    string
+		wantCode int
+		wantMsg  string
+	}{
+		{"missing state", "?code=test-code", http.StatusBadRequest, "missing state"},
+		{"undecryptable state", "?code=test-code&state=garbage", http.StatusForbidden, "invalid or expired state"},
+		{"another user's state", "?code=test-code&state=" + url.QueryEscape(otherUsersState), http.StatusForbidden, "state mismatch"},
+		{"missing code", "", http.StatusBadRequest, "missing code"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &SlackHandler{Queries: &mockSlackQuerier{}}
+			rec := serve(h.Callback, authReq(http.MethodGet, "/api/slack/callback"+tc.query, nil))
 
-	req := authReq(http.MethodGet, "/api/slack/callback?code=test-code&state="+url.QueryEscape(state), nil)
-	rec := serve(h.Callback, req)
-
-	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.Contains(t, rec.Body.String(), "state mismatch")
-}
-
-func TestSlackCallback_MissingCode(t *testing.T) {
-	h := &SlackHandler{Queries: &mockSlackQuerier{}}
-
-	req := authReq(http.MethodGet, "/api/slack/callback", nil)
-	rec := serve(h.Callback, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-	assert.Contains(t, rec.Body.String(), "missing code")
+			assert.Equal(t, tc.wantCode, rec.Code)
+			assert.Contains(t, rec.Body.String(), tc.wantMsg)
+		})
+	}
 }
 
 func TestSlackCallback_ExchangeFailure(t *testing.T) {
