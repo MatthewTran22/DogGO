@@ -328,7 +328,7 @@ GET       /api/monitors/{id}/public-access         Read sharing state (owner onl
 PUT       /api/monitors/{id}/public-access         Set {"enabled": boolean} (owner only)
 ```
 
-- Monitor-page responses contain only `id`, `name`, `status`, `last_heartbeat_at`, `observed_at`, and `is_owner`; they never expose heartbeat keys, owner IDs, or notification configuration.
+- Monitor-page responses contain only `id`, `name`, `status`, `last_heartbeat_at`, `interval_sec`, `grace_period`, `observed_at`, `is_owner`, and the coverage-gap/outage timestamps; they never expose heartbeat keys, owner IDs, or notification configuration. `interval_sec` and `grace_period` (the schedule) are visible to public viewers too, so the page can show the countdown to the next expected ping.
 - The monitor-page and event-history APIs are GET-only. The only write in this route family is the authenticated, owner-scoped `PUT .../public-access` setting.
 - Public-access responses are `{"enabled", "public_url"}`. The URL is `/monitor/{id}` when enabled and `null` when disabled.
 - Missing, malformed, and inaccessible private monitor IDs all return the same generic 404.

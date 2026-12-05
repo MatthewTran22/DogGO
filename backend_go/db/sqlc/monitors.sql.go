@@ -231,6 +231,7 @@ func (q *Queries) GetMonitorByID(ctx context.Context, id uuid.UUID) (Monitor, er
 
 const getMonitorPage = `-- name: GetMonitorPage :one
 SELECT m.id, m.name, m.status, m.last_ping_at, m.trigger_at,
+       m.interval_sec, m.grace_period,
        m.monitoring_gap_started_at, m.monitoring_gap_ended_at,
        outage.started_at AS outage_started_at, outage.ended_at AS outage_ended_at,
        now()::timestamptz AS observed_at,
@@ -258,6 +259,8 @@ type GetMonitorPageRow struct {
 	Status                 string             `json:"status"`
 	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
 	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
+	IntervalSec            int32              `json:"interval_sec"`
+	GracePeriod            int32              `json:"grace_period"`
 	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
 	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
 	OutageStartedAt        pgtype.Timestamptz `json:"outage_started_at"`
@@ -270,6 +273,8 @@ type GetMonitorPageRow struct {
 // read their monitor; anonymous and non-owner viewers can read it only when
 // public access is enabled. The same no-row result is used for private and
 // nonexistent UUIDs so callers do not leak monitor existence.
+// interval_sec and grace_period let the page show the countdown to the next
+// expected ping; they are schedule, not credentials or notification config.
 // Joined as a table (not a subquery) so sqlc knows the outage columns can be
 // NULL: the latest gap, only if it ended within the last 24 hours.
 func (q *Queries) GetMonitorPage(ctx context.Context, arg GetMonitorPageParams) (GetMonitorPageRow, error) {
@@ -281,6 +286,8 @@ func (q *Queries) GetMonitorPage(ctx context.Context, arg GetMonitorPageParams) 
 		&i.Status,
 		&i.LastPingAt,
 		&i.TriggerAt,
+		&i.IntervalSec,
+		&i.GracePeriod,
 		&i.MonitoringGapStartedAt,
 		&i.MonitoringGapEndedAt,
 		&i.OutageStartedAt,

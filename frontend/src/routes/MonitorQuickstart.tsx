@@ -20,7 +20,7 @@ function MonitorQuickstart() {
             <Link to="/login">Sign in</Link> with Google, GitHub or Discord.
           </li>
           <li>
-            On the <Link to="/dashboard">dashboard</Link>, choose <strong>+ Add Service</strong>.
+            On the <Link to="/dashboard">dashboard</Link>, choose <strong>Add monitor</strong>.
           </li>
           <li>Fill in the form:</li>
         </ol>

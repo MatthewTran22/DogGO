@@ -36,7 +36,7 @@ describe('Header', () => {
   it('shows the local demo label when /api/config reports mock mode', async () => {
     vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ mock_mode: 'true' })
     const { findByText } = renderHeader()
-    expect(await findByText('Local demo · alerts in logs')).toBeInTheDocument()
+    expect(await findByText('Local demo: alerts go to the logs')).toBeInTheDocument()
   })
 
   it('hides the demo label when mock mode is off', async () => {

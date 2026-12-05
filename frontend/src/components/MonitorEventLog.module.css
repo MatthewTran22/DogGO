@@ -13,8 +13,6 @@
   color: var(--text-muted);
   font-weight: 500;
   font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 .table tbody tr:last-child td {
   border-bottom: none;
@@ -34,24 +32,26 @@
   padding: 3px 10px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
 }
+/* Same solid pills as the status badges: green back up, orange down. */
 .first_ping {
-  background: rgba(66, 133, 244, 0.15);
-  color: var(--accent-blue);
+  background: var(--pulse);
+  color: var(--ink);
 }
 .recovery {
-  background: rgba(74, 222, 128, 0.15);
-  color: var(--accent-green);
+  background: var(--ok);
+  color: var(--ok-ink);
 }
 .down {
-  background: rgba(255, 68, 68, 0.15);
-  color: var(--accent-red);
+  background: var(--accent);
+  color: var(--accent-ink);
 }
-/* Service-reported issue: amber, not red — heartbeats are still arriving. */
+/* Service-reported issue: amber, not the alert colour, since heartbeats are
+   still arriving. */
 .custom {
-  background: rgba(251, 191, 36, 0.15);
-  color: var(--accent-amber, #d97706);
+  background: var(--warn);
+  color: var(--warn-ink);
 }
 
 /* Reported status/message sit under the event pill rather than in their own
@@ -91,21 +91,25 @@
   padding-top: 16px;
 }
 .loadMoreBtn {
-  background: var(--surface);
+  background: transparent;
   color: var(--text);
   border: 1px solid var(--card-border);
   padding: 8px 16px;
-  border-radius: 8px;
+  border-radius: 999px;
   cursor: pointer;
   font-size: 13px;
 }
 .loadMoreBtn:hover:not(:disabled) {
-  background: var(--surface-hover);
+  border-color: var(--muted);
 }
 .loadMoreBtn:disabled {
   opacity: 0.5;
   cursor: default;
 }
 
-.monitoring_gap { color: #885500; background: #fff1ce; }
-.monitoring_resumed { color: #205ea8; background: #edf4fc; }
+/* DogGO's own monitoring interruptions: neutral, they say nothing about the job. */
+.monitoring_gap,
+.monitoring_resumed {
+  background: var(--card-border);
+  color: var(--text);
+}

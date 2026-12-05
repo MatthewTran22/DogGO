@@ -202,10 +202,7 @@ describe('Login', () => {
   it('does not show the network note for a plain 401', async () => {
     vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'unauthorized'))
     const { findByRole, queryByText } = renderAt('/')
-    expect(await findByRole('link', { name: 'Documentation' })).toHaveAttribute(
-      'href',
-      '/docs',
-    )
+    expect(await findByRole('link', { name: 'Terms of Service' })).toBeInTheDocument()
     expect(queryByText(/Couldn.t reach the server/i)).not.toBeInTheDocument()
   })
 

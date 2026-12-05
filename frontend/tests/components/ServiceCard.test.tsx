@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render } from '@testing-library/react'
+import { act, fireEvent, render } from '@testing-library/react'
 import ServiceCard from '@/components/ServiceCard'
 import type { Monitor } from '@/types'
 
@@ -46,92 +46,45 @@ describe('ServiceCard', () => {
     expect(getByText('Active')).toBeInTheDocument()
   })
 
-  it('formats interval as 5m for 300s', () => {
-    const { getByText } = render(
-      <ServiceCard
-        service={baseMonitor}
-        onEdit={() => {}}
-        onRotate={() => {}}
-        onDelete={() => {}}
-      />,
-    )
-    expect(getByText('5m')).toBeInTheDocument()
+  const renderCard = (service: Monitor) =>
+    render(<ServiceCard service={service} onEdit={() => {}} onRotate={() => {}} onDelete={() => {}} />)
+
+  it('says when an active monitor last checked in and how often it should', () => {
+    const { getByText } = renderCard(baseMonitor)
+    expect(getByText('Checked in 30 s ago, every 5 min')).toBeInTheDocument()
   })
 
-  it('formats interval combining hours, minutes, seconds', () => {
-    const { getByText } = render(
-      <ServiceCard
-        service={{ ...baseMonitor, interval_sec: 3723 }}
-        onEdit={() => {}}
-        onRotate={() => {}}
-        onDelete={() => {}}
-      />,
-    )
-    expect(getByText('1h 2m 3s')).toBeInTheDocument()
+  it('shows the deadline bar for an active monitor', () => {
+    const { getByText } = renderCard(baseMonitor)
+    // 30 s into a 300 s interval.
+    expect(getByText('Next ping due in 4 min')).toBeInTheDocument()
   })
 
-  it('shows "never" when last_ping_at is null', () => {
-    const { getByText } = render(
-      <ServiceCard
-        service={{ ...baseMonitor, last_ping_at: null }}
-        onEdit={() => {}}
-        onRotate={() => {}}
-        onDelete={() => {}}
-      />,
-    )
-    expect(getByText('never')).toBeInTheDocument()
+  it('counts down live between dashboard refreshes', () => {
+    const { getByText } = renderCard({ ...baseMonitor, interval_sec: 60 })
+    expect(getByText('Next ping due in 30 s')).toBeInTheDocument()
+    act(() => {
+      vi.advanceTimersByTime(10_000)
+    })
+    expect(getByText('Next ping due in 20 s')).toBeInTheDocument()
+    expect(getByText('Checked in 40 s ago, every minute')).toBeInTheDocument()
   })
 
-  it('formats last ping as seconds ago', () => {
-    const { getByText } = render(
-      <ServiceCard
-        service={baseMonitor}
-        onEdit={() => {}}
-        onRotate={() => {}}
-        onDelete={() => {}}
-      />,
-    )
-    expect(getByText('30s ago')).toBeInTheDocument()
+  it('describes a down monitor without a countdown', () => {
+    const { getByText, queryByText } = renderCard({
+      ...baseMonitor,
+      status: 'down',
+      last_ping_at: '2026-05-10T10:00:00Z',
+    })
+    expect(getByText('Down')).toBeInTheDocument()
+    expect(getByText('No ping for 2 h, expected every 5 min')).toBeInTheDocument()
+    expect(queryByText(/Next ping due/)).not.toBeInTheDocument()
   })
 
-  it('formats created_at as a long date', () => {
-    const { getByText } = render(
-      <ServiceCard
-        service={baseMonitor}
-        onEdit={() => {}}
-        onRotate={() => {}}
-        onDelete={() => {}}
-      />,
-    )
-    expect(getByText(/Apr 1, 2026|Mar 31, 2026/)).toBeInTheDocument()
-  })
-
-  it('hides slack workspace name when notify_slack is false', () => {
-    const { queryByText } = render(
-      <ServiceCard
-        service={{ ...baseMonitor, slack_workspace_name: 'Acme' }}
-        onEdit={() => {}}
-        onRotate={() => {}}
-        onDelete={() => {}}
-      />,
-    )
-    expect(queryByText('Acme')).not.toBeInTheDocument()
-  })
-
-  it('shows slack workspace name when notify_slack is true', () => {
-    const { getByText } = render(
-      <ServiceCard
-        service={{
-          ...baseMonitor,
-          notify_slack: true,
-          slack_workspace_name: 'Acme',
-        }}
-        onEdit={() => {}}
-        onRotate={() => {}}
-        onDelete={() => {}}
-      />,
-    )
-    expect(getByText('Acme')).toBeInTheDocument()
+  it('tells a new monitor apart from a silent one', () => {
+    const { getByText, queryByText } = renderCard({ ...baseMonitor, status: 'pending', last_ping_at: null })
+    expect(getByText('Waiting for its first ping')).toBeInTheDocument()
+    expect(queryByText(/Next ping due/)).not.toBeInTheDocument()
   })
 
   it('opens the monitor in the same-tab flow when clicked or keyboard activated', () => {

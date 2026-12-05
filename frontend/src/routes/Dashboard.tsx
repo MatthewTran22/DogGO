@@ -176,7 +176,7 @@ function Dashboard() {
         onSignOut={handleSignOut}
       />
       <SectionHeader
-        title="Your Services"
+        title="Monitors"
         usage={usage}
         search={search}
         onSearchChange={setSearch}
@@ -187,10 +187,10 @@ function Dashboard() {
       />
       <DashboardCoverageGapNotice monitors={list} />
       {servers.isLoading ? (
-        <Skeleton label="Loading services…" variant="card" />
+        <Skeleton label="Loading monitors…" variant="card" />
       ) : servers.isError ? (
         <p className={styles.statusMessage} role="alert">
-          Couldn’t load services.{' '}
+          Couldn’t load your monitors.{' '}
           <button
             type="button"
             className={styles.retry}
@@ -204,11 +204,11 @@ function Dashboard() {
       ) : list.length === 0 ? (
         <EmptyState>
           {debouncedSearch ? (
-            <p>No services match your search.</p>
+            <p>No monitors match your search.</p>
           ) : (
             <>
-              <p>No services yet.</p>
-              <p>Add one to get started monitoring.</p>
+              <p>No monitors yet.</p>
+              <p>Add one for each job you want DogGO to watch.</p>
             </>
           )}
         </EmptyState>
@@ -227,7 +227,7 @@ function Dashboard() {
         </div>
       )}
       {totalPages > 1 && (
-        <nav className={styles.pagination} aria-label="Services pagination">
+        <nav className={styles.pagination} aria-label="Monitors pagination">
           <Button
             variant="secondary"
             size="sm"

@@ -7,6 +7,9 @@ import { FormError } from '../components/Field'
 import CoverageGapNotice from '../components/CoverageGapNotice'
 import StatusBadge from '../components/StatusBadge'
 import MonitorEventLog from '../components/MonitorEventLog'
+import DeadlineBar from '../components/DeadlineBar'
+import { useNow } from '../hooks/useNow'
+import type { MonitorPage } from '../types'
 import SettingsModal from '../components/modals/SettingsModal'
 import {
   useMonitorPage,
@@ -151,6 +154,8 @@ function MonitorEvents() {
             monitoring_gap_ended_at: monitor.data.outage_ended_at,
           }} />
 
+          <PageDeadline page={monitor.data} />
+
           <dl className={styles.summary}>
             <div className={styles.summaryItem}>
               <dt>Last heartbeat</dt>
@@ -252,7 +257,7 @@ function MonitorEvents() {
                   >
                     {setPublicAccess.isPending
                       ? 'Enabling…'
-                      : 'Enable Public Access'}
+                      : 'Enable public access'}
                   </Button>
                 </>
               )}
@@ -284,3 +289,24 @@ function MonitorEvents() {
 }
 
 export default MonitorEvents
+
+// The countdown to the next expected ping, ticking every second. Its own
+// component so the tick re-renders only the bar, not the whole page.
+function PageDeadline({ page }: { page: MonitorPage }) {
+  const now = useNow(1000)
+  return (
+    <div className={styles.deadline}>
+      <DeadlineBar
+        now={now}
+        service={{
+          status: page.status,
+          last_ping_at: page.last_heartbeat_at,
+          interval_sec: page.interval_sec,
+          grace_period: page.grace_period,
+          monitoring_gap_started_at: page.monitoring_gap_started_at,
+          monitoring_gap_ended_at: page.monitoring_gap_ended_at,
+        }}
+      />
+    </div>
+  )
+}

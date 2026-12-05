@@ -13,6 +13,8 @@ const page: MonitorPage = {
   name: 'Production API',
   status: 'active',
   last_heartbeat_at: '2026-09-30T18:42:00Z',
+  interval_sec: 300,
+  grace_period: 2,
   observed_at: '2026-09-30T18:43:10Z',
   is_owner: false,
 }
@@ -80,6 +82,27 @@ describe('MonitorEvents unified page', () => {
     expect(queryByText('Settings')).not.toBeInTheDocument()
     expect(queryByText('Public access')).not.toBeInTheDocument()
     expect(publicAccess).not.toHaveBeenCalled()
+  })
+
+  it('counts down to the next expected ping', async () => {
+    vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'not authenticated'))
+    vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue({
+      ...page,
+      last_heartbeat_at: new Date(Date.now() - 30_000).toISOString(),
+    })
+    mockEmptyEvents()
+    const { findByText } = renderPage()
+    // 30 s into a 5-minute interval.
+    expect(await findByText('Next ping due in 4 min')).toBeInTheDocument()
+  })
+
+  it('shows no countdown for a monitor that is down', async () => {
+    vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'not authenticated'))
+    vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue({ ...page, status: 'down' })
+    mockEmptyEvents()
+    const { findByText, queryByText } = renderPage()
+    expect(await findByText('Down')).toBeInTheDocument()
+    expect(queryByText(/Next ping due|Marked down in|Missed its deadline/)).not.toBeInTheDocument()
   })
 
   it('shows a generic 404 for anonymous private or missing monitors', async () => {
@@ -153,7 +176,7 @@ describe('MonitorEvents unified page', () => {
     expect(await findByRole('button', { name: 'Ada' })).toBeInTheDocument()
     expect(await findByText('Public access')).toBeInTheDocument()
     fireEvent.click(
-      await findByRole('button', { name: 'Enable Public Access' }),
+      await findByRole('button', { name: 'Enable public access' }),
     )
 
     await waitFor(() => expect(setAccess).toHaveBeenCalledWith('m1', true))
@@ -306,7 +329,7 @@ describe('MonitorEvents page states', () => {
   it('treats enabled access without a URL as private', async () => {
     ownerPage({ enabled: true, public_url: null })
     const { findByRole, queryByRole } = renderPage()
-    expect(await findByRole('button', { name: 'Enable Public Access' })).toBeInTheDocument()
+    expect(await findByRole('button', { name: 'Enable public access' })).toBeInTheDocument()
     expect(queryByRole('button', { name: 'Copy public monitor URL' })).not.toBeInTheDocument()
   })
 
@@ -319,7 +342,7 @@ describe('MonitorEvents page states', () => {
       }),
     )
     const { findByRole } = renderPage()
-    fireEvent.click(await findByRole('button', { name: 'Enable Public Access' }))
+    fireEvent.click(await findByRole('button', { name: 'Enable public access' }))
     expect(await findByRole('button', { name: 'Enabling…' })).toBeDisabled()
     act(() => finish(shared))
     expect(
@@ -333,16 +356,16 @@ describe('MonitorEvents page states', () => {
       new ApiError(403, 'forbidden'),
     )
     const { findByRole, findByText } = renderPage()
-    fireEvent.click(await findByRole('button', { name: 'Enable Public Access' }))
+    fireEvent.click(await findByRole('button', { name: 'Enable public access' }))
     expect(await findByText('forbidden')).toBeInTheDocument()
-    expect(await findByRole('button', { name: 'Enable Public Access' })).toBeEnabled()
+    expect(await findByRole('button', { name: 'Enable public access' })).toBeEnabled()
   })
 
   it('shows a generic message when enabling fails without an API error', async () => {
     ownerPage({ enabled: false, public_url: null })
     vi.spyOn(endpoints, 'setPublicAccess').mockRejectedValue(new TypeError('offline'))
     const { findByRole, findByText } = renderPage()
-    fireEvent.click(await findByRole('button', { name: 'Enable Public Access' }))
+    fireEvent.click(await findByRole('button', { name: 'Enable public access' }))
     expect(await findByText('Could not update public access.')).toBeInTheDocument()
   })
 
@@ -376,7 +399,7 @@ describe('MonitorEvents page states', () => {
     expect(setAccess).toHaveBeenCalledWith('m1', false)
 
     act(() => finish({ enabled: false, public_url: null }))
-    expect(await findByRole('button', { name: 'Enable Public Access' })).toBeInTheDocument()
+    expect(await findByRole('button', { name: 'Enable public access' })).toBeInTheDocument()
     expect(queryByRole('link', { name: 'https://localhost/monitor/m1' })).not.toBeInTheDocument()
   })
 

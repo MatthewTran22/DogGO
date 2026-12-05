@@ -23,7 +23,9 @@ function Header({ user, onOpenSettings, onSignOut }: Props) {
         <Logo />
       </Link>
       <Link to="/docs" className={styles.docsLink}>Docs</Link>
-      {config.data?.mock_mode === 'true' ? <span>Local demo · alerts in logs</span> : null}
+      {config.data?.mock_mode === 'true' ? (
+        <span className={styles.demo}>Local demo: alerts go to the logs</span>
+      ) : null}
       {user ? <div className={styles.pillWrapper}>
         <button
           type="button"
