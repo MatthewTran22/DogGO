@@ -75,12 +75,14 @@ func TestMonitorPageShow_OwnerAndAnonymousViewerIDs(t *testing.T) {
 						assert.Equal(t, testUserID, uuid.UUID(arg.ViewerUserID.Bytes))
 					}
 					return sqlc.GetMonitorPageRow{
-						ID:         monitorPageTestID,
-						Name:       "Production API",
-						Status:     sqlc.MonitorStatusActive,
-						LastPingAt: pgtype.Timestamptz{Time: lastHeartbeat, Valid: true},
-						ObservedAt: observedAt,
-						IsOwner:    pgtype.Bool{Bool: tt.isOwner, Valid: true},
+						ID:          monitorPageTestID,
+						Name:        "Production API",
+						Status:      sqlc.MonitorStatusActive,
+						LastPingAt:  pgtype.Timestamptz{Time: lastHeartbeat, Valid: true},
+						IntervalSec: 300,
+						GracePeriod: 2,
+						ObservedAt:  observedAt,
+						IsOwner:     pgtype.Bool{Bool: tt.isOwner, Valid: true},
 					}, nil
 				},
 			}
@@ -99,6 +101,9 @@ func TestMonitorPageShow_OwnerAndAnonymousViewerIDs(t *testing.T) {
 			require.NotNil(t, got.LastHeartbeatAt)
 			assert.Equal(t, lastHeartbeat, *got.LastHeartbeatAt)
 			assert.Equal(t, observedAt, got.ObservedAt)
+			// The schedule is shown to public viewers too, for the countdown.
+			assert.Equal(t, int32(300), got.IntervalSec)
+			assert.Equal(t, int32(2), got.GracePeriod)
 			assert.NotContains(t, recorder.Body.String(), "api_key")
 			assert.NotContains(t, recorder.Body.String(), "user_id")
 			assert.NotContains(t, recorder.Body.String(), "notify_")
@@ -127,7 +132,7 @@ func TestMonitorPageShow_PlatformOutageWithoutMonitorGap(t *testing.T) {
 			ID: monitorPageTestID, Name: "Recovered", Status: sqlc.MonitorStatusActive,
 			ObservedAt: end, LastPingAt: pgtype.Timestamptz{Time: end, Valid: true},
 			OutageStartedAt: pgtype.Timestamptz{Time: start, Valid: true},
-			OutageEndedAt: pgtype.Timestamptz{Time: end, Valid: true},
+			OutageEndedAt:   pgtype.Timestamptz{Time: end, Valid: true},
 		}, nil
 	}}
 	recorder := httptest.NewRecorder()

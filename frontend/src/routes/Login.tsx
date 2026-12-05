@@ -90,7 +90,6 @@ function Login() {
           By continuing, you agree to DogGO’s <Link to="/terms">Terms of Service</Link> and{' '}
           <Link to="/privacy">Privacy Policy</Link>.
         </p>
-        <p className={styles.note}><Link to="/docs">Documentation</Link></p>
         {!reallyUnauthed && me.isError ? (
           <p className={styles.note}>
             Couldn’t reach the server. Try again in a moment.

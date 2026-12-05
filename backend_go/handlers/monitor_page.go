@@ -33,16 +33,19 @@ type MonitorPageHandler struct {
 }
 
 type monitorPageResponse struct {
-	OutageStartedAt *time.Time `json:"outage_started_at"`
-	OutageEndedAt   *time.Time `json:"outage_ended_at"`
+	OutageStartedAt        *time.Time `json:"outage_started_at"`
+	OutageEndedAt          *time.Time `json:"outage_ended_at"`
 	MonitoringGapStartedAt *time.Time `json:"monitoring_gap_started_at"`
 	MonitoringGapEndedAt   *time.Time `json:"monitoring_gap_ended_at"`
-	ID              uuid.UUID  `json:"id"`
-	Name            string     `json:"name"`
-	Status          string     `json:"status"`
-	LastHeartbeatAt *time.Time `json:"last_heartbeat_at"`
-	ObservedAt      time.Time  `json:"observed_at"`
-	IsOwner         bool       `json:"is_owner"`
+	ID                     uuid.UUID  `json:"id"`
+	Name                   string     `json:"name"`
+	Status                 string     `json:"status"`
+	LastHeartbeatAt        *time.Time `json:"last_heartbeat_at"`
+	// Schedule only, for the page's deadline countdown.
+	IntervalSec int32     `json:"interval_sec"`
+	GracePeriod int32     `json:"grace_period"`
+	ObservedAt  time.Time `json:"observed_at"`
+	IsOwner     bool      `json:"is_owner"`
 }
 
 type publicAccessResponse struct {
@@ -114,16 +117,18 @@ func (h *MonitorPageHandler) Show(w http.ResponseWriter, r *http.Request) {
 		lastHeartbeat = &monitor.LastPingAt.Time
 	}
 	writeJSON(w, http.StatusOK, monitorPageResponse{
-		ID:              monitor.ID,
-		Name:            monitor.Name,
+		ID:                     monitor.ID,
+		Name:                   monitor.Name,
 		Status:                 gapStatus(monitor.Status, monitor.TriggerAt, monitor.MonitoringGapStartedAt),
 		MonitoringGapStartedAt: timestampPtr(monitor.MonitoringGapStartedAt),
 		MonitoringGapEndedAt:   timestampPtr(monitor.MonitoringGapEndedAt),
-		OutageStartedAt: timestampPtr(monitor.OutageStartedAt),
-		OutageEndedAt: timestampPtr(monitor.OutageEndedAt),
-		LastHeartbeatAt: lastHeartbeat,
-		ObservedAt:      monitor.ObservedAt,
-		IsOwner:         monitor.IsOwner.Valid && monitor.IsOwner.Bool,
+		OutageStartedAt:        timestampPtr(monitor.OutageStartedAt),
+		OutageEndedAt:          timestampPtr(monitor.OutageEndedAt),
+		LastHeartbeatAt:        lastHeartbeat,
+		IntervalSec:            monitor.IntervalSec,
+		GracePeriod:            monitor.GracePeriod,
+		ObservedAt:             monitor.ObservedAt,
+		IsOwner:                monitor.IsOwner.Valid && monitor.IsOwner.Bool,
 	})
 }
 

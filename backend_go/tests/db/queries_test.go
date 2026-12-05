@@ -1639,6 +1639,8 @@ func TestMonitorPublicAccessLifecycleAndOwnership(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ownerPage.IsOwner.Valid && ownerPage.IsOwner.Bool)
 	assert.Equal(t, monitor.Name, ownerPage.Name)
+	assert.Equal(t, monitor.IntervalSec, ownerPage.IntervalSec)
+	assert.Equal(t, monitor.GracePeriod, ownerPage.GracePeriod)
 
 	_, err = q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: monitor.ID})
 	assert.ErrorIs(t, err, pgx.ErrNoRows, "anonymous viewers must not read a private monitor")

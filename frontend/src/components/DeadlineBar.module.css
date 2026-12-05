@@ -1,0 +1,60 @@
+.wrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  font-size: 13px;
+}
+
+.track {
+  position: relative;
+  flex: 0 1 200px;
+  height: 4px;
+  background: var(--card-border);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 1s linear;
+}
+
+/* Where the interval ends and grace begins. */
+.tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--ink);
+}
+
+.text {
+  color: var(--muted);
+}
+
+.on-time .fill {
+  background: var(--ok);
+}
+
+.grace .fill {
+  background: var(--warn);
+}
+
+.grace .text {
+  color: var(--warn);
+}
+
+.overdue .fill {
+  background: var(--accent);
+}
+
+.overdue .text {
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fill {
+    transition: none;
+  }
+}

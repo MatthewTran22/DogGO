@@ -2,19 +2,19 @@
 .page {
   --l-bg: var(--bg);
   --l-panel: var(--card);
-  --l-ink: #141414;
+  --l-ink: var(--ink);
   --l-line: var(--card-border);
   --l-text: var(--text);
-  --l-muted: #9a9a9a;
+  --l-muted: var(--muted);
   /* Brand accent (buttons, step numbers). */
-  --l-accent: #ef6a3c;
-  --l-accent-hover: #f7825a;
-  --l-accent-text: #ef6a3c;
+  --l-accent: var(--accent);
+  --l-accent-hover: var(--accent-hover);
+  --l-accent-text: var(--accent);
   /* Alert colour: only for Down / Late states in the mockups and diagram. */
-  --l-signal: #ef6a3c;
-  --l-pulse: #5ec8f2;
-  --l-ok: #6fd08c;
-  --l-warn: #e6c25a;
+  --l-signal: var(--accent);
+  --l-pulse: var(--pulse);
+  --l-ok: var(--ok);
+  --l-warn: var(--warn);
 
   min-height: 100svh;
   color: var(--l-text);
@@ -115,7 +115,7 @@
 }
 
 .page .primary {
-  color: #2a0d07;
+  color: var(--accent-ink);
   background: var(--l-accent);
 }
 

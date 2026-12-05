@@ -16,7 +16,10 @@ WHERE id = $1 AND user_id = $2;
 -- read their monitor; anonymous and non-owner viewers can read it only when
 -- public access is enabled. The same no-row result is used for private and
 -- nonexistent UUIDs so callers do not leak monitor existence.
+-- interval_sec and grace_period let the page show the countdown to the next
+-- expected ping; they are schedule, not credentials or notification config.
 SELECT m.id, m.name, m.status, m.last_ping_at, m.trigger_at,
+       m.interval_sec, m.grace_period,
        m.monitoring_gap_started_at, m.monitoring_gap_ended_at,
        outage.started_at AS outage_started_at, outage.ended_at AS outage_ended_at,
        now()::timestamptz AS observed_at,

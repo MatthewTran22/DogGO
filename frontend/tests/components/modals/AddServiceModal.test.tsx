@@ -111,7 +111,7 @@ describe('AddServiceModal', () => {
 
   it('shows the form with default values', () => {
     const { getByRole, nameInput, intervalInput, graceInput } = renderModal()
-    expect(getByRole('dialog', { name: 'Add Service' })).toBeInTheDocument()
+    expect(getByRole('dialog', { name: 'Add monitor' })).toBeInTheDocument()
     expect(nameInput.value).toBe('')
     expect(intervalInput.value).toBe('00:05:00')
     expect(graceInput.value).toBe('3')
@@ -242,7 +242,7 @@ describe('AddServiceModal', () => {
       getByRole('heading', { name: /Service "\s*prod-api\s*" created/ }),
     ).toBeInTheDocument()
     expect(getByText(/won.t be shown again/)).toBeInTheDocument()
-    expect(queryByRole('dialog', { name: 'Add Service' })).toBeNull()
+    expect(queryByRole('dialog', { name: 'Add monitor' })).toBeNull()
     expect(queryByRole('button', { name: 'Create' })).toBeNull()
 
     fireEvent.click(getByRole('button', { name: 'Done' }))
@@ -256,7 +256,7 @@ describe('AddServiceModal', () => {
     fireEvent.click(getByRole('button', { name: 'Create' }))
     fireEvent.click(await findByRole('button', { name: 'Done' }))
 
-    expect(getByRole('dialog', { name: 'Add Service' })).toBeInTheDocument()
+    expect(getByRole('dialog', { name: 'Add monitor' })).toBeInTheDocument()
     expect(
       (getByRole('textbox', { name: 'Service Name' }) as HTMLInputElement)
         .value,
@@ -283,7 +283,7 @@ describe('AddServiceModal', () => {
     fireEvent.change(nameInput, { target: { value: 'api' } })
     fireEvent.click(getByRole('button', { name: 'Create' }))
     expect(await findByText('monitor limit reached')).toBeInTheDocument()
-    expect(getByRole('dialog', { name: 'Add Service' })).toBeInTheDocument()
+    expect(getByRole('dialog', { name: 'Add monitor' })).toBeInTheDocument()
   })
 
   it('shows a generic message for non-API errors', async () => {

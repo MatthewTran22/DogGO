@@ -95,6 +95,8 @@ export type MonitorPage = {
   name: string
   status: MonitorStatus
   last_heartbeat_at: string | null
+  interval_sec: number
+  grace_period: number
   observed_at: string
   is_owner: boolean
 }

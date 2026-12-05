@@ -14,6 +14,17 @@
   --accent-yellow: #facc15;
   --accent-gray: #888;
   --accent-blue: #4285f4;
+  /* Brand palette, shared by the landing page and the app. */
+  --ink: #141414;
+  --muted: #9a9a9a;
+  --accent: #ef6a3c;
+  --accent-hover: #f7825a;
+  --accent-ink: #2a0d07;
+  --ok: #6fd08c;
+  --ok-ink: #0d2418;
+  --warn: #e6c25a;
+  --warn-ink: #2a2105;
+  --pulse: #5ec8f2;
   --accent-discord: #5865f2;
   --accent-discord-hover: #4752c4;
   --accent-slack: #4a154b;

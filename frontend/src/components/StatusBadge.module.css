@@ -1,64 +1,32 @@
-.row {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-sm);
-}
-
-.dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  display: inline-block;
-}
-
+/* Solid status pills, the same ones the landing page mockups show. */
 .badge {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 8px;
-  border-radius: var(--radius-sm);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
   display: inline-block;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  border-radius: 999px;
+  white-space: nowrap;
 }
 
-.dot.active,
-.badge.active {
-  background: rgba(74, 222, 128, 0.15);
-  color: var(--accent-green);
-}
-.dot.active {
-  background: var(--accent-green);
-  box-shadow: 0 0 6px var(--accent-green);
+.active {
+  color: var(--ok-ink);
+  background: var(--ok);
 }
 
-.dot.down,
-.badge.down {
-  background: rgba(255, 68, 68, 0.15);
-  color: var(--accent-red);
-}
-.dot.down {
-  background: var(--accent-red);
-  box-shadow: 0 0 6px var(--accent-red);
+.down {
+  color: var(--accent-ink);
+  background: var(--accent);
 }
 
-.dot.pending,
-.badge.pending {
-  background: rgba(250, 204, 21, 0.15);
-  color: var(--accent-yellow);
-}
-.dot.pending {
-  background: var(--accent-yellow);
+/* Coverage was interrupted: not known to be down, so not the alert colour. */
+.unknown {
+  color: var(--warn-ink);
+  background: var(--warn);
 }
 
-.dot.paused,
-.badge.paused {
-  background: rgba(136, 136, 136, 0.15);
-  color: var(--accent-gray);
+.pending,
+.paused {
+  color: var(--text);
+  background: var(--card-border);
 }
-.dot.paused {
-  background: var(--accent-gray);
-}
-
-.badge.unknown { color: #885500; background: #fff1ce; }
-.dot.unknown { background: #bb7700; }

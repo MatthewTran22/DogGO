@@ -181,7 +181,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
     <Modal
       open={open}
       onClose={handleClose}
-      title={phase === 'form' ? 'Add Service' : undefined}
+      title={phase === 'form' ? 'Add monitor' : undefined}
     >
       {phase === 'form' ? (
         <>

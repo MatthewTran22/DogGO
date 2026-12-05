@@ -21,6 +21,8 @@ describe('unified monitor hooks', () => {
       name: 'API',
       status: 'active' as const,
       last_heartbeat_at: null,
+      interval_sec: 60,
+      grace_period: 1,
       observed_at: '2026-10-01T00:00:00Z',
       is_owner: false,
     }

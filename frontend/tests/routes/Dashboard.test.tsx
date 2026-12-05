@@ -89,9 +89,9 @@ describe('Dashboard', () => {
       </Wrapper>,
     )
 
-    expect(await findByText(/No services yet/i)).toBeInTheDocument()
+    expect(await findByText(/No monitors yet/i)).toBeInTheDocument()
     expect(
-      await findByText(/Add one to get started monitoring/i),
+      await findByText(/Add one for each job you want DogGO to watch/i),
     ).toBeInTheDocument()
   })
 
@@ -293,7 +293,7 @@ it('describes separate gaps as uncertain coverage while preserving monitor statu
   expect(notice).not.toHaveTextContent('DogGO experienced downtime')
   expect(notice.querySelectorAll('time')[0]).toHaveAttribute('datetime', '2026-05-10T08:00:00.000Z')
   expect(notice.querySelectorAll('time')[1]).toHaveAttribute('datetime', '2026-05-10T12:00:00.000Z')
-  expect(getByRole('heading', { name: 'Your Services' }).compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(getByRole('heading', { name: 'Monitors' }).compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(notice.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(within(card).getByText('Unknown')).toBeInTheDocument()
   expect(within(card).queryByRole('status')).not.toBeInTheDocument()
@@ -363,7 +363,7 @@ describe('Dashboard page interactions', () => {
       .mockRejectedValueOnce(new ApiError(500, 'boom'))
       .mockResolvedValue(listOf([monitor]))
     const { findByRole, findByText, queryByRole } = renderAt()
-    expect(await findByRole('alert')).toHaveTextContent('Couldn’t load services.')
+    expect(await findByRole('alert')).toHaveTextContent('Couldn’t load your monitors.')
     fireEvent.click(await findByRole('button', { name: 'Retry' }))
     expect(await findByText('web-server')).toBeInTheDocument()
     expect(queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
@@ -375,7 +375,7 @@ describe('Dashboard page interactions', () => {
       listOf([monitor], { monitor_count: 3, monitor_limit: 5 }),
     )
     const { findByText } = renderAt()
-    expect(await findByText('3 / 5 monitors')).toBeInTheDocument()
+    expect(await findByText('3 of 5 monitors used')).toBeInTheDocument()
   })
 
   it('shows only the count when the user has no monitor limit', async () => {
@@ -395,13 +395,13 @@ describe('Dashboard page interactions', () => {
       )
     const { findByText, getByRole, queryByText } = renderAt()
     await findByText('web-server')
-    fireEvent.change(getByRole('textbox', { name: 'Search services' }), {
+    fireEvent.change(getByRole('textbox', { name: 'Search monitors' }), {
       target: { value: 'zzz' },
     })
     expect(
-      await findByText('No services match your search.'),
+      await findByText('No monitors match your search.'),
     ).toBeInTheDocument()
-    expect(queryByText('No services yet.')).not.toBeInTheDocument()
+    expect(queryByText('No monitors yet.')).not.toBeInTheDocument()
     expect(list).toHaveBeenLastCalledWith(
       expect.objectContaining({ search: 'zzz', page: 1 }),
     )
@@ -413,7 +413,7 @@ describe('Dashboard page interactions', () => {
       .mockResolvedValue(listOf([monitor]))
     const { findByText, getByRole } = renderAt()
     await findByText('web-server')
-    fireEvent.change(getByRole('combobox', { name: 'Sort services' }), {
+    fireEvent.change(getByRole('combobox', { name: 'Sort monitors' }), {
       target: { value: 'status' },
     })
     await waitFor(() =>
@@ -434,18 +434,18 @@ describe('Dashboard page interactions', () => {
   it('opens and closes the Add Service modal', async () => {
     vi.spyOn(endpoints, 'listServers').mockResolvedValue(listOf([monitor]))
     const { findByRole, getByRole, queryByRole } = renderAt()
-    fireEvent.click(await findByRole('button', { name: '+ Add Service' }))
-    expect(await findByRole('dialog', { name: 'Add Service' })).toBeInTheDocument()
+    fireEvent.click(await findByRole('button', { name: 'Add monitor' }))
+    expect(await findByRole('dialog', { name: 'Add monitor' })).toBeInTheDocument()
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(queryByRole('dialog')).not.toBeInTheDocument())
-    expect(getByRole('heading', { name: 'Your Services' })).toBeInTheDocument()
+    expect(getByRole('heading', { name: 'Monitors' })).toBeInTheDocument()
   })
 
   it('opens and closes the Quick Start modal', async () => {
     vi.spyOn(endpoints, 'listServers').mockResolvedValue(listOf([monitor]))
     const { findByRole, queryByRole } = renderAt()
-    fireEvent.click(await findByRole('button', { name: 'Quick Start' }))
-    expect(await findByRole('dialog', { name: 'Quick Start' })).toBeInTheDocument()
+    fireEvent.click(await findByRole('button', { name: 'Quick start' }))
+    expect(await findByRole('dialog', { name: 'Quick start' })).toBeInTheDocument()
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(queryByRole('dialog')).not.toBeInTheDocument())
   })
@@ -512,7 +512,7 @@ describe('Dashboard page interactions', () => {
       await waitFor(() => expect(lastLocation?.state).toBeNull())
       expect(lastLocation?.pathname).toBe('/dashboard')
       // The Add modal is for the monitors flow and must not open here.
-      expect(queryByRole('dialog', { name: 'Add Service' })).not.toBeInTheDocument()
+      expect(queryByRole('dialog', { name: 'Add monitor' })).not.toBeInTheDocument()
 
       fireEvent.click(getByRole('button', { name: 'Close' }))
       await waitFor(() => expect(queryByRole('dialog')).not.toBeInTheDocument())
@@ -549,7 +549,7 @@ describe('Dashboard page interactions', () => {
           pathname: '/dashboard',
           state: { reopenMonitor: true, linkError: 'provider_taken' },
         })
-      expect(await findByRole('dialog', { name: 'Add Service' })).toBeInTheDocument()
+      expect(await findByRole('dialog', { name: 'Add monitor' })).toBeInTheDocument()
       expect(
         await findByText('That account is already linked to a different user.'),
       ).toBeInTheDocument()
@@ -559,8 +559,8 @@ describe('Dashboard page interactions', () => {
 
       fireEvent.keyDown(window, { key: 'Escape' })
       await waitFor(() => expect(queryByRole('dialog')).not.toBeInTheDocument())
-      fireEvent.click(getByRole('button', { name: '+ Add Service' }))
-      await findByRole('dialog', { name: 'Add Service' })
+      fireEvent.click(getByRole('button', { name: 'Add monitor' }))
+      await findByRole('dialog', { name: 'Add monitor' })
       expect(
         queryByText('That account is already linked to a different user.'),
       ).not.toBeInTheDocument()
@@ -575,7 +575,7 @@ describe('Dashboard page interactions', () => {
       })
       expect(await findByRole('dialog', { name: 'Edit Service' })).toBeInTheDocument()
       expect(await findByLabelText('Service Name')).toHaveValue('web-server')
-      expect(queryByRole('dialog', { name: 'Add Service' })).not.toBeInTheDocument()
+      expect(queryByRole('dialog', { name: 'Add monitor' })).not.toBeInTheDocument()
     })
 
     it('falls back to the Add modal and clears the stash when the stashed monitor is gone', async () => {
@@ -585,7 +585,7 @@ describe('Dashboard page interactions', () => {
         pathname: '/dashboard',
         state: { reopenMonitor: true },
       })
-      expect(await findByRole('dialog', { name: 'Add Service' })).toBeInTheDocument()
+      expect(await findByRole('dialog', { name: 'Add monitor' })).toBeInTheDocument()
       expect(queryByRole('dialog', { name: 'Edit Service' })).not.toBeInTheDocument()
       expect(getPendingMonitor()).toBeNull()
     })
