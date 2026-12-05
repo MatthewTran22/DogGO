@@ -64,9 +64,10 @@ function Landing() {
     if (me.data) navigate('/dashboard', { replace: true })
   }, [me.data, navigate, params])
 
-  // Signed-in visitors go straight to the dashboard: render nothing until the
-  // session check settles, so they never see a flash of the landing page.
-  if (me.isLoading || me.data) return null
+  // Render the page straight away (it is also prerendered at build time, so the
+  // first paint and hydration need the same output). Signed-in visitors are sent
+  // to the dashboard by the effect above once the session check resolves.
+  if (me.data) return null
 
   return (
     <div className={styles.page}>

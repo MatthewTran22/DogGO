@@ -6,6 +6,10 @@ Past mistakes that must not be repeated.
 - **No sleep in CI** — never use any sleep function in GitHub Actions workflows.
 - **Quote `-e` values in `docker run`** — always use `-e "VAR=${{ secrets.VAR }}"` (quoted). Unquoted values break when secrets contain spaces or shell metacharacters.
 
+## Frontend prerendering
+- **Prerendered pages must render identically on the server and on first client render** — otherwise hydration fails and React re-renders the page. No `window`/`document` reads during render, no output that depends on async data (e.g. returning `null` while a query loads), no dates or random values that differ. Check new pages for hydration errors in the browser console.
+- **Clear the QueryClient after rendering in Node** — its garbage-collection timers (`gcTime`, 5 min) keep the build process alive; `entry-server.tsx` calls `queryClient.clear()` for that reason.
+
 ## nginx
 - **The CSP starts from `default-src 'none'`** — every resource type the page loads needs its own directive. The landing page's hero video was blocked on staging ("Media load rejected by URL safety check") because there was no `media-src`; it looked fine locally only because the Vite dev server sends no CSP. Check new asset types through nginx (Docker Compose), not `pnpm dev`, and update the CSP in both nginx configs.
 - **Change both nginx configs** — `nginx/nginx.conf` (staging/prod) and `nginx/nginx.local.conf` (Docker Compose) are maintained by hand. A `/auth/` proxy-buffer fix went into the local file only, so Google sign-in returned 502 ("upstream sent too big header") on staging for months while working locally. `TestNginxConfigsAgree` (`backend_go/tests/config/nginx_parity_test.go`, part of `go test ./...`; CI's Go job also runs on `nginx/**` changes) now fails when their proxy/gzip/keepalive/rate-limit settings differ.
