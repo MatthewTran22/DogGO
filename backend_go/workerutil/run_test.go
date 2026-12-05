@@ -1,6 +1,7 @@
 package workerutil
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -77,19 +80,61 @@ func TestRun_BareNumberPollIntervalRejected(t *testing.T) {
 	assert.Contains(t, out, "Invalid POLL_INTERVAL")
 }
 
-func TestRun_DatabaseUnreachable(t *testing.T) {
-	out := runFatal(t, map[string]string{
-		"DATABASE_URL":  "postgres://u:p@127.0.0.1:1/db?sslmode=disable&connect_timeout=2",
-		"POLL_INTERVAL": "10ms",
-	})
-	assert.Contains(t, out, "Failed to connect to database")
+// An unreachable database used to make the worker exit, so Docker restarted
+// it in a loop until PostgreSQL came up. Now it stays up and waits.
+func TestRun_WaitsForAnUnreachableDatabase(t *testing.T) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRunSubprocess$", "-test.count=1")
+	cmd.Env = append(os.Environ(), subprocessEnv+"=1",
+		"DATABASE_URL=postgres://u:p@127.0.0.1:1/db?sslmode=disable&connect_timeout=1",
+		"POLL_INTERVAL=10ms")
+	var out syncBuffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	require.NoError(t, cmd.Start())
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); <-exited })
+
+	deadline := time.After(10 * time.Second)
+	for !strings.Contains(out.String(), "waiting for database") {
+		select {
+		case err := <-exited:
+			t.Fatalf("worker exited instead of waiting (err=%v): %s", err, out.String())
+		case <-deadline:
+			t.Fatalf("worker never reported waiting: %s", out.String())
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	select {
+	case err := <-exited:
+		t.Fatalf("worker exited while the database was still down (err=%v): %s", err, out.String())
+	case <-time.After(1500 * time.Millisecond):
+		// Still waiting, as intended.
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for the child's writer and the test's reads.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func TestRun_UnparsableDatabaseURL(t *testing.T) {
 	out := runFatal(t, map[string]string{
 		"DATABASE_URL": "postgres://u:p@localhost:5432/db?sslmode=bogus",
 	})
-	assert.Contains(t, out, "Failed to connect to database")
+	assert.Contains(t, out, "parse database URL")
 	assert.Contains(t, out, "parse database URL")
 }
 

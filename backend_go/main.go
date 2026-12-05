@@ -55,6 +55,9 @@ func main() {
 	if databaseURL == "" {
 		log.Fatal("DATABASE_URL is required")
 	}
+	if err := db.WaitForConnection(context.Background(), databaseURL); err != nil {
+		log.Fatal(err)
+	}
 	if err := db.RunMigrations(databaseURL); err != nil {
 		log.Fatalf("Failed to run migrations: %v", err)
 	}

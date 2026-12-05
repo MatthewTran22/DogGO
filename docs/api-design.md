@@ -237,10 +237,10 @@ Each server's crontab sends a heartbeat with its API key as a Bearer token:
 
 ```
 # on prod-api
-* * * * * curl -s -H "Authorization: Bearer a3f8b2c1-..." https://doggo.ink/api/heartbeat
+* * * * * curl -fsS --retry 3 --retry-max-time 30 --max-time 10 -X POST -H "Authorization: Bearer a3f8b2c1-..." https://doggo.ink/api/heartbeat
 
 # on db-replica-2
-*/2 * * * * curl -s -H "Authorization: Bearer 7e1d4f92-..." https://doggo.ink/api/heartbeat
+*/2 * * * * curl -fsS --retry 3 --retry-max-time 30 --max-time 10 -X POST -H "Authorization: Bearer 7e1d4f92-..." https://doggo.ink/api/heartbeat
 ```
 
 Why per-monitor API keys (not per-user):
@@ -288,6 +288,7 @@ POST  /api/heartbeat    Record a heartbeat (Authorization: Bearer <api_key>)
 - Authenticated via `Authorization: Bearer <api_key>` header
 - API key identifies the specific monitor
 - First heartbeat transitions monitor status from `pending` → `active`
+- Responses: `200` recorded; `400` malformed header or body; `401`/`429` from the nginx rate limiter; `404` unknown key; **`503` + `Retry-After: 5`** when the database is unreachable, restarting, overloaded or slower than the 3 s time limit (clients retry); `500` only for unexpected errors. Clients follow the docs' retry policy: up to 4 attempts in 30 s (1 → 2 → 4 s with jitter), honouring a longer `Retry-After`. The docs' code samples implement exactly that (cURL via `--retry 3 --retry-max-time 30 --max-time 10`).
 
 **Optional service-reported message/status.** The request body is optional. A service may report a problem inside itself while still pinging successfully:
 
@@ -597,7 +598,7 @@ Implemented via `SlackAlerter` using the Slack Bot API. Unlike Discord (single g
 3. User enters: name="prod-api", interval=60s, grace=3, notification channels (Email checked by default, optionally Discord with server/channel picker, optionally Slack with channel picker after workspace installation)
 4. System creates monitor, shows API key once in modal (one-time view)
 5. User copies the API key and configures their server's crontab:
-   * * * * * curl -s -H "Authorization: Bearer <api_key>" https://doggo.ink/api/heartbeat
+   * * * * * curl -fsS --retry 3 --retry-max-time 30 --max-time 10 -X POST -H "Authorization: Bearer <api_key>" https://doggo.ink/api/heartbeat
 6. First heartbeat arrives → status becomes "active"
 7. Server goes down → no heartbeat for 4 minutes (60s × (3+1)) → alerts sent (email, Discord, and/or Slack based on config)
 8. Server comes back → heartbeat resumes → recovery alerts sent
