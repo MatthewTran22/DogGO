@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchemgo/db/sqlc"
 	"watchemgo/notify"
 )
 
@@ -61,7 +62,7 @@ func configuredChannels(t *testing.T, svc *notify.NotificationService) []string 
 	buf := captureLogOutput(t)
 	all := map[string]bool{"email": true, "discord": true, "slack": true}
 	ac := notify.AlertContext{MonitorName: "m", NotifyEmail: true, NotifyDiscord: true, NotifySlack: true}
-	succeeded, err := svc.SendDownAlert(context.Background(), ac, all)
+	succeeded, err := svc.Send(context.Background(), sqlc.AlertTypeDown, ac, all)
 	require.NoError(t, err)
 	require.Empty(t, succeeded)
 
@@ -160,7 +161,7 @@ func TestBuildNotifier_MockModeConfiguresNoRealChannels(t *testing.T) {
 	assert.NotContains(t, built, "alerter configured")
 
 	// In mock mode dispatch logs and reports every enabled channel as sent.
-	succeeded, err := svc.SendDownAlert(context.Background(), notify.AlertContext{
+	succeeded, err := svc.Send(context.Background(), sqlc.AlertTypeDown, notify.AlertContext{
 		MonitorName: "m", NotifyEmail: true, NotifySlack: true,
 	}, nil)
 	require.NoError(t, err)

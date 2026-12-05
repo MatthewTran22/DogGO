@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+	"watchemgo/db/sqlc"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,14 +20,12 @@ func TestMockDispatchUsesNormalChannelRetryTracking(t *testing.T) {
 	svc := NewNotificationService(nil, nil, nil)
 	assert.Empty(t, svc.alerters, "mock mode must not create wrappers for missing senders")
 	ac := AlertContext{MonitorName: "Demo", NotifyEmail: true, NotifyDiscord: true, NotifySlack: true}
-	for _, send := range []func(context.Context, AlertContext, map[string]bool) ([]string, error){
-		svc.SendDownAlert, svc.SendRecoveryAlert, svc.SendCustomAlert, svc.SendMonitoringGapAlert,
-	} {
-		sent, err := send(context.Background(), ac, map[string]bool{"email": true})
+	for _, kind := range []string{sqlc.AlertTypeDown, sqlc.AlertTypeRecovery, sqlc.AlertTypeCustom, sqlc.AlertTypeMonitoringGap} {
+		sent, err := svc.Send(context.Background(), kind, ac, map[string]bool{"email": true})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"discord", "slack"}, sent)
 		// Disabled channels must remain disabled even with no real senders.
-		sent, err = send(context.Background(), AlertContext{}, nil)
+		sent, err = svc.Send(context.Background(), kind, AlertContext{}, nil)
 		require.NoError(t, err)
 		assert.Empty(t, sent)
 	}
@@ -36,7 +35,7 @@ func TestMockDispatchSkipsConfiguredSenders(t *testing.T) {
 	t.Setenv("MOCK_MODE", "true")
 	smtp := &mockSMTPAlerter{}
 	configured := NewNotificationService(smtp, nil, nil)
-	sent, err := configured.SendDownAlert(context.Background(), AlertContext{NotifyEmail: true}, nil)
+	sent, err := configured.Send(context.Background(), sqlc.AlertTypeDown, AlertContext{NotifyEmail: true}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"email"}, sent)
 	assert.Empty(t, smtp.downCalls, "mock dispatch must also skip configured senders")
@@ -195,7 +194,7 @@ func TestNotificationService_SendDownAlert(t *testing.T) {
 			}
 			svc := NewNotificationService(smtpArg, discordArg, nil)
 
-			_, err := svc.SendDownAlert(context.Background(), tt.ac, nil)
+			_, err := svc.Send(context.Background(), sqlc.AlertTypeDown, tt.ac, nil)
 
 			// When channels are enabled and configured, expect no error.
 			// When SMTP errors or channels aren't configured/enabled, behaviour varies per case.
@@ -228,7 +227,7 @@ func TestNotificationService_SendRecoveryAlert(t *testing.T) {
 	smtp := &mockSMTPAlerter{}
 	svc := NewNotificationService(smtp, newTestDiscordAlerter(discordServer.URL), nil)
 
-	_, err := svc.SendRecoveryAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeRecovery, AlertContext{
 		MonitorName:   "prod-api",
 		Email:         "u@example.com",
 		NotifyEmail:   true,
@@ -252,7 +251,7 @@ func TestNotificationService_SendRecoveryAlert_DiscordChannel(t *testing.T) {
 
 	svc := NewNotificationService(nil, newTestDiscordAlerter(discordServer.URL), nil)
 
-	_, err := svc.SendRecoveryAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeRecovery, AlertContext{
 		MonitorName:      "prod-api",
 		NotifyDiscord:    true,
 		DiscordChannelID: "999888777666",
@@ -267,12 +266,12 @@ func TestNotificationService_NilService_NoPanic(t *testing.T) {
 	svc := NewNotificationService(nil, nil, nil)
 
 	// Should not panic with no alerters configured.
-	_, err := svc.SendDownAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeDown, AlertContext{
 		MonitorName: "prod-api",
 		NotifyEmail: true,
 	}, nil)
 	assert.NoError(t, err)
-	_, err = svc.SendRecoveryAlert(context.Background(), AlertContext{
+	_, err = svc.Send(context.Background(), sqlc.AlertTypeRecovery, AlertContext{
 		MonitorName:   "prod-api",
 		NotifyDiscord: true,
 	}, nil)
@@ -296,7 +295,7 @@ func TestNotificationService_SMTPError_DoesNotBlockDiscord(t *testing.T) {
 	smtp := &mockSMTPAlerter{downErr: fmt.Errorf("SMTP failed")}
 	svc := NewNotificationService(smtp, newTestDiscordAlerter(discordServer.URL), nil)
 
-	_, err := svc.SendDownAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeDown, AlertContext{
 		MonitorName:   "prod-api",
 		Email:         "u@example.com",
 		NotifyEmail:   true,
@@ -326,7 +325,7 @@ func TestNotificationService_SlackOnly(t *testing.T) {
 
 	token := encryptToken(t, "xoxb-test-token")
 
-	_, err := svc.SendDownAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeDown, AlertContext{
 		MonitorName:    "prod-api",
 		NotifySlack:    true,
 		SlackChannelID: "C01234ABCDE",
@@ -355,7 +354,7 @@ func TestNotificationService_SlackRecovery(t *testing.T) {
 
 	token := encryptToken(t, "xoxb-test-token")
 
-	_, err := svc.SendRecoveryAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeRecovery, AlertContext{
 		MonitorName:    "prod-api",
 		NotifySlack:    true,
 		SlackChannelID: "C01234ABCDE",
@@ -392,7 +391,7 @@ func TestNotificationService_AllThreeChannels(t *testing.T) {
 
 	token := encryptToken(t, "xoxb-test-token")
 
-	_, err := svc.SendDownAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeDown, AlertContext{
 		MonitorName:    "prod-api",
 		Email:          "u@example.com",
 		NotifyEmail:    true,
@@ -411,14 +410,14 @@ func TestNotificationService_SlackNilSafety(t *testing.T) {
 	svc := NewNotificationService(nil, nil, nil)
 
 	// Should not panic with no Slack alerter (no alerters configured = no errors).
-	_, err := svc.SendDownAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeDown, AlertContext{
 		MonitorName:    "prod-api",
 		NotifySlack:    true,
 		SlackChannelID: "C01234ABCDE",
 		SlackBotToken:  "encrypted-token",
 	}, nil)
 	assert.NoError(t, err)
-	_, err = svc.SendRecoveryAlert(context.Background(), AlertContext{
+	_, err = svc.Send(context.Background(), sqlc.AlertTypeRecovery, AlertContext{
 		MonitorName:    "prod-api",
 		NotifySlack:    true,
 		SlackChannelID: "C01234ABCDE",
@@ -443,7 +442,7 @@ func TestNotificationService_SlackError_DoesNotBlockOthers(t *testing.T) {
 
 	token := encryptToken(t, "xoxb-test-token")
 
-	_, err := svc.SendDownAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeDown, AlertContext{
 		MonitorName:    "prod-api",
 		Email:          "u@example.com",
 		NotifyEmail:    true,
@@ -521,7 +520,7 @@ func TestNotificationService_SendCustomAlert_Email(t *testing.T) {
 	smtp := &mockSMTPAlerter{}
 	svc := NewNotificationService(smtp, nil, nil)
 
-	_, err := svc.SendCustomAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeCustom, AlertContext{
 		MonitorName:    "prod-api",
 		Email:          "u@example.com",
 		NotifyEmail:    true,
@@ -556,7 +555,7 @@ func TestNotificationService_SendCustomAlert_OneFieldOnly(t *testing.T) {
 			smtp := &mockSMTPAlerter{}
 			svc := NewNotificationService(smtp, nil, nil)
 
-			_, err := svc.SendCustomAlert(context.Background(), AlertContext{
+			_, err := svc.Send(context.Background(), sqlc.AlertTypeCustom, AlertContext{
 				MonitorName:    "prod-api",
 				Email:          "u@example.com",
 				NotifyEmail:    true,
@@ -584,7 +583,7 @@ func TestNotificationService_SendCustomAlert_DiscordChannel(t *testing.T) {
 
 	svc := NewNotificationService(nil, newTestDiscordAlerter(discordServer.URL), nil)
 
-	_, err := svc.SendCustomAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeCustom, AlertContext{
 		MonitorName:      "prod-api",
 		NotifyDiscord:    true,
 		DiscordChannelID: "111222333444",
@@ -614,7 +613,7 @@ func TestNotificationService_SendCustomAlert_DiscordTruncatesToLimit(t *testing.
 
 	svc := NewNotificationService(nil, newTestDiscordAlerter(discordServer.URL), nil)
 
-	_, err := svc.SendCustomAlert(context.Background(), AlertContext{
+	_, err := svc.Send(context.Background(), sqlc.AlertTypeCustom, AlertContext{
 		MonitorName:      "prod-api",
 		NotifyDiscord:    true,
 		DiscordChannelID: "111222333444",
@@ -660,7 +659,7 @@ func TestTruncateRunes(t *testing.T) {
 func TestNotificationService_SendCustomAlert_NilSafety(t *testing.T) {
 	svc := NewNotificationService(nil, nil, nil)
 
-	succeeded, err := svc.SendCustomAlert(context.Background(), AlertContext{
+	succeeded, err := svc.Send(context.Background(), sqlc.AlertTypeCustom, AlertContext{
 		MonitorName:    "prod-api",
 		ServiceMessage: "boom",
 	}, nil)
@@ -675,7 +674,7 @@ func TestNotificationService_SendCustomAlert_DisabledChannelSkipped(t *testing.T
 	smtp := &mockSMTPAlerter{}
 	svc := NewNotificationService(smtp, nil, nil)
 
-	succeeded, err := svc.SendCustomAlert(context.Background(), AlertContext{
+	succeeded, err := svc.Send(context.Background(), sqlc.AlertTypeCustom, AlertContext{
 		MonitorName:    "prod-api",
 		Email:          "u@example.com",
 		NotifyEmail:    false, // opted out
@@ -693,7 +692,7 @@ func TestNotificationService_SendCustomAlert_SkipsCompletedChannel(t *testing.T)
 	smtp := &mockSMTPAlerter{}
 	svc := NewNotificationService(smtp, nil, nil)
 
-	succeeded, err := svc.SendCustomAlert(context.Background(), AlertContext{
+	succeeded, err := svc.Send(context.Background(), sqlc.AlertTypeCustom, AlertContext{
 		MonitorName:    "prod-api",
 		Email:          "u@example.com",
 		NotifyEmail:    true,
@@ -711,7 +710,7 @@ func TestNotificationService_SendCustomAlert_ErrorPropagates(t *testing.T) {
 	smtp := &mockSMTPAlerter{customErr: fmt.Errorf("SMTP failed")}
 	svc := NewNotificationService(smtp, nil, nil)
 
-	succeeded, err := svc.SendCustomAlert(context.Background(), AlertContext{
+	succeeded, err := svc.Send(context.Background(), sqlc.AlertTypeCustom, AlertContext{
 		MonitorName:    "prod-api",
 		Email:          "u@example.com",
 		NotifyEmail:    true,
@@ -723,3 +722,18 @@ func TestNotificationService_SendCustomAlert_ErrorPropagates(t *testing.T) {
 }
 
 func (m *mockSMTPAlerter) SendMonitoringGapAlert(_ context.Context, _, _ string) error { return nil }
+
+func TestNotificationService_Send_UnknownTypeSendsNothing(t *testing.T) {
+	smtp := &mockSMTPAlerter{}
+	svc := NewNotificationService(smtp, nil, nil)
+
+	sent, err := svc.Send(context.Background(), "bogus", AlertContext{MonitorName: "m", Email: "a@b.com", NotifyEmail: true}, nil)
+
+	require.ErrorIs(t, err, ErrUnknownAlertType)
+	assert.Empty(t, sent)
+	assert.Empty(t, smtp.downCalls)
+	assert.False(t, KnownAlertType("bogus"))
+	for _, kind := range []string{sqlc.AlertTypeDown, sqlc.AlertTypeRecovery, sqlc.AlertTypeCustom, sqlc.AlertTypeMonitoringGap} {
+		assert.True(t, KnownAlertType(kind), kind)
+	}
+}

@@ -35,10 +35,7 @@ type AlertQuerier interface {
 
 // Notifier abstracts the notification service for unit testing.
 type Notifier interface {
-	SendMonitoringGapAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
-	SendDownAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
-	SendRecoveryAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
-	SendCustomAlert(ctx context.Context, ac notify.AlertContext, completed map[string]bool) ([]string, error)
+	Send(ctx context.Context, kind string, ac notify.AlertContext, completed map[string]bool) ([]string, error)
 }
 
 func main() {
@@ -178,23 +175,13 @@ func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier,
 	// re-send to them (prevents duplicate notifications on retry).
 	completed := parseChannelsCompleted(alert.ChannelsCompleted)
 
-	var succeeded []string
-	var dispatchErr error
-	switch alert.AlertType {
-	case sqlc.AlertTypeMonitoringGap:
-		succeeded, dispatchErr = notifier.SendMonitoringGapAlert(ctx, ac, completed)
-	case sqlc.AlertTypeDown:
-		succeeded, dispatchErr = notifier.SendDownAlert(ctx, ac, completed)
-	case sqlc.AlertTypeRecovery:
-		succeeded, dispatchErr = notifier.SendRecoveryAlert(ctx, ac, completed)
-	case sqlc.AlertTypeCustom:
-		succeeded, dispatchErr = notifier.SendCustomAlert(ctx, ac, completed)
-	default:
-		unknownErr := fmt.Errorf("unknown alert type %q", alert.AlertType)
+	if !notify.KnownAlertType(alert.AlertType) {
+		unknownErr := fmt.Errorf("%w %q", notify.ErrUnknownAlertType, alert.AlertType)
 		log.Printf("alertworker: %v for alert %s", unknownErr, alert.ID)
 		failAlert(ctx, queries, alert, unknownErr)
 		return
 	}
+	succeeded, dispatchErr := notifier.Send(ctx, alert.AlertType, ac, completed)
 
 	if dispatchErr != nil {
 		// Persist newly succeeded channels before retry so they're skipped next time.

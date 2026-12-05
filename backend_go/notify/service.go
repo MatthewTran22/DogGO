@@ -3,8 +3,10 @@ package notify
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 
+	"watchemgo/db/sqlc"
 	"watchemgo/mockmode"
 )
 
@@ -31,12 +33,23 @@ type AlertContext struct {
 	ServiceStatus  string
 }
 
-// channelAlerter dispatches alerts via a specific notification channel.
+// ErrUnknownAlertType is returned by Send for an alert type with no channel
+// renderer. The alertworker treats it as permanent.
+var ErrUnknownAlertType = errors.New("unknown alert type")
+
+// KnownAlertType reports whether kind is an alert type Send can deliver.
+func KnownAlertType(kind string) bool {
+	switch kind {
+	case sqlc.AlertTypeDown, sqlc.AlertTypeRecovery, sqlc.AlertTypeCustom, sqlc.AlertTypeMonitoringGap:
+		return true
+	}
+	return false
+}
+
+// channelAlerter sends alerts over one notification channel. Send renders kind
+// with that channel's own templates and mention rules.
 type channelAlerter interface {
-	SendMonitoringGap(ctx context.Context, ac AlertContext) error
-	SendDown(ctx context.Context, ac AlertContext) error
-	SendRecovery(ctx context.Context, ac AlertContext) error
-	SendCustom(ctx context.Context, ac AlertContext) error
+	Send(ctx context.Context, kind string, ac AlertContext) error
 	Enabled(ac AlertContext) bool
 	Name() string
 }
@@ -44,14 +57,18 @@ type channelAlerter interface {
 // smtpChannel adapts an Alerter (SMTP) to channelAlerter.
 type smtpChannel struct{ a Alerter }
 
-func (s smtpChannel) SendDown(ctx context.Context, ac AlertContext) error {
-	return s.a.SendDownAlert(ctx, ac.MonitorName, ac.Email)
-}
-func (s smtpChannel) SendRecovery(ctx context.Context, ac AlertContext) error {
-	return s.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.Email)
-}
-func (s smtpChannel) SendCustom(ctx context.Context, ac AlertContext) error {
-	return s.a.SendCustomAlert(ctx, ac.MonitorName, ac.Email, ac.ServiceStatus, ac.ServiceMessage)
+func (s smtpChannel) Send(ctx context.Context, kind string, ac AlertContext) error {
+	switch kind {
+	case sqlc.AlertTypeDown:
+		return s.a.SendDownAlert(ctx, ac.MonitorName, ac.Email)
+	case sqlc.AlertTypeRecovery:
+		return s.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.Email)
+	case sqlc.AlertTypeCustom:
+		return s.a.SendCustomAlert(ctx, ac.MonitorName, ac.Email, ac.ServiceStatus, ac.ServiceMessage)
+	case sqlc.AlertTypeMonitoringGap:
+		return s.a.SendMonitoringGapAlert(ctx, ac.MonitorName, ac.Email)
+	}
+	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
 func (s smtpChannel) Enabled(ac AlertContext) bool { return ac.NotifyEmail }
 func (s smtpChannel) Name() string                 { return "email" }
@@ -59,14 +76,18 @@ func (s smtpChannel) Name() string                 { return "email" }
 // discordChannel adapts *DiscordAlerter to channelAlerter.
 type discordChannel struct{ a *DiscordAlerter }
 
-func (d discordChannel) SendDown(ctx context.Context, ac AlertContext) error {
-	return d.a.SendDownAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID)
-}
-func (d discordChannel) SendRecovery(ctx context.Context, ac AlertContext) error {
-	return d.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID)
-}
-func (d discordChannel) SendCustom(ctx context.Context, ac AlertContext) error {
-	return d.a.SendCustomAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID, ac.ServiceStatus, ac.ServiceMessage)
+func (d discordChannel) Send(ctx context.Context, kind string, ac AlertContext) error {
+	switch kind {
+	case sqlc.AlertTypeDown:
+		return d.a.SendDownAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID)
+	case sqlc.AlertTypeRecovery:
+		return d.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID)
+	case sqlc.AlertTypeCustom:
+		return d.a.SendCustomAlert(ctx, ac.MonitorName, ac.DiscordUserID, ac.DiscordChannelID, ac.ServiceStatus, ac.ServiceMessage)
+	case sqlc.AlertTypeMonitoringGap:
+		return d.a.send(ctx, ac.DiscordUserID, ac.DiscordChannelID, gapMessage(ac.MonitorName), false)
+	}
+	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
 func (d discordChannel) Enabled(ac AlertContext) bool { return ac.NotifyDiscord }
 func (d discordChannel) Name() string                 { return "discord" }
@@ -74,14 +95,18 @@ func (d discordChannel) Name() string                 { return "discord" }
 // slackChannel adapts *SlackAlerter to channelAlerter.
 type slackChannel struct{ a *SlackAlerter }
 
-func (s slackChannel) SendDown(ctx context.Context, ac AlertContext) error {
-	return s.a.SendDownAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken)
-}
-func (s slackChannel) SendRecovery(ctx context.Context, ac AlertContext) error {
-	return s.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken)
-}
-func (s slackChannel) SendCustom(ctx context.Context, ac AlertContext) error {
-	return s.a.SendCustomAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken, ac.ServiceStatus, ac.ServiceMessage)
+func (s slackChannel) Send(ctx context.Context, kind string, ac AlertContext) error {
+	switch kind {
+	case sqlc.AlertTypeDown:
+		return s.a.SendDownAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken)
+	case sqlc.AlertTypeRecovery:
+		return s.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken)
+	case sqlc.AlertTypeCustom:
+		return s.a.SendCustomAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken, ac.ServiceStatus, ac.ServiceMessage)
+	case sqlc.AlertTypeMonitoringGap:
+		return s.a.send(ctx, ac.SlackChannelID, ac.SlackBotToken, gapMessage(ac.MonitorName))
+	}
+	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
 func (s slackChannel) Enabled(ac AlertContext) bool { return ac.NotifySlack }
 func (s slackChannel) Name() string                 { return "slack" }
@@ -107,10 +132,14 @@ func NewNotificationService(smtp Alerter, discord *DiscordAlerter, slack *SlackA
 	return svc
 }
 
-// dispatch sends an alert of the given kind to all enabled channels,
-// skipping any channels listed in completed (already sent on a prior attempt).
-// Returns the names of newly succeeded channels and a joined error for failures.
-func (s *NotificationService) dispatch(ctx context.Context, ac AlertContext, kind string, send func(channelAlerter, context.Context, AlertContext) error, completed map[string]bool) (succeeded []string, err error) {
+// Send delivers an alert of the given kind (a sqlc.AlertType* value) to all
+// enabled channels, skipping any listed in completed (already sent on a prior
+// attempt). Returns the names of newly succeeded channels and a joined error
+// for failures; an unknown kind returns ErrUnknownAlertType before sending.
+func (s *NotificationService) Send(ctx context.Context, kind string, ac AlertContext, completed map[string]bool) (succeeded []string, err error) {
+	if !KnownAlertType(kind) {
+		return nil, fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
+	}
 	if mockmode.Enabled() {
 		for _, channel := range []struct {
 			name    string
@@ -132,7 +161,7 @@ func (s *NotificationService) dispatch(ctx context.Context, ac AlertContext, kin
 		if !a.Enabled(ac) {
 			continue
 		}
-		if sendErr := send(a, ctx, ac); sendErr != nil {
+		if sendErr := a.Send(ctx, kind, ac); sendErr != nil {
 			log.Printf("notify: %s %s alert failed for %q: %v", a.Name(), kind, ac.MonitorName, sendErr)
 			errs = append(errs, sendErr)
 		} else {
@@ -141,39 +170,6 @@ func (s *NotificationService) dispatch(ctx context.Context, ac AlertContext, kin
 		}
 	}
 	return succeeded, errors.Join(errs...)
-}
-
-// SendDownAlert dispatches a down alert to all enabled channels, skipping
-// any in completed. Returns newly succeeded channel names and any errors.
-func (s *NotificationService) SendDownAlert(ctx context.Context, ac AlertContext, completed map[string]bool) ([]string, error) {
-	return s.dispatch(ctx, ac, "down", channelAlerter.SendDown, completed)
-}
-
-// SendRecoveryAlert dispatches a recovery alert to all enabled channels,
-// skipping any in completed. Returns newly succeeded channel names and any errors.
-func (s *NotificationService) SendRecoveryAlert(ctx context.Context, ac AlertContext, completed map[string]bool) ([]string, error) {
-	return s.dispatch(ctx, ac, "recovery", channelAlerter.SendRecovery, completed)
-}
-
-// SendCustomAlert dispatches a service-reported message/status to all enabled
-// channels, skipping any in completed. Returns newly succeeded channel names
-// and any errors.
-func (s *NotificationService) SendCustomAlert(ctx context.Context, ac AlertContext, completed map[string]bool) ([]string, error) {
-	return s.dispatch(ctx, ac, "custom", channelAlerter.SendCustom, completed)
-}
-
-// SendMonitoringGapAlert reports missing coverage without asserting failure or recovery.
-func (s *NotificationService) SendMonitoringGapAlert(ctx context.Context, ac AlertContext, completed map[string]bool) ([]string, error) {
-	return s.dispatch(ctx, ac, "monitoring_gap", channelAlerter.SendMonitoringGap, completed)
-}
-func (s smtpChannel) SendMonitoringGap(ctx context.Context, ac AlertContext) error {
-	return s.a.SendMonitoringGapAlert(ctx, ac.MonitorName, ac.Email)
-}
-func (d discordChannel) SendMonitoringGap(ctx context.Context, ac AlertContext) error {
-	return d.a.send(ctx, ac.DiscordUserID, ac.DiscordChannelID, gapMessage(ac.MonitorName), false)
-}
-func (s slackChannel) SendMonitoringGap(ctx context.Context, ac AlertContext) error {
-	return s.a.send(ctx, ac.SlackChannelID, ac.SlackBotToken, gapMessage(ac.MonitorName))
 }
 
 func gapMessage(name string) string {

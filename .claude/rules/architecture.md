@@ -103,11 +103,11 @@
 - Stale processing recovery runs every poll tick (every POLL_INTERVAL, default 5s) as the first step of `processAlerts`. Two queries: `ArchiveStaleProcessingFailed` moves exhausted-retry alerts to history, then `ResetStaleProcessingToRetry` resets retryable alerts to pending. Both use `FOR UPDATE SKIP LOCKED` and are no-ops when nothing is stale.
 
 ## Multi-Channel Notifications
-- `NotificationService` uses `ChannelAlerter` interface with adapter pattern (smtpChannel, discordChannel, slackChannel).
+- `NotificationService.Send(ctx, kind, ac, completed)` is the single entry point; `kind` is a `sqlc.AlertType*` value and `notify.KnownAlertType` gates it (the alertworker fails unknown types permanently). Each channel is a `channelAlerter` adapter (smtpChannel, discordChannel, slackChannel) whose `Send` switches on `kind` to that channel's own renderer, so mention/escaping rules stay per channel.
 - `NewNotificationService(smtp, discord, slack)` is nil-safe — nil args skipped.
 - Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), `notify_slack` (default false).
 - `GetUserNotificationInfo` joins users + monitors + user_providers + slack_installations in one query. Also returns `monitor_name` — alertworker uses this single query instead of separate `GetMonitorByID` + notification info calls.
-- Adding a new channel: (1) implement alerter, (2) add ChannelAlerter adapter, (3) add parameter to NewNotificationService. Each alerter implements `SendDownAlert` / `SendRecoveryAlert` / `SendCustomAlert`; `notify.serviceDetail` renders the reported status/message for all three channels, omitting whichever field is empty.
+- Adding a new channel: (1) implement alerter, (2) add a `channelAlerter` adapter, (3) add parameter to NewNotificationService. Adding a new alert type: add it to `KnownAlertType` and a case to each adapter's `Send`. Each alerter implements `SendDownAlert` / `SendRecoveryAlert` / `SendCustomAlert` (SMTP also `SendMonitoringGapAlert`); `notify.serviceDetail` renders the reported status/message for all three channels, omitting whichever field is empty.
 
 ## Discord Integration
 - Reuses OAuth application as bot. `DiscordHTTP` embedded struct shared by alerter and client (DRY).
