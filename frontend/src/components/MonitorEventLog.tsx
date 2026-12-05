@@ -144,7 +144,7 @@ function MonitorEventLog({ monitorId }: Props) {
               void query.fetchNextPage()
             }}
           >
-            {query.isFetchingNextPage ? 'Loading…' : 'Load more'}
+            {query.isFetchingNextPage ? 'Loading…' : 'Show more'}
           </button>
         </div>
       ) : null}

@@ -124,7 +124,8 @@ func main() {
 
 	monitorPage := &handlers.MonitorPageHandler{Queries: queries}
 	events := &handlers.EventsHandler{Queries: queries}
-	registerMonitorRoutes(mux, auth.RequireUser, auth.OptionalUser, monitorPage, events)
+	uptime := &handlers.UptimeHandler{Queries: queries}
+	registerMonitorRoutes(mux, auth.RequireUser, auth.OptionalUser, monitorPage, events, uptime)
 
 	discord := &handlers.DiscordHandler{
 		Client:       discordClient,
@@ -253,11 +254,13 @@ func registerMonitorRoutes(
 	optionalUser func(http.HandlerFunc) http.HandlerFunc,
 	monitorPage *handlers.MonitorPageHandler,
 	events *handlers.EventsHandler,
+	uptime *handlers.UptimeHandler,
 ) {
 	// The monitor page and analytics data are read-only. Only the owner-scoped
 	// public-access setting has a mutation route.
 	mux.HandleFunc("GET /api/monitors/{id}", optionalUser(monitorPage.Show))
 	mux.HandleFunc("GET /api/monitors/{id}/events", optionalUser(events.List))
+	mux.HandleFunc("GET /api/monitors/{id}/uptime", optionalUser(uptime.Show))
 	mux.HandleFunc("GET /api/monitors/{id}/public-access", requireUser(monitorPage.GetPublicAccess))
 	mux.HandleFunc("PUT /api/monitors/{id}/public-access", requireUser(monitorPage.SetPublicAccess))
 }

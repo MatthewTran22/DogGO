@@ -7,6 +7,7 @@ import { FormError } from '../components/Field'
 import CoverageGapNotice from '../components/CoverageGapNotice'
 import StatusBadge from '../components/StatusBadge'
 import MonitorEventLog from '../components/MonitorEventLog'
+import UptimeStrip from '../components/UptimeStrip'
 import DeadlineBar from '../components/DeadlineBar'
 import { useNow } from '../hooks/useNow'
 import type { MonitorPage } from '../types'
@@ -271,7 +272,7 @@ function MonitorEvents() {
 
           <section className={styles.section}>
             <div className={styles.sectionHeading}>Uptime</div>
-            <div className={styles.chartPlaceholder}>Visualization coming soon</div>
+            <UptimeStrip monitorId={monitor.data.id} />
           </section>
         </>
       )}

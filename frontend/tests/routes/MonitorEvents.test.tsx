@@ -48,6 +48,11 @@ function renderPage() {
 
 beforeEach(() => {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+  vi.spyOn(endpoints, 'getMonitorUptime').mockResolvedValue({
+    time_zone: 'UTC',
+    uptime_percent: 100,
+    days: [{ date: '2026-09-30', monitored_seconds: 3600, down_seconds: 0 }],
+  })
 })
 
 describe('MonitorEvents unified page', () => {
@@ -94,6 +99,15 @@ describe('MonitorEvents unified page', () => {
     const { findByText } = renderPage()
     // 30 s into a 5-minute interval.
     expect(await findByText('Next ping due in 4 min')).toBeInTheDocument()
+  })
+
+  it('shows the uptime strip instead of a placeholder', async () => {
+    vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'not authenticated'))
+    vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue(page)
+    mockEmptyEvents()
+    const { findByRole, queryByText } = renderPage()
+    expect(await findByRole('list', { name: 'Daily uptime, last 1 days' })).toBeInTheDocument()
+    expect(queryByText('Visualization coming soon')).not.toBeInTheDocument()
   })
 
   it('shows no countdown for a monitor that is down', async () => {

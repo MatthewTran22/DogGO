@@ -1,0 +1,59 @@
+.summary {
+  margin-bottom: var(--space-md);
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.percent {
+  font-size: 20px;
+  font-weight: 650;
+  color: var(--white);
+}
+
+.bars {
+  display: flex;
+  gap: 3px;
+  height: 36px;
+  list-style: none;
+}
+
+.bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  border-radius: 2px;
+}
+
+.none {
+  background: var(--card-border);
+}
+
+.up {
+  background: var(--ok);
+}
+
+.down {
+  background: var(--accent);
+}
+
+.axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.note {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.retry {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}

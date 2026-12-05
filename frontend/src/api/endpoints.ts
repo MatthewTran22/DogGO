@@ -20,6 +20,7 @@ import type {
   SlackChannelsResponse,
   SlackWorkspace,
   UserProfile,
+  MonitorUptime,
 } from '../types'
 
 // ── Session / config ────────────────────────────────────────────────────────
@@ -80,6 +81,12 @@ export const getMonitorPage = (id: string) =>
     skipUnauthorizedRedirect: true,
   })
 
+export const getMonitorUptime = (id: string, timeZone: string) =>
+  apiFetch<MonitorUptime>(
+    `/api/monitors/${encodeURIComponent(id)}/uptime?${new URLSearchParams({ tz: timeZone }).toString()}`,
+    { skipUnauthorizedRedirect: true },
+  )
+
 export const getPublicAccess = (id: string) =>
   apiFetch<PublicAccessSettings>(
     `/api/monitors/${encodeURIComponent(id)}/public-access`,
@@ -93,13 +100,17 @@ export const setPublicAccess = (id: string, enabled: boolean) =>
 
 // ── Monitor events ──────────────────────────────────────────────────────────
 
+// The event log shows this many events at first and adds this many per
+// "Show more", so a flapping monitor doesn't produce a very long page.
+export const EVENTS_PAGE_SIZE = 10
+
 export type MonitorEventsCursor = { before: string; before_id: string }
 
 export const listMonitorEvents = (
   id: string,
   cursor?: MonitorEventsCursor,
 ) => {
-  const params = new URLSearchParams({ limit: '50' })
+  const params = new URLSearchParams({ limit: String(EVENTS_PAGE_SIZE) })
   if (cursor) {
     params.set('before', cursor.before)
     params.set('before_id', cursor.before_id)

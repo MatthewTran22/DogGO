@@ -101,6 +101,20 @@ export type MonitorPage = {
   is_owner: boolean
 }
 
+// Per-day uptime for the monitor page's 30-day strip, in the viewer's time zone.
+export type UptimeDay = {
+  date: string // YYYY-MM-DD
+  monitored_seconds: number
+  down_seconds: number
+}
+
+export type MonitorUptime = {
+  time_zone: string
+  days: UptimeDay[]
+  // Null when nothing was monitored in the period.
+  uptime_percent: number | null
+}
+
 // Owner-only configuration returned by /api/monitors/{id}/public-access.
 export type PublicAccessSettings = {
   enabled: boolean
