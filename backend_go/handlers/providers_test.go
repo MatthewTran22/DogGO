@@ -100,8 +100,7 @@ func TestProviderList_Success(t *testing.T) {
 	}}
 
 	req := authReq(http.MethodGet, "/api/user/providers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -116,8 +115,7 @@ func TestProviderList_Empty(t *testing.T) {
 	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
 
 	req := authReq(http.MethodGet, "/api/user/providers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -130,8 +128,7 @@ func TestProviderList_Unauthenticated(t *testing.T) {
 	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
 
 	req := unauthReq(http.MethodGet, "/api/user/providers")
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -144,8 +141,7 @@ func TestProviderList_DBError(t *testing.T) {
 	}}
 
 	req := authReq(http.MethodGet, "/api/user/providers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -163,8 +159,7 @@ func TestProviderUnlink_Success(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
 	req.SetPathValue("provider", "github")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 }
@@ -187,8 +182,7 @@ func TestProviderUnlink_LocksUserBeforeDeleting(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
 	req.SetPathValue("provider", "github")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Equal(t, []string{"lock", "unlink"}, order)
@@ -196,11 +190,7 @@ func TestProviderUnlink_LocksUserBeforeDeleting(t *testing.T) {
 
 func TestProviderUnlink_TxPath_LocksThenDeletesThenCommits(t *testing.T) {
 	var sqls []string
-	committed := false
-	tx := &mockTx{
-		execFn:   func(sql string) error { sqls = append(sqls, sql); return nil },
-		commitFn: func() error { committed = true; return nil },
-	}
+	tx := &fakeTx{execFn: func(sql string) error { sqls = append(sqls, sql); return nil }}
 	h := &ProviderHandler{
 		Queries: &mockProviderQuerier{getProvidersFn: func(context.Context, uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error) {
 			return nil, nil
@@ -215,7 +205,7 @@ func TestProviderUnlink_TxPath_LocksThenDeletesThenCommits(t *testing.T) {
 	require.Len(t, sqls, 2)
 	assert.Contains(t, sqls[0], "FOR UPDATE", "first statement must lock the user row")
 	assert.Contains(t, sqls[1], "DELETE FROM user_providers", "the guarded delete must run after the lock")
-	assert.True(t, committed)
+	assert.True(t, tx.committed)
 }
 
 func TestProviderUnlink_TxPath_BeginFails(t *testing.T) {
@@ -225,8 +215,7 @@ func TestProviderUnlink_TxPath_BeginFails(t *testing.T) {
 	}
 	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
 	req.SetPathValue("provider", "github")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
@@ -246,8 +235,7 @@ func TestProviderUnlink_LastProvider(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/google", nil)
 	req.SetPathValue("provider", "google")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusConflict, rec.Code)
 	assert.Contains(t, rec.Body.String(), "cannot unlink last provider")
@@ -268,8 +256,7 @@ func TestProviderUnlink_NotLinked(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
 	req.SetPathValue("provider", "github")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Contains(t, rec.Body.String(), "provider not linked")
@@ -280,8 +267,7 @@ func TestProviderUnlink_InvalidProvider(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/twitter", nil)
 	req.SetPathValue("provider", "twitter")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "invalid provider")
@@ -292,8 +278,7 @@ func TestProviderUnlink_Unauthenticated(t *testing.T) {
 
 	req := unauthReq(http.MethodDelete, "/api/user/providers/google")
 	req.SetPathValue("provider", "google")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -307,8 +292,7 @@ func TestProviderUnlink_DBError(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/google", nil)
 	req.SetPathValue("provider", "google")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -326,8 +310,7 @@ func TestProviderUnlink_DisambiguateDBError(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/google", nil)
 	req.SetPathValue("provider", "google")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -350,8 +333,7 @@ func TestProviderUnlink_InvalidatesDiscordCache(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
 	req.SetPathValue("provider", "discord")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 
@@ -372,8 +354,7 @@ func TestProviderUnlink_NilDiscord_NoPanic(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
 	req.SetPathValue("provider", "discord")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 }
@@ -415,8 +396,7 @@ func TestProviderUnlink_RevokesUpstreamToken(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
 	req.SetPathValue("provider", "discord")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 
@@ -451,8 +431,7 @@ func TestProviderUnlink_NoStoredToken_SkipsRevoke(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
 	req.SetPathValue("provider", "discord")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.False(t, revokeHit, "no stored token — revoke endpoint should not have been called")
@@ -488,8 +467,7 @@ func TestProviderUnlink_RevokeFailure_StillSucceeds(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
 	req.SetPathValue("provider", "discord")
-	rec := httptest.NewRecorder()
-	h.Unlink(rec, req)
+	rec := serve(h.Unlink, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 
@@ -517,8 +495,7 @@ func TestGetProfile_Success(t *testing.T) {
 	}}
 
 	req := authReq(http.MethodGet, "/api/user", nil)
-	rec := httptest.NewRecorder()
-	h.GetProfile(rec, req)
+	rec := serve(h.GetProfile, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -532,8 +509,7 @@ func TestGetProfile_Unauthenticated(t *testing.T) {
 	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
 
 	req := unauthReq(http.MethodGet, "/api/user")
-	rec := httptest.NewRecorder()
-	h.GetProfile(rec, req)
+	rec := serve(h.GetProfile, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -546,8 +522,7 @@ func TestGetProfile_DBError(t *testing.T) {
 	}}
 
 	req := authReq(http.MethodGet, "/api/user", nil)
-	rec := httptest.NewRecorder()
-	h.GetProfile(rec, req)
+	rec := serve(h.GetProfile, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -572,8 +547,7 @@ func TestUpdateProfile_Success(t *testing.T) {
 		"name":  "Bob",
 		"email": "bob@example.com",
 	})
-	rec := httptest.NewRecorder()
-	h.UpdateProfile(rec, req)
+	rec := serve(h.UpdateProfile, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -590,8 +564,7 @@ func TestUpdateProfile_EmptyEmail(t *testing.T) {
 		"name":  "Bob",
 		"email": "",
 	})
-	rec := httptest.NewRecorder()
-	h.UpdateProfile(rec, req)
+	rec := serve(h.UpdateProfile, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "email is required")
@@ -616,8 +589,7 @@ func TestUpdateProfile_InvalidEmailFormat(t *testing.T) {
 				"name":  "Bob",
 				"email": tc.email,
 			})
-			rec := httptest.NewRecorder()
-			h.UpdateProfile(rec, req)
+			rec := serve(h.UpdateProfile, req)
 
 			assert.Equal(t, http.StatusBadRequest, rec.Code)
 			assert.Contains(t, rec.Body.String(), "invalid email format")
@@ -632,8 +604,7 @@ func TestUpdateProfile_NameTooLong(t *testing.T) {
 		"name":  strings.Repeat("a", 101),
 		"email": "bob@example.com",
 	})
-	rec := httptest.NewRecorder()
-	h.UpdateProfile(rec, req)
+	rec := serve(h.UpdateProfile, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "name exceeds maximum length")
@@ -646,8 +617,7 @@ func TestUpdateProfile_EmailTooLong(t *testing.T) {
 		"name":  "Bob",
 		"email": strings.Repeat("a", 245) + "@example.com",
 	})
-	rec := httptest.NewRecorder()
-	h.UpdateProfile(rec, req)
+	rec := serve(h.UpdateProfile, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "email exceeds maximum length")
@@ -657,8 +627,7 @@ func TestUpdateProfile_Unauthenticated(t *testing.T) {
 	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
 
 	req := unauthReq(http.MethodPut, "/api/user")
-	rec := httptest.NewRecorder()
-	h.UpdateProfile(rec, req)
+	rec := serve(h.UpdateProfile, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -668,8 +637,7 @@ func TestUpdateProfile_InvalidBody(t *testing.T) {
 
 	req := authReq(http.MethodPut, "/api/user", nil)
 	req.Body = http.NoBody
-	rec := httptest.NewRecorder()
-	h.UpdateProfile(rec, req)
+	rec := serve(h.UpdateProfile, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -685,8 +653,7 @@ func TestUpdateProfile_DBError(t *testing.T) {
 		"name":  "Bob",
 		"email": "bob@example.com",
 	})
-	rec := httptest.NewRecorder()
-	h.UpdateProfile(rec, req)
+	rec := serve(h.UpdateProfile, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -704,8 +671,7 @@ func TestDeleteAccount_Success(t *testing.T) {
 	}}
 
 	req := authReq(http.MethodDelete, "/api/user", nil)
-	rec := httptest.NewRecorder()
-	h.DeleteAccount(rec, req)
+	rec := serve(h.DeleteAccount, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.True(t, deleted)
@@ -715,8 +681,7 @@ func TestDeleteAccount_Unauthenticated(t *testing.T) {
 	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
 
 	req := unauthReq(http.MethodDelete, "/api/user")
-	rec := httptest.NewRecorder()
-	h.DeleteAccount(rec, req)
+	rec := serve(h.DeleteAccount, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -729,8 +694,7 @@ func TestDeleteAccount_DBError(t *testing.T) {
 	}}
 
 	req := authReq(http.MethodDelete, "/api/user", nil)
-	rec := httptest.NewRecorder()
-	h.DeleteAccount(rec, req)
+	rec := serve(h.DeleteAccount, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }

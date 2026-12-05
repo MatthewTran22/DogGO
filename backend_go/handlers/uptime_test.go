@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -54,8 +53,7 @@ func TestUptimeShow_ComputesPercentFromDays(t *testing.T) {
 		{Day: day("2026-12-04"), MonitoredSeconds: 86400, DownSeconds: 864},
 		{Day: day("2026-12-05"), MonitoredSeconds: 43200, DownSeconds: 0},
 	}}
-	w := httptest.NewRecorder()
-	(&UptimeHandler{Queries: q}).Show(w, uptimeRequest(true, "tz=America/Los_Angeles"))
+	w := serve((&UptimeHandler{Queries: q}).Show, uptimeRequest(true, "tz=America/Los_Angeles"))
 
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
@@ -77,8 +75,7 @@ func TestUptimeShow_ComputesPercentFromDays(t *testing.T) {
 
 func TestUptimeShow_NoDataIsNullNotHundred(t *testing.T) {
 	q := &mockUptimeQuerier{rows: []sqlc.GetMonitorUptimeDaysRow{{Day: day("2026-12-05")}}}
-	w := httptest.NewRecorder()
-	(&UptimeHandler{Queries: q}).Show(w, uptimeRequest(false, ""))
+	w := serve((&UptimeHandler{Queries: q}).Show, uptimeRequest(false, ""))
 
 	require.Equal(t, http.StatusOK, w.Code)
 	var got map[string]any
@@ -92,8 +89,7 @@ func TestUptimeShow_RejectsBadTimeZones(t *testing.T) {
 	for _, tz := range []string{"Mars/Olympus", "Local", "../../etc/passwd", string(make([]byte, 65))} {
 		t.Run(tz, func(t *testing.T) {
 			q := &mockUptimeQuerier{}
-			w := httptest.NewRecorder()
-			(&UptimeHandler{Queries: q}).Show(w, uptimeRequest(true, "tz="+tz))
+			w := serve((&UptimeHandler{Queries: q}).Show, uptimeRequest(true, "tz="+tz))
 			assert.Equal(t, http.StatusBadRequest, w.Code)
 			assert.Zero(t, q.daysCall)
 		})
@@ -102,8 +98,7 @@ func TestUptimeShow_RejectsBadTimeZones(t *testing.T) {
 
 func TestUptimeShow_TimeZonePostgresDoesNotKnowIsBadRequest(t *testing.T) {
 	q := &mockUptimeQuerier{daysErr: &pgconn.PgError{Code: "22023", Message: `time zone "X" not recognized`}}
-	w := httptest.NewRecorder()
-	(&UptimeHandler{Queries: q}).Show(w, uptimeRequest(true, "tz=UTC"))
+	w := serve((&UptimeHandler{Queries: q}).Show, uptimeRequest(true, "tz=UTC"))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -125,8 +120,7 @@ func TestUptimeShow_Errors(t *testing.T) {
 			if tt.path != "" {
 				r.SetPathValue("id", tt.path)
 			}
-			w := httptest.NewRecorder()
-			(&UptimeHandler{Queries: tt.querier}).Show(w, r)
+			w := serve((&UptimeHandler{Queries: tt.querier}).Show, r)
 			assert.Equal(t, tt.wantCode, w.Code)
 			if tt.wantCode == http.StatusNotFound {
 				assert.Zero(t, tt.querier.daysCall, "no uptime query for an inaccessible monitor")

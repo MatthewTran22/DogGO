@@ -189,8 +189,7 @@ func TestCreate_Success(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusCreated, rec.Code)
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
@@ -209,8 +208,7 @@ func TestCreate_InvalidJSON(t *testing.T) {
 
 	req := authReq(http.MethodPost, "/api/servers", nil)
 	req.Body = http.NoBody
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -247,8 +245,7 @@ func TestCreate_ValidationErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			req := authReq(http.MethodPost, "/api/servers", tt.body)
-			rec := httptest.NewRecorder()
-			h.Create(rec, req)
+			rec := serve(h.Create, req)
 
 			assert.Equal(t, http.StatusBadRequest, rec.Code)
 			assert.Contains(t, rec.Body.String(), tt.want)
@@ -269,8 +266,7 @@ func TestCreate_TrimsWhitespace(t *testing.T) {
 
 	body := serverRequest{Name: "  prod-api  ", IntervalSec: 60, GracePeriod: 3}
 	req := authReq(http.MethodPost, "/api/servers", body)
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusCreated, rec.Code)
 }
@@ -285,8 +281,7 @@ func TestCreate_DBError(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -295,20 +290,12 @@ func TestCreate_NoAuth(t *testing.T) {
 	h := &ServerHandler{Queries: &mockQuerier{}}
 
 	req := unauthReq(http.MethodPost, "/api/servers")
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
-// --- mockTxBeginner ---
-
-// mockRow satisfies pgx.Row for test purposes.
-type mockRow struct {
-	scanFn func(dest ...any) error
-}
-
-func (r *mockRow) Scan(dest ...any) error { return r.scanFn(dest...) }
+// --- Transaction row fakes ---
 
 // limitCheckRow returns a mockRow that scans CheckMonitorLimit results.
 func limitCheckRow(limit int32, limitValid bool, count int32) *mockRow {
@@ -341,48 +328,6 @@ func createMonitorRow() *mockRow {
 	}}
 }
 
-// mockTx satisfies pgx.Tx for test purposes. Only Commit, Rollback, and
-// QueryRow are implemented; other promoted methods panic if called (test bug).
-type mockTx struct {
-	pgx.Tx     // embed to satisfy interface; unused methods panic
-	calls      int
-	queryRowFn func(call int) pgx.Row
-	commitFn   func() error           // nil = success
-	execFn     func(sql string) error // nil = success
-	// order records each statement kind in the order it ran ("exec"/"queryRow"),
-	// so tests can assert the user lock is taken before the limit check.
-	order []string
-}
-
-func (m *mockTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
-	m.order = append(m.order, "exec")
-	if m.execFn != nil {
-		return pgconn.CommandTag{}, m.execFn(sql)
-	}
-	return pgconn.CommandTag{}, nil
-}
-
-func (m *mockTx) Commit(_ context.Context) error {
-	if m.commitFn != nil {
-		return m.commitFn()
-	}
-	return nil
-}
-func (m *mockTx) Rollback(_ context.Context) error { return nil }
-func (m *mockTx) QueryRow(_ context.Context, _ string, _ ...any) pgx.Row {
-	m.order = append(m.order, "queryRow")
-	m.calls++
-	return m.queryRowFn(m.calls)
-}
-
-type mockTxBeginner struct {
-	beginFn func(ctx context.Context) (pgx.Tx, error)
-}
-
-func (m *mockTxBeginner) Begin(ctx context.Context) (pgx.Tx, error) {
-	return m.beginFn(ctx)
-}
-
 // --- Monitor limit tests ---
 
 func TestCreate_UnderLimit(t *testing.T) {
@@ -396,8 +341,7 @@ func TestCreate_UnderLimit(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusCreated, rec.Code)
 }
@@ -409,8 +353,7 @@ func TestCreate_AtLimit(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Body.String(), "monitor limit reached")
@@ -423,8 +366,7 @@ func TestCreate_OverLimit(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Body.String(), "monitor limit reached")
@@ -441,8 +383,7 @@ func TestCreate_UnlimitedUser(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusCreated, rec.Code)
 }
@@ -456,8 +397,7 @@ func TestCreate_LimitCheckDBError(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.Contains(t, rec.Body.String(), "failed to create monitor")
@@ -470,8 +410,7 @@ func TestCreate_ZeroLimit(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Body.String(), "monitor limit reached")
@@ -480,7 +419,7 @@ func TestCreate_ZeroLimit(t *testing.T) {
 // --- Transactional create tests ---
 
 func TestCreate_TxPath_Success(t *testing.T) {
-	tx := &mockTx{queryRowFn: func(call int) pgx.Row {
+	tx := &fakeTx{queryRowFn: func(call int) pgx.Row {
 		switch call {
 		case 1:
 			return limitCheckRow(5, true, 2)
@@ -497,8 +436,7 @@ func TestCreate_TxPath_Success(t *testing.T) {
 	h := &ServerHandler{Pool: pool}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusCreated, rec.Code)
 	// LockUser (exec) must run as its own statement before the limit check,
@@ -507,7 +445,7 @@ func TestCreate_TxPath_Success(t *testing.T) {
 }
 
 func TestCreate_TxPath_LockFails(t *testing.T) {
-	tx := &mockTx{
+	tx := &fakeTx{
 		execFn: func(string) error { return errors.New("lock timeout") },
 		queryRowFn: func(call int) pgx.Row {
 			t.Fatalf("no query may run after the lock fails (call %d)", call)
@@ -517,32 +455,27 @@ func TestCreate_TxPath_LockFails(t *testing.T) {
 	pool := &mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil }}
 	h := &ServerHandler{Pool: pool}
 
-	rec := httptest.NewRecorder()
-	h.Create(rec, authReq(http.MethodPost, "/api/servers", validBody()))
+	rec := serve(h.Create, authReq(http.MethodPost, "/api/servers", validBody()))
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
 func TestCreate_TxPath_LimitHit(t *testing.T) {
-	committed := false
-	tx := &mockTx{
-		queryRowFn: func(call int) pgx.Row {
-			return limitCheckRow(5, true, 5) // at limit
-		},
-		commitFn: func() error { committed = true; return nil },
-	}
+	tx := &fakeTx{queryRowFn: func(call int) pgx.Row {
+		return limitCheckRow(5, true, 5) // at limit
+	}}
 	pool := &mockTxBeginner{
 		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
 	}
 	h := &ServerHandler{Pool: pool}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Body.String(), "monitor limit reached")
-	assert.False(t, committed, "a limit hit must roll back, not commit")
+	assert.False(t, tx.committed, "a limit hit must roll back, not commit")
+	assert.True(t, tx.rolledBack)
 }
 
 func TestCreate_TxPath_BeginError(t *testing.T) {
@@ -554,15 +487,14 @@ func TestCreate_TxPath_BeginError(t *testing.T) {
 	h := &ServerHandler{Pool: pool}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.Contains(t, rec.Body.String(), "failed to create monitor")
 }
 
 func TestCreate_TxPath_CommitError(t *testing.T) {
-	tx := &mockTx{
+	tx := &fakeTx{
 		queryRowFn: func(call int) pgx.Row {
 			switch call {
 			case 1:
@@ -574,7 +506,7 @@ func TestCreate_TxPath_CommitError(t *testing.T) {
 				return nil
 			}
 		},
-		commitFn: func() error { return fmt.Errorf("serialization failure") },
+		commitErr: fmt.Errorf("serialization failure"),
 	}
 	pool := &mockTxBeginner{
 		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
@@ -582,15 +514,14 @@ func TestCreate_TxPath_CommitError(t *testing.T) {
 	h := &ServerHandler{Pool: pool}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.Contains(t, rec.Body.String(), "failed to create monitor")
 }
 
 func TestCreate_TxPath_CreateDBError(t *testing.T) {
-	tx := &mockTx{queryRowFn: func(call int) pgx.Row {
+	tx := &fakeTx{queryRowFn: func(call int) pgx.Row {
 		switch call {
 		case 1:
 			return limitCheckRow(5, true, 2) // under limit, proceed to create
@@ -609,8 +540,7 @@ func TestCreate_TxPath_CreateDBError(t *testing.T) {
 	h := &ServerHandler{Pool: pool}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.Contains(t, rec.Body.String(), "failed to create monitor")
@@ -631,8 +561,7 @@ func TestList_Success(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -658,8 +587,7 @@ func TestList_Pagination(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers?page=3", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -680,8 +608,7 @@ func TestList_InvalidPage(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers?page=abc", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -699,8 +626,7 @@ func TestList_Empty(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -719,8 +645,7 @@ func TestList_DBError(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -757,8 +682,7 @@ func TestList_SortDispatch(t *testing.T) {
 				target += "?sort=" + tt.sort
 			}
 			req := authReq(http.MethodGet, target, nil)
-			rec := httptest.NewRecorder()
-			h.List(rec, req)
+			rec := serve(h.List, req)
 
 			assert.Equal(t, http.StatusOK, rec.Code)
 			assert.Equal(t, tt.wantSort, called, "expected sort %q to be passed to the query", tt.wantSort)
@@ -785,8 +709,7 @@ func TestList_SortWithPagination(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers?sort=name&page=3", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -815,8 +738,7 @@ func TestList_UsageLimited(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -839,8 +761,7 @@ func TestList_UsageUnlimited(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -862,8 +783,7 @@ func TestList_UsageDBError(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.Contains(t, rec.Body.String(), "failed to list monitors")
@@ -884,8 +804,7 @@ func TestGet_Success(t *testing.T) {
 
 	req := authReq(http.MethodGet, "/api/servers/"+want.ID.String(), nil)
 	req.SetPathValue("id", want.ID.String())
-	rec := httptest.NewRecorder()
-	h.Get(rec, req)
+	rec := serve(h.Get, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -906,8 +825,7 @@ func TestGet_NotFound(t *testing.T) {
 	mid := uuid.New()
 	req := authReq(http.MethodGet, "/api/servers/"+mid.String(), nil)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Get(rec, req)
+	rec := serve(h.Get, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -917,8 +835,7 @@ func TestGet_InvalidID(t *testing.T) {
 
 	req := authReq(http.MethodGet, "/api/servers/not-a-uuid", nil)
 	req.SetPathValue("id", "not-a-uuid")
-	rec := httptest.NewRecorder()
-	h.Get(rec, req)
+	rec := serve(h.Get, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -934,8 +851,7 @@ func TestGet_DBError(t *testing.T) {
 	mid := uuid.New()
 	req := authReq(http.MethodGet, "/api/servers/"+mid.String(), nil)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Get(rec, req)
+	rec := serve(h.Get, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -963,8 +879,7 @@ func TestUpdate_Success(t *testing.T) {
 	body := serverRequest{Name: "updated-name", IntervalSec: 120, GracePeriod: 5}
 	req := authReq(http.MethodPut, "/api/servers/"+want.ID.String(), body)
 	req.SetPathValue("id", want.ID.String())
-	rec := httptest.NewRecorder()
-	h.Update(rec, req)
+	rec := serve(h.Update, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -985,8 +900,7 @@ func TestUpdate_NotFound(t *testing.T) {
 	mid := uuid.New()
 	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), validBody())
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Update(rec, req)
+	rec := serve(h.Update, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -1013,8 +927,7 @@ func TestUpdate_ValidationErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req := authReq(http.MethodPut, "/api/servers/"+mid.String(), tt.body)
 			req.SetPathValue("id", mid.String())
-			rec := httptest.NewRecorder()
-			h.Update(rec, req)
+			rec := serve(h.Update, req)
 
 			assert.Equal(t, http.StatusBadRequest, rec.Code)
 			assert.Contains(t, rec.Body.String(), tt.want)
@@ -1029,8 +942,7 @@ func TestUpdate_InvalidJSON(t *testing.T) {
 	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), nil)
 	req.SetPathValue("id", mid.String())
 	req.Body = http.NoBody
-	rec := httptest.NewRecorder()
-	h.Update(rec, req)
+	rec := serve(h.Update, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -1040,8 +952,7 @@ func TestUpdate_InvalidID(t *testing.T) {
 
 	req := authReq(http.MethodPut, "/api/servers/bad", validBody())
 	req.SetPathValue("id", "bad")
-	rec := httptest.NewRecorder()
-	h.Update(rec, req)
+	rec := serve(h.Update, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -1060,8 +971,7 @@ func TestDelete_Success(t *testing.T) {
 	mid := uuid.New()
 	req := authReq(http.MethodDelete, "/api/servers/"+mid.String(), nil)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Delete(rec, req)
+	rec := serve(h.Delete, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Empty(t, rec.Body.String())
@@ -1078,8 +988,7 @@ func TestDelete_NotFound(t *testing.T) {
 	mid := uuid.New()
 	req := authReq(http.MethodDelete, "/api/servers/"+mid.String(), nil)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Delete(rec, req)
+	rec := serve(h.Delete, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -1095,8 +1004,7 @@ func TestDelete_DBError(t *testing.T) {
 	mid := uuid.New()
 	req := authReq(http.MethodDelete, "/api/servers/"+mid.String(), nil)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Delete(rec, req)
+	rec := serve(h.Delete, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -1106,8 +1014,7 @@ func TestDelete_InvalidID(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/servers/bad", nil)
 	req.SetPathValue("id", "bad")
-	rec := httptest.NewRecorder()
-	h.Delete(rec, req)
+	rec := serve(h.Delete, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -1127,8 +1034,7 @@ func TestRotateKey_Success(t *testing.T) {
 	mid := uuid.New()
 	req := authReq(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.RotateKey(rec, req)
+	rec := serve(h.RotateKey, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -1148,8 +1054,7 @@ func TestRotateKey_NotFound(t *testing.T) {
 	mid := uuid.New()
 	req := authReq(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.RotateKey(rec, req)
+	rec := serve(h.RotateKey, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -1165,8 +1070,7 @@ func TestRotateKey_DBError(t *testing.T) {
 	mid := uuid.New()
 	req := authReq(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.RotateKey(rec, req)
+	rec := serve(h.RotateKey, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -1176,8 +1080,7 @@ func TestRotateKey_InvalidID(t *testing.T) {
 
 	req := authReq(http.MethodPost, "/api/servers/bad/rotate", nil)
 	req.SetPathValue("id", "bad")
-	rec := httptest.NewRecorder()
-	h.RotateKey(rec, req)
+	rec := serve(h.RotateKey, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -1190,8 +1093,7 @@ func TestCreate_HugeBody_Rejected(t *testing.T) {
 	// Body exceeds maxBodySize (1 MB) — should be rejected by MaxBytesReader.
 	huge := `{"name":"` + strings.Repeat("x", 1<<20+1) + `","interval_sec":60,"grace_period":3}`
 	req := authReq(http.MethodPost, "/api/servers", json.RawMessage(huge))
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -1202,8 +1104,7 @@ func TestList_NoAuth(t *testing.T) {
 	h := &ServerHandler{Queries: &mockQuerier{}}
 
 	req := unauthReq(http.MethodGet, "/api/servers")
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -1212,8 +1113,7 @@ func TestUpdate_NoAuth(t *testing.T) {
 	h := &ServerHandler{Queries: &mockQuerier{}}
 
 	req := unauthReq(http.MethodPut, "/api/servers/"+uuid.New().String())
-	rec := httptest.NewRecorder()
-	h.Update(rec, req)
+	rec := serve(h.Update, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -1222,8 +1122,7 @@ func TestDelete_NoAuth(t *testing.T) {
 	h := &ServerHandler{Queries: &mockQuerier{}}
 
 	req := unauthReq(http.MethodDelete, "/api/servers/"+uuid.New().String())
-	rec := httptest.NewRecorder()
-	h.Delete(rec, req)
+	rec := serve(h.Delete, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -1232,8 +1131,7 @@ func TestRotateKey_NoAuth(t *testing.T) {
 	h := &ServerHandler{Queries: &mockQuerier{}}
 
 	req := unauthReq(http.MethodPost, "/api/servers/"+uuid.New().String()+"/rotate")
-	rec := httptest.NewRecorder()
-	h.RotateKey(rec, req)
+	rec := serve(h.RotateKey, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -1242,8 +1140,7 @@ func TestGet_NoAuth(t *testing.T) {
 	h := &ServerHandler{Queries: &mockQuerier{}}
 
 	req := unauthReq(http.MethodGet, "/api/servers/"+uuid.New().String())
-	rec := httptest.NewRecorder()
-	h.Get(rec, req)
+	rec := serve(h.Get, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -1261,8 +1158,7 @@ func TestUpdate_DBError(t *testing.T) {
 	mid := uuid.New()
 	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), validBody())
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Update(rec, req)
+	rec := serve(h.Update, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -1278,8 +1174,7 @@ func TestList_NilFromDB(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -1302,8 +1197,7 @@ func TestCreate_InvalidSessionUserID(t *testing.T) {
 	})
 	req = req.WithContext(ctx)
 
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Contains(t, rec.Body.String(), "invalid session")
@@ -1318,8 +1212,7 @@ func TestUpdate_HugeBody_Rejected(t *testing.T) {
 	huge := `{"name":"` + strings.Repeat("x", 1<<20+1) + `","interval_sec":60,"grace_period":3}`
 	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), json.RawMessage(huge))
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Update(rec, req)
+	rec := serve(h.Update, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -1346,8 +1239,7 @@ func TestGet_CrossUser(t *testing.T) {
 
 	req := authReqAs(http.MethodGet, "/api/servers/"+mid.String(), nil, attackerID)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Get(rec, req)
+	rec := serve(h.Get, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -1369,8 +1261,7 @@ func TestUpdate_CrossUser(t *testing.T) {
 
 	req := authReqAs(http.MethodPut, "/api/servers/"+mid.String(), validBody(), attackerID)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Update(rec, req)
+	rec := serve(h.Update, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -1392,8 +1283,7 @@ func TestDelete_CrossUser(t *testing.T) {
 
 	req := authReqAs(http.MethodDelete, "/api/servers/"+mid.String(), nil, attackerID)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.Delete(rec, req)
+	rec := serve(h.Delete, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -1415,8 +1305,7 @@ func TestRotateKey_CrossUser(t *testing.T) {
 
 	req := authReqAs(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil, attackerID)
 	req.SetPathValue("id", mid.String())
-	rec := httptest.NewRecorder()
-	h.RotateKey(rec, req)
+	rec := serve(h.RotateKey, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -1467,8 +1356,7 @@ func TestCreate_NotifyEmail_FromChannels(t *testing.T) {
 				body.SlackChannelID = ptr("C012345ABCD")
 			}
 			req := authReq(http.MethodPost, "/api/servers", body)
-			rec := httptest.NewRecorder()
-			h.Create(rec, req)
+			rec := serve(h.Create, req)
 
 			assert.Equal(t, http.StatusCreated, rec.Code)
 		})
@@ -1484,8 +1372,7 @@ func TestCreate_EmptyChannels_Rejected(t *testing.T) {
 		NotifyChannels: []string{},
 	}
 	req := authReq(http.MethodPost, "/api/servers", body)
-	rec := httptest.NewRecorder()
-	h.Create(rec, req)
+	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "at least one notification channel")
@@ -1511,8 +1398,7 @@ func TestUpdate_NotifyEmail_FromChannels(t *testing.T) {
 	}
 	req := authReq(http.MethodPut, "/api/servers/"+want.ID.String(), body)
 	req.SetPathValue("id", want.ID.String())
-	rec := httptest.NewRecorder()
-	h.Update(rec, req)
+	rec := serve(h.Update, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -1534,8 +1420,7 @@ func TestGet_ReturnsNotifyEmail(t *testing.T) {
 
 	req := authReq(http.MethodGet, "/api/servers/"+want.ID.String(), nil)
 	req.SetPathValue("id", want.ID.String())
-	rec := httptest.NewRecorder()
-	h.Get(rec, req)
+	rec := serve(h.Get, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -1556,8 +1441,7 @@ func TestList_SearchParam(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers?search=prod", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
@@ -1575,8 +1459,7 @@ func TestList_SearchWithSortAndPagination(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers?search=api&sort=name&page=2", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
@@ -1591,8 +1474,7 @@ func TestList_SearchTrimmed(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers?search=%20prod%20", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
@@ -1608,8 +1490,7 @@ func TestList_EmptySearchReturnsAll(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -1630,8 +1511,7 @@ func TestList_ReturnsNotifyEmail(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -1658,8 +1538,7 @@ func TestList_ReturnsSlackWorkspaceName(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -1684,8 +1563,7 @@ func TestList_OmitsEmptyWorkspaceName(t *testing.T) {
 	h := &ServerHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := httptest.NewRecorder()
-	h.List(rec, req)
+	rec := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -1722,8 +1600,7 @@ func TestList_SearchEscapesILIKEChars(t *testing.T) {
 
 			target := "/api/servers?search=" + url.QueryEscape(tt.search)
 			req := authReq(http.MethodGet, target, nil)
-			rec := httptest.NewRecorder()
-			h.List(rec, req)
+			rec := serve(h.List, req)
 
 			assert.Equal(t, http.StatusOK, rec.Code)
 		})

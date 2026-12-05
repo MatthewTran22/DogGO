@@ -73,8 +73,7 @@ func TestSlackInstall_Redirect(t *testing.T) {
 	}
 
 	req := authReq(http.MethodGet, "/api/slack/install", nil)
-	rec := httptest.NewRecorder()
-	h.Install(rec, req)
+	rec := serve(h.Install, req)
 
 	assert.Equal(t, http.StatusTemporaryRedirect, rec.Code)
 	loc := rec.Header().Get("Location")
@@ -88,8 +87,7 @@ func TestSlackInstall_NotConfigured(t *testing.T) {
 	h := &SlackHandler{ClientID: ""}
 
 	req := authReq(http.MethodGet, "/api/slack/install", nil)
-	rec := httptest.NewRecorder()
-	h.Install(rec, req)
+	rec := serve(h.Install, req)
 
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
 }
@@ -131,8 +129,7 @@ func TestSlackCallback_Success(t *testing.T) {
 
 	state := validSlackState(t)
 	req := authReq(http.MethodGet, "/api/slack/callback?code=test-code&state="+url.QueryEscape(state), nil)
-	rec := httptest.NewRecorder()
-	h.Callback(rec, req)
+	rec := serve(h.Callback, req)
 
 	assert.Equal(t, http.StatusTemporaryRedirect, rec.Code)
 	assert.Equal(t, "/?linked=slack", rec.Header().Get("Location"))
@@ -150,8 +147,7 @@ func TestSlackCallback_MissingState(t *testing.T) {
 	h := &SlackHandler{Queries: &mockSlackQuerier{}}
 
 	req := authReq(http.MethodGet, "/api/slack/callback?code=test-code", nil)
-	rec := httptest.NewRecorder()
-	h.Callback(rec, req)
+	rec := serve(h.Callback, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "missing state")
@@ -161,8 +157,7 @@ func TestSlackCallback_InvalidState(t *testing.T) {
 	h := &SlackHandler{Queries: &mockSlackQuerier{}}
 
 	req := authReq(http.MethodGet, "/api/slack/callback?code=test-code&state=garbage", nil)
-	rec := httptest.NewRecorder()
-	h.Callback(rec, req)
+	rec := serve(h.Callback, req)
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Body.String(), "invalid or expired state")
@@ -177,8 +172,7 @@ func TestSlackCallback_StateMismatch(t *testing.T) {
 	h := &SlackHandler{Queries: &mockSlackQuerier{}}
 
 	req := authReq(http.MethodGet, "/api/slack/callback?code=test-code&state="+url.QueryEscape(state), nil)
-	rec := httptest.NewRecorder()
-	h.Callback(rec, req)
+	rec := serve(h.Callback, req)
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Body.String(), "state mismatch")
@@ -188,8 +182,7 @@ func TestSlackCallback_MissingCode(t *testing.T) {
 	h := &SlackHandler{Queries: &mockSlackQuerier{}}
 
 	req := authReq(http.MethodGet, "/api/slack/callback", nil)
-	rec := httptest.NewRecorder()
-	h.Callback(rec, req)
+	rec := serve(h.Callback, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "missing code")
@@ -214,8 +207,7 @@ func TestSlackCallback_ExchangeFailure(t *testing.T) {
 
 	state := validSlackState(t)
 	req := authReq(http.MethodGet, "/api/slack/callback?code=bad-code&state="+url.QueryEscape(state), nil)
-	rec := httptest.NewRecorder()
-	h.Callback(rec, req)
+	rec := serve(h.Callback, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -253,8 +245,7 @@ func TestSlackCallback_UpsertDBError(t *testing.T) {
 
 	state := validSlackState(t)
 	req := authReq(http.MethodGet, "/api/slack/callback?code=test-code&state="+url.QueryEscape(state), nil)
-	rec := httptest.NewRecorder()
-	h.Callback(rec, req)
+	rec := serve(h.Callback, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.Contains(t, rec.Body.String(), "failed to save Slack installation")
@@ -269,8 +260,7 @@ func TestSlackInstall_WithTeam(t *testing.T) {
 	}
 
 	req := authReq(http.MethodGet, "/api/slack/install?team=T99999", nil)
-	rec := httptest.NewRecorder()
-	h.Install(rec, req)
+	rec := serve(h.Install, req)
 
 	assert.Equal(t, http.StatusTemporaryRedirect, rec.Code)
 	loc := rec.Header().Get("Location")
@@ -280,7 +270,7 @@ func TestSlackInstall_WithTeam(t *testing.T) {
 // --- ListChannels tests ---
 
 func TestSlackListChannels_Success(t *testing.T) {
-	encToken := encryptTestToken(t, "xoxb-test-token")
+	encToken := encryptToken(t, "xoxb-test-token")
 
 	slackAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "Bearer xoxb-test-token", r.Header.Get("Authorization"))
@@ -309,8 +299,7 @@ func TestSlackListChannels_Success(t *testing.T) {
 	h := &SlackHandler{Client: slackClient, Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/slack/channels?workspace_id=T12345", nil)
-	rec := httptest.NewRecorder()
-	h.ListChannels(rec, req)
+	rec := serve(h.ListChannels, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -325,8 +314,7 @@ func TestSlackListChannels_MissingWorkspaceID(t *testing.T) {
 	h := &SlackHandler{Queries: &mockSlackQuerier{}}
 
 	req := authReq(http.MethodGet, "/api/slack/channels", nil)
-	rec := httptest.NewRecorder()
-	h.ListChannels(rec, req)
+	rec := serve(h.ListChannels, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "missing workspace_id")
@@ -342,8 +330,7 @@ func TestSlackListChannels_WorkspaceNotFound(t *testing.T) {
 	h := &SlackHandler{Queries: mock, Client: &notify.SlackClient{}}
 
 	req := authReq(http.MethodGet, "/api/slack/channels?workspace_id=TNOTFOUND", nil)
-	rec := httptest.NewRecorder()
-	h.ListChannels(rec, req)
+	rec := serve(h.ListChannels, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Contains(t, rec.Body.String(), "workspace not found")
@@ -359,8 +346,7 @@ func TestSlackListChannels_DBError(t *testing.T) {
 	h := &SlackHandler{Queries: mock, Client: &notify.SlackClient{}}
 
 	req := authReq(http.MethodGet, "/api/slack/channels?workspace_id=T12345", nil)
-	rec := httptest.NewRecorder()
-	h.ListChannels(rec, req)
+	rec := serve(h.ListChannels, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -378,14 +364,13 @@ func TestSlackListChannels_DecryptError(t *testing.T) {
 	}
 
 	req := authReq(http.MethodGet, "/api/slack/channels?workspace_id=T12345", nil)
-	rec := httptest.NewRecorder()
-	h.ListChannels(rec, req)
+	rec := serve(h.ListChannels, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
 func TestSlackListChannels_APIError(t *testing.T) {
-	encToken := encryptTestToken(t, "xoxb-test-token")
+	encToken := encryptToken(t, "xoxb-test-token")
 
 	slackAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -405,14 +390,13 @@ func TestSlackListChannels_APIError(t *testing.T) {
 	h := &SlackHandler{Client: slackClient, Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/slack/channels?workspace_id=T12345", nil)
-	rec := httptest.NewRecorder()
-	h.ListChannels(rec, req)
+	rec := serve(h.ListChannels, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
 func TestSlackListChannels_NilClient(t *testing.T) {
-	encToken := encryptTestToken(t, "xoxb-test-token")
+	encToken := encryptToken(t, "xoxb-test-token")
 
 	mock := &mockSlackQuerier{
 		getSlackInstallationTokenFn: func(_ context.Context, _ sqlc.GetSlackInstallationTokenParams) (string, error) {
@@ -423,8 +407,7 @@ func TestSlackListChannels_NilClient(t *testing.T) {
 	h := &SlackHandler{Client: nil, Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/slack/channels?workspace_id=T12345", nil)
-	rec := httptest.NewRecorder()
-	h.ListChannels(rec, req)
+	rec := serve(h.ListChannels, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -451,8 +434,7 @@ func TestSlackListWorkspaces_Success(t *testing.T) {
 	h := &SlackHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/slack/workspaces", nil)
-	rec := httptest.NewRecorder()
-	h.ListWorkspaces(rec, req)
+	rec := serve(h.ListWorkspaces, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -474,8 +456,7 @@ func TestSlackListWorkspaces_Empty(t *testing.T) {
 	h := &SlackHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/slack/workspaces", nil)
-	rec := httptest.NewRecorder()
-	h.ListWorkspaces(rec, req)
+	rec := serve(h.ListWorkspaces, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -494,8 +475,7 @@ func TestSlackListWorkspaces_DBError(t *testing.T) {
 	h := &SlackHandler{Queries: mock}
 
 	req := authReq(http.MethodGet, "/api/slack/workspaces", nil)
-	rec := httptest.NewRecorder()
-	h.ListWorkspaces(rec, req)
+	rec := serve(h.ListWorkspaces, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -504,15 +484,14 @@ func TestSlackListWorkspaces_NoAuth(t *testing.T) {
 	h := &SlackHandler{Queries: &mockSlackQuerier{}}
 
 	req := unauthReq(http.MethodGet, "/api/slack/workspaces")
-	rec := httptest.NewRecorder()
-	h.ListWorkspaces(rec, req)
+	rec := serve(h.ListWorkspaces, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
 func TestSlackListWorkspaces_BackfillsEmptyName(t *testing.T) {
 	now := time.Now().UTC()
-	encToken := encryptTestToken(t, "xoxb-backfill-token")
+	encToken := encryptToken(t, "xoxb-backfill-token")
 
 	// Slack API mock — returns team name for auth.test.
 	slackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -548,8 +527,7 @@ func TestSlackListWorkspaces_BackfillsEmptyName(t *testing.T) {
 	h := &SlackHandler{Queries: mock, Client: client}
 
 	req := authReq(http.MethodGet, "/api/slack/workspaces", nil)
-	rec := httptest.NewRecorder()
-	h.ListWorkspaces(rec, req)
+	rec := serve(h.ListWorkspaces, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -577,8 +555,7 @@ func TestSlackListWorkspaces_SkipsBackfillWithName(t *testing.T) {
 	h := &SlackHandler{Queries: mock, Client: notify.NewSlackClient(notify.NewSlackHTTP())}
 
 	req := authReq(http.MethodGet, "/api/slack/workspaces", nil)
-	rec := httptest.NewRecorder()
-	h.ListWorkspaces(rec, req)
+	rec := serve(h.ListWorkspaces, req)
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -586,14 +563,6 @@ func TestSlackListWorkspaces_SkipsBackfillWithName(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	require.Len(t, got, 1)
 	assert.Equal(t, "Already Named", got[0].TeamName)
-}
-
-// encryptTestToken encrypts a token for test use.
-func encryptTestToken(t *testing.T, plaintext string) string {
-	t.Helper()
-	enc, err := encrypt.Encrypt([]byte(plaintext))
-	require.NoError(t, err)
-	return enc
 }
 
 // --- Uninstall tests ---
@@ -611,8 +580,7 @@ func TestSlackUninstall_Success(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/slack/workspaces/T12345", nil)
 	req.SetPathValue("workspace_id", "T12345")
-	rec := httptest.NewRecorder()
-	h.Uninstall(rec, req)
+	rec := serve(h.Uninstall, req)
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 }
@@ -628,8 +596,7 @@ func TestSlackUninstall_NotFound(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/slack/workspaces/TNOTFOUND", nil)
 	req.SetPathValue("workspace_id", "TNOTFOUND")
-	rec := httptest.NewRecorder()
-	h.Uninstall(rec, req)
+	rec := serve(h.Uninstall, req)
 
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -645,8 +612,7 @@ func TestSlackUninstall_DBError(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/slack/workspaces/T12345", nil)
 	req.SetPathValue("workspace_id", "T12345")
-	rec := httptest.NewRecorder()
-	h.Uninstall(rec, req)
+	rec := serve(h.Uninstall, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -656,8 +622,7 @@ func TestSlackUninstall_NoAuth(t *testing.T) {
 
 	req := unauthReq(http.MethodDelete, "/api/slack/workspaces/T12345")
 	req.SetPathValue("workspace_id", "T12345")
-	rec := httptest.NewRecorder()
-	h.Uninstall(rec, req)
+	rec := serve(h.Uninstall, req)
 
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
@@ -667,8 +632,7 @@ func TestSlackUninstall_InvalidWorkspaceID(t *testing.T) {
 
 	req := authReq(http.MethodDelete, "/api/slack/workspaces/invalid-id!", nil)
 	req.SetPathValue("workspace_id", "invalid-id!")
-	rec := httptest.NewRecorder()
-	h.Uninstall(rec, req)
+	rec := serve(h.Uninstall, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "invalid workspace_id format")
@@ -678,8 +642,7 @@ func TestSlackListChannels_InvalidWorkspaceID(t *testing.T) {
 	h := &SlackHandler{Queries: &mockSlackQuerier{}}
 
 	req := authReq(http.MethodGet, "/api/slack/channels?workspace_id=invalid-id!", nil)
-	rec := httptest.NewRecorder()
-	h.ListChannels(rec, req)
+	rec := serve(h.ListChannels, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, rec.Body.String(), "invalid workspace_id format")
