@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -284,15 +285,6 @@ func TestCreate_DBError(t *testing.T) {
 	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
-}
-
-func TestCreate_NoAuth(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
-
-	req := unauthReq(http.MethodPost, "/api/servers")
-	rec := serve(h.Create, req)
-
-	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
 // --- Transaction row fakes ---
@@ -814,48 +806,6 @@ func TestGet_Success(t *testing.T) {
 	assert.Nil(t, got["api_key"], "Get should not expose api_key")
 }
 
-func TestGet_NotFound(t *testing.T) {
-	mock := &mockQuerier{
-		getMonitorFn: func(context.Context, sqlc.GetMonitorParams) (sqlc.Monitor, error) {
-			return sqlc.Monitor{}, pgx.ErrNoRows
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	mid := uuid.New()
-	req := authReq(http.MethodGet, "/api/servers/"+mid.String(), nil)
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.Get, req)
-
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-}
-
-func TestGet_InvalidID(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
-
-	req := authReq(http.MethodGet, "/api/servers/not-a-uuid", nil)
-	req.SetPathValue("id", "not-a-uuid")
-	rec := serve(h.Get, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-}
-
-func TestGet_DBError(t *testing.T) {
-	mock := &mockQuerier{
-		getMonitorFn: func(context.Context, sqlc.GetMonitorParams) (sqlc.Monitor, error) {
-			return sqlc.Monitor{}, fmt.Errorf("timeout")
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	mid := uuid.New()
-	req := authReq(http.MethodGet, "/api/servers/"+mid.String(), nil)
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.Get, req)
-
-	assert.Equal(t, http.StatusInternalServerError, rec.Code)
-}
-
 // --- Update tests ---
 
 func TestUpdate_Success(t *testing.T) {
@@ -887,22 +837,6 @@ func TestUpdate_Success(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	assert.Equal(t, "updated-name", got["name"])
 	assert.Nil(t, got["api_key"], "Update should not expose api_key")
-}
-
-func TestUpdate_NotFound(t *testing.T) {
-	mock := &mockQuerier{
-		updateMonitorFn: func(context.Context, sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
-			return sqlc.Monitor{}, pgx.ErrNoRows
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	mid := uuid.New()
-	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), validBody())
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.Update, req)
-
-	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
 
 func TestUpdate_ValidationErrors(t *testing.T) {
@@ -947,16 +881,6 @@ func TestUpdate_InvalidJSON(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
-func TestUpdate_InvalidID(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
-
-	req := authReq(http.MethodPut, "/api/servers/bad", validBody())
-	req.SetPathValue("id", "bad")
-	rec := serve(h.Update, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-}
-
 // --- Delete tests ---
 
 func TestDelete_Success(t *testing.T) {
@@ -975,48 +899,6 @@ func TestDelete_Success(t *testing.T) {
 
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 	assert.Empty(t, rec.Body.String())
-}
-
-func TestDelete_NotFound(t *testing.T) {
-	mock := &mockQuerier{
-		deleteMonitorFn: func(context.Context, sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
-			return pgconn.NewCommandTag("DELETE 0"), nil
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	mid := uuid.New()
-	req := authReq(http.MethodDelete, "/api/servers/"+mid.String(), nil)
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.Delete, req)
-
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-}
-
-func TestDelete_DBError(t *testing.T) {
-	mock := &mockQuerier{
-		deleteMonitorFn: func(context.Context, sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
-			return pgconn.CommandTag{}, fmt.Errorf("db error")
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	mid := uuid.New()
-	req := authReq(http.MethodDelete, "/api/servers/"+mid.String(), nil)
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.Delete, req)
-
-	assert.Equal(t, http.StatusInternalServerError, rec.Code)
-}
-
-func TestDelete_InvalidID(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
-
-	req := authReq(http.MethodDelete, "/api/servers/bad", nil)
-	req.SetPathValue("id", "bad")
-	rec := serve(h.Delete, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
 // --- RotateKey tests ---
@@ -1043,48 +925,6 @@ func TestRotateKey_Success(t *testing.T) {
 	assert.Equal(t, newKey.String(), got["api_key"])
 }
 
-func TestRotateKey_NotFound(t *testing.T) {
-	mock := &mockQuerier{
-		rotateAPIKeyFn: func(context.Context, sqlc.RotateAPIKeyParams) (uuid.UUID, error) {
-			return uuid.Nil, pgx.ErrNoRows
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	mid := uuid.New()
-	req := authReq(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil)
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.RotateKey, req)
-
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-}
-
-func TestRotateKey_DBError(t *testing.T) {
-	mock := &mockQuerier{
-		rotateAPIKeyFn: func(context.Context, sqlc.RotateAPIKeyParams) (uuid.UUID, error) {
-			return uuid.Nil, fmt.Errorf("db error")
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	mid := uuid.New()
-	req := authReq(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil)
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.RotateKey, req)
-
-	assert.Equal(t, http.StatusInternalServerError, rec.Code)
-}
-
-func TestRotateKey_InvalidID(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
-
-	req := authReq(http.MethodPost, "/api/servers/bad/rotate", nil)
-	req.SetPathValue("id", "bad")
-	rec := serve(h.RotateKey, req)
-
-	assert.Equal(t, http.StatusBadRequest, rec.Code)
-}
-
 // --- Cross-cutting: body size / malformed input ---
 
 func TestCreate_HugeBody_Rejected(t *testing.T) {
@@ -1096,71 +936,6 @@ func TestCreate_HugeBody_Rejected(t *testing.T) {
 	rec := serve(h.Create, req)
 
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
-}
-
-// --- Cross-cutting: NoAuth for all endpoints ---
-
-func TestList_NoAuth(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
-
-	req := unauthReq(http.MethodGet, "/api/servers")
-	rec := serve(h.List, req)
-
-	assert.Equal(t, http.StatusUnauthorized, rec.Code)
-}
-
-func TestUpdate_NoAuth(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
-
-	req := unauthReq(http.MethodPut, "/api/servers/"+uuid.New().String())
-	rec := serve(h.Update, req)
-
-	assert.Equal(t, http.StatusUnauthorized, rec.Code)
-}
-
-func TestDelete_NoAuth(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
-
-	req := unauthReq(http.MethodDelete, "/api/servers/"+uuid.New().String())
-	rec := serve(h.Delete, req)
-
-	assert.Equal(t, http.StatusUnauthorized, rec.Code)
-}
-
-func TestRotateKey_NoAuth(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
-
-	req := unauthReq(http.MethodPost, "/api/servers/"+uuid.New().String()+"/rotate")
-	rec := serve(h.RotateKey, req)
-
-	assert.Equal(t, http.StatusUnauthorized, rec.Code)
-}
-
-func TestGet_NoAuth(t *testing.T) {
-	h := &ServerHandler{Queries: &mockQuerier{}}
-
-	req := unauthReq(http.MethodGet, "/api/servers/"+uuid.New().String())
-	rec := serve(h.Get, req)
-
-	assert.Equal(t, http.StatusUnauthorized, rec.Code)
-}
-
-// --- Update DB error ---
-
-func TestUpdate_DBError(t *testing.T) {
-	mock := &mockQuerier{
-		updateMonitorFn: func(context.Context, sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
-			return sqlc.Monitor{}, fmt.Errorf("connection reset")
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	mid := uuid.New()
-	req := authReq(http.MethodPut, "/api/servers/"+mid.String(), validBody())
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.Update, req)
-
-	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 
 // --- List nil from DB ---
@@ -1221,94 +996,6 @@ func TestUpdate_HugeBody_Rejected(t *testing.T) {
 // These verify that query-level ownership scoping (AND user_id = $N) causes
 // the handler to return 404 (not 403) when a different user tries to access
 // another user's monitor. We don't reveal resource existence to non-owners.
-
-func TestGet_CrossUser(t *testing.T) {
-	ownerID := uuid.New()
-	attackerID := uuid.New()
-	mid := uuid.New()
-
-	mock := &mockQuerier{
-		getMonitorFn: func(_ context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error) {
-			if arg.UserID != ownerID {
-				return sqlc.Monitor{}, pgx.ErrNoRows
-			}
-			return sampleMonitor(ownerID), nil
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	req := authReqAs(http.MethodGet, "/api/servers/"+mid.String(), nil, attackerID)
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.Get, req)
-
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-}
-
-func TestUpdate_CrossUser(t *testing.T) {
-	ownerID := uuid.New()
-	attackerID := uuid.New()
-	mid := uuid.New()
-
-	mock := &mockQuerier{
-		updateMonitorFn: func(_ context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
-			if arg.UserID != ownerID {
-				return sqlc.Monitor{}, pgx.ErrNoRows
-			}
-			return sampleMonitor(ownerID), nil
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	req := authReqAs(http.MethodPut, "/api/servers/"+mid.String(), validBody(), attackerID)
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.Update, req)
-
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-}
-
-func TestDelete_CrossUser(t *testing.T) {
-	ownerID := uuid.New()
-	attackerID := uuid.New()
-	mid := uuid.New()
-
-	mock := &mockQuerier{
-		deleteMonitorFn: func(_ context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
-			if arg.UserID != ownerID {
-				return pgconn.NewCommandTag("DELETE 0"), nil
-			}
-			return pgconn.NewCommandTag("DELETE 1"), nil
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	req := authReqAs(http.MethodDelete, "/api/servers/"+mid.String(), nil, attackerID)
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.Delete, req)
-
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-}
-
-func TestRotateKey_CrossUser(t *testing.T) {
-	ownerID := uuid.New()
-	attackerID := uuid.New()
-	mid := uuid.New()
-
-	mock := &mockQuerier{
-		rotateAPIKeyFn: func(_ context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error) {
-			if arg.UserID != ownerID {
-				return uuid.Nil, pgx.ErrNoRows
-			}
-			return uuid.New(), nil
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	req := authReqAs(http.MethodPost, "/api/servers/"+mid.String()+"/rotate", nil, attackerID)
-	req.SetPathValue("id", mid.String())
-	rec := serve(h.RotateKey, req)
-
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-}
 
 // --- Notify email tests ---
 
@@ -1622,6 +1309,160 @@ func TestValidate_AcceptsIntervalAndGraceBoundaries(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			req := serverRequest{Name: "x", IntervalSec: tt.interval, GracePeriod: tt.grace}
 			assert.Empty(t, req.validate())
+		})
+	}
+}
+
+// --- Shared error behaviour of the single-monitor endpoints ---
+
+// byIDEndpoint describes a route that acts on one monitor, so the same error
+// classes can be checked across all of them.
+type byIDEndpoint struct {
+	name   string
+	method string
+	suffix string // path after /api/servers/{id}
+	body   any
+	call   func(*ServerHandler) http.HandlerFunc
+	// failing returns a querier whose lookup for this endpoint reports "no
+	// such monitor for this user" (err == nil) or fails with err.
+	failing func(err error) *mockQuerier
+	// ownerOnly returns a querier that behaves like the ownership-scoped SQL:
+	// the monitor exists only for owner.
+	ownerOnly func(owner uuid.UUID) *mockQuerier
+}
+
+func byIDEndpoints() []byIDEndpoint {
+	return []byIDEndpoint{
+		{
+			name: "Get", method: http.MethodGet,
+			call: func(h *ServerHandler) http.HandlerFunc { return h.Get },
+			failing: func(err error) *mockQuerier {
+				return &mockQuerier{getMonitorFn: func(context.Context, sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+					return sqlc.Monitor{}, cmp.Or(err, pgx.ErrNoRows)
+				}}
+			},
+			ownerOnly: func(owner uuid.UUID) *mockQuerier {
+				return &mockQuerier{getMonitorFn: func(_ context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+					if arg.UserID != owner {
+						return sqlc.Monitor{}, pgx.ErrNoRows
+					}
+					return sampleMonitor(owner), nil
+				}}
+			},
+		},
+		{
+			name: "Update", method: http.MethodPut, body: validBody(),
+			call: func(h *ServerHandler) http.HandlerFunc { return h.Update },
+			failing: func(err error) *mockQuerier {
+				return &mockQuerier{updateMonitorFn: func(context.Context, sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+					return sqlc.Monitor{}, cmp.Or(err, pgx.ErrNoRows)
+				}}
+			},
+			ownerOnly: func(owner uuid.UUID) *mockQuerier {
+				return &mockQuerier{updateMonitorFn: func(_ context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+					if arg.UserID != owner {
+						return sqlc.Monitor{}, pgx.ErrNoRows
+					}
+					return sampleMonitor(owner), nil
+				}}
+			},
+		},
+		{
+			name: "Delete", method: http.MethodDelete,
+			call: func(h *ServerHandler) http.HandlerFunc { return h.Delete },
+			failing: func(err error) *mockQuerier {
+				return &mockQuerier{deleteMonitorFn: func(context.Context, sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
+					if err != nil {
+						return pgconn.CommandTag{}, err
+					}
+					return pgconn.NewCommandTag("DELETE 0"), nil
+				}}
+			},
+			ownerOnly: func(owner uuid.UUID) *mockQuerier {
+				return &mockQuerier{deleteMonitorFn: func(_ context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error) {
+					if arg.UserID != owner {
+						return pgconn.NewCommandTag("DELETE 0"), nil
+					}
+					return pgconn.NewCommandTag("DELETE 1"), nil
+				}}
+			},
+		},
+		{
+			name: "RotateKey", method: http.MethodPost, suffix: "/rotate",
+			call: func(h *ServerHandler) http.HandlerFunc { return h.RotateKey },
+			failing: func(err error) *mockQuerier {
+				return &mockQuerier{rotateAPIKeyFn: func(context.Context, sqlc.RotateAPIKeyParams) (uuid.UUID, error) {
+					return uuid.Nil, cmp.Or(err, pgx.ErrNoRows)
+				}}
+			},
+			ownerOnly: func(owner uuid.UUID) *mockQuerier {
+				return &mockQuerier{rotateAPIKeyFn: func(_ context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error) {
+					if arg.UserID != owner {
+						return uuid.Nil, pgx.ErrNoRows
+					}
+					return uuid.New(), nil
+				}}
+			},
+		},
+	}
+}
+
+// byIDRequest builds an authenticated request to ep for monitor id as uid.
+func byIDRequest(ep byIDEndpoint, id string, uid uuid.UUID) *http.Request {
+	req := authReqAs(ep.method, "/api/servers/"+id+ep.suffix, ep.body, uid)
+	req.SetPathValue("id", id)
+	return req
+}
+
+func TestByIDEndpoints_ErrorStatuses(t *testing.T) {
+	for _, ep := range byIDEndpoints() {
+		t.Run(ep.name, func(t *testing.T) {
+			t.Run("not found is 404", func(t *testing.T) {
+				h := &ServerHandler{Queries: ep.failing(nil)}
+				rec := serve(ep.call(h), byIDRequest(ep, uuid.New().String(), testUserID))
+				assert.Equal(t, http.StatusNotFound, rec.Code)
+			})
+			t.Run("database error is 500", func(t *testing.T) {
+				h := &ServerHandler{Queries: ep.failing(errors.New("connection reset"))}
+				rec := serve(ep.call(h), byIDRequest(ep, uuid.New().String(), testUserID))
+				assert.Equal(t, http.StatusInternalServerError, rec.Code)
+			})
+			t.Run("malformed id is 400", func(t *testing.T) {
+				h := &ServerHandler{Queries: &mockQuerier{}}
+				rec := serve(ep.call(h), byIDRequest(ep, "not-a-uuid", testUserID))
+				assert.Equal(t, http.StatusBadRequest, rec.Code)
+			})
+			// The ownership-scoped SQL makes another user's monitor look
+			// nonexistent, so its existence isn't leaked.
+			t.Run("another user's monitor is 404", func(t *testing.T) {
+				owner, attacker := uuid.New(), uuid.New()
+				h := &ServerHandler{Queries: ep.ownerOnly(owner)}
+				rec := serve(ep.call(h), byIDRequest(ep, uuid.New().String(), attacker))
+				assert.Equal(t, http.StatusNotFound, rec.Code)
+			})
+		})
+	}
+}
+
+func TestServerEndpoints_RequireAuth(t *testing.T) {
+	h := &ServerHandler{Queries: &mockQuerier{}}
+	id := uuid.New().String()
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		call   http.HandlerFunc
+	}{
+		{"Create", http.MethodPost, "/api/servers", h.Create},
+		{"List", http.MethodGet, "/api/servers", h.List},
+		{"Get", http.MethodGet, "/api/servers/" + id, h.Get},
+		{"Update", http.MethodPut, "/api/servers/" + id, h.Update},
+		{"Delete", http.MethodDelete, "/api/servers/" + id, h.Delete},
+		{"RotateKey", http.MethodPost, "/api/servers/" + id + "/rotate", h.RotateKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := serve(tc.call, unauthReq(tc.method, tc.path))
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
 		})
 	}
 }
