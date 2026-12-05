@@ -220,12 +220,7 @@ func (h *SlackHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	workspaceID := r.URL.Query().Get("workspace_id")
-	if workspaceID == "" {
-		http.Error(w, "missing workspace_id parameter", http.StatusBadRequest)
-		return
-	}
-	if !slackWorkspaceIDRe.MatchString(workspaceID) {
-		http.Error(w, "invalid workspace_id format", http.StatusBadRequest)
+	if !validWorkspaceID(w, workspaceID) {
 		return
 	}
 
@@ -238,30 +233,18 @@ func (h *SlackHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Load encrypted bot token from slack_installations.
-	encToken, err := h.Queries.GetSlackInstallationToken(r.Context(), sqlc.GetSlackInstallationTokenParams{
-		UserID: uid,
-		TeamID: workspaceID,
-	})
+	_, botToken, err := h.botToken(r.Context(), uid, workspaceID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "workspace not found", http.StatusNotFound)
 		return
 	}
 	if err != nil {
-		log.Printf("slack: failed to load token for user %s workspace %s: %v", uid, workspaceID, err)
+		log.Printf("slack: user %s workspace %s: %v", uid, workspaceID, err)
 		http.Error(w, "failed to load Slack token", http.StatusInternalServerError)
 		return
 	}
 
-	// Decrypt the bot token.
-	tokenBytes, err := encrypt.DecryptNoTTL(encToken)
-	if err != nil {
-		log.Printf("slack: failed to decrypt token for user %s: %v", uid, err)
-		http.Error(w, "failed to decrypt Slack token", http.StatusInternalServerError)
-		return
-	}
-
-	channels, err := h.Client.ListChannels(r.Context(), string(tokenBytes))
+	channels, err := h.Client.ListChannels(r.Context(), botToken)
 	if err != nil {
 		log.Printf("slack: failed to list channels: %v", err)
 		http.Error(w, "failed to fetch Slack channels", http.StatusInternalServerError)
@@ -321,22 +304,13 @@ func (h *SlackHandler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 // backfillTeamName fetches the workspace name via Slack API, persists it, and
 // returns it. Returns the team ID as fallback on any error.
 func (h *SlackHandler) backfillTeamName(ctx context.Context, userID uuid.UUID, teamID string) string {
-	encToken, err := h.Queries.GetSlackInstallationToken(ctx, sqlc.GetSlackInstallationTokenParams{
-		UserID: userID,
-		TeamID: teamID,
-	})
+	encToken, botToken, err := h.botToken(ctx, userID, teamID)
 	if err != nil {
-		log.Printf("slack: backfill: failed to load token for team %s: %v", teamID, err)
+		log.Printf("slack: backfill: team %s: %v", teamID, err)
 		return teamID
 	}
 
-	tokenBytes, err := encrypt.DecryptNoTTL(encToken)
-	if err != nil {
-		log.Printf("slack: backfill: failed to decrypt token for team %s: %v", teamID, err)
-		return teamID
-	}
-
-	name, err := h.Client.GetTeamName(ctx, string(tokenBytes))
+	name, err := h.Client.GetTeamName(ctx, botToken)
 	if err != nil {
 		log.Printf("slack: backfill: failed to get team name for %s: %v", teamID, err)
 		return teamID
@@ -356,6 +330,37 @@ func (h *SlackHandler) backfillTeamName(ctx context.Context, userID uuid.UUID, t
 	return name
 }
 
+// validWorkspaceID writes a 400 and returns false unless id is a well-formed
+// Slack workspace (team) ID.
+func validWorkspaceID(w http.ResponseWriter, id string) bool {
+	if id == "" {
+		http.Error(w, "missing workspace_id", http.StatusBadRequest)
+		return false
+	}
+	if !slackWorkspaceIDRe.MatchString(id) {
+		http.Error(w, "invalid workspace_id format", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// botToken loads the user's encrypted bot token for a workspace and decrypts
+// it. A missing installation is returned as pgx.ErrNoRows (wrapped).
+func (h *SlackHandler) botToken(ctx context.Context, uid uuid.UUID, teamID string) (encrypted, plain string, err error) {
+	encrypted, err = h.Queries.GetSlackInstallationToken(ctx, sqlc.GetSlackInstallationTokenParams{
+		UserID: uid,
+		TeamID: teamID,
+	})
+	if err != nil {
+		return "", "", fmt.Errorf("load bot token: %w", err)
+	}
+	b, err := encrypt.DecryptNoTTL(encrypted)
+	if err != nil {
+		return "", "", fmt.Errorf("decrypt bot token: %w", err)
+	}
+	return encrypted, string(b), nil
+}
+
 // Uninstall removes a Slack workspace installation for the user.
 func (h *SlackHandler) Uninstall(w http.ResponseWriter, r *http.Request) {
 	uid, ok := userID(w, r)
@@ -364,12 +369,7 @@ func (h *SlackHandler) Uninstall(w http.ResponseWriter, r *http.Request) {
 	}
 
 	workspaceID := r.PathValue("workspace_id")
-	if workspaceID == "" {
-		http.Error(w, "missing workspace_id", http.StatusBadRequest)
-		return
-	}
-	if !slackWorkspaceIDRe.MatchString(workspaceID) {
-		http.Error(w, "invalid workspace_id format", http.StatusBadRequest)
+	if !validWorkspaceID(w, workspaceID) {
 		return
 	}
 
