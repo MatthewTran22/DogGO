@@ -266,14 +266,15 @@ function MonitorEvents() {
           ) : null}
 
           <section className={styles.section}>
+            <div className={styles.sectionHeading}>Uptime</div>
+            <UptimeStrip monitorId={monitor.data.id} />
+          </section>
+
+          <section className={styles.section}>
             <div className={styles.sectionHeading}>Event log</div>
             <MonitorEventLog monitorId={monitor.data.id} />
           </section>
 
-          <section className={styles.section}>
-            <div className={styles.sectionHeading}>Uptime</div>
-            <UptimeStrip monitorId={monitor.data.id} />
-          </section>
         </>
       )}
 
