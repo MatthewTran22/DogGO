@@ -57,9 +57,53 @@ func (s *SlackHTTP) apiBase() string {
 
 // slackResponse is the common envelope for Slack API responses.
 // Slack always returns HTTP 200, even on errors — the actual status is in "ok".
+// Method-specific response types embed it.
 type slackResponse struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+}
+
+func (r *slackResponse) apiError() error {
+	if r.OK {
+		return nil
+	}
+	return slackError(r.Error)
+}
+
+// slackResult is any response type embedding slackResponse.
+type slackResult interface{ apiError() error }
+
+// call sends a bot-authenticated request to a Slack API method, decodes up to
+// limit bytes of the response into out, and returns the API error when
+// "ok" is false. A non-nil payload is sent as the JSON body.
+func (s *SlackHTTP) call(ctx context.Context, httpMethod, method, query, botToken string, payload any, limit int64, out slackResult) error {
+	var body io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("slack %s: marshal request: %w", method, err)
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, httpMethod, s.apiBase()+"/"+method+query, body)
+	if err != nil {
+		return fmt.Errorf("slack %s: create request: %w", method, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+botToken)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("slack %s request failed: %w", method, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if err := json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out); err != nil {
+		return fmt.Errorf("failed to decode slack %s response: %w", method, err)
+	}
+	return out.apiError()
 }
 
 // slackError normalizes a Slack API error field into a formatted error.
@@ -147,37 +191,9 @@ func (a *SlackAlerter) send(ctx context.Context, channelID, encryptedBotToken, t
 	if err != nil {
 		return fmt.Errorf("slack alert: failed to decrypt bot token: %w", err)
 	}
-	botToken := string(tokenBytes)
 
-	body, err := json.Marshal(map[string]string{
-		"channel": channelID,
-		"text":    text,
-	})
-	if err != nil {
-		return fmt.Errorf("slack alert: marshal message: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.apiBase()+"/chat.postMessage", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("slack alert: create request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+botToken)
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-
-	resp, err := a.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("slack send message failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	var result slackResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return fmt.Errorf("failed to decode slack response: %w", err)
-	}
-	if !result.OK {
-		return slackError(result.Error)
-	}
-	return nil
+	return a.call(ctx, http.MethodPost, "chat.postMessage", "", string(tokenBytes),
+		map[string]string{"channel": channelID, "text": text}, 1<<20, &slackResponse{})
 }
 
 // ── SlackClient ─────────────────────────────────────────────────────────────
@@ -200,8 +216,7 @@ func NewSlackClient(h *SlackHTTP) *SlackClient {
 
 // slackChannelResponse is the Slack conversations.list API response.
 type slackChannelResponse struct {
-	OK               bool              `json:"ok"`
-	Error            string            `json:"error,omitempty"`
+	slackResponse
 	Channels         []slackAPIChannel `json:"channels"`
 	ResponseMetadata struct {
 		NextCursor string `json:"next_cursor"`
@@ -215,32 +230,16 @@ type slackAPIChannel struct {
 
 // slackAuthTestResponse is the Slack auth.test API response.
 type slackAuthTestResponse struct {
-	OK       bool   `json:"ok"`
-	Error    string `json:"error,omitempty"`
+	slackResponse
 	TeamID   string `json:"team_id"`
 	TeamName string `json:"team"`
 }
 
 // GetTeamName calls auth.test to retrieve the workspace name for the given bot token.
 func (c *SlackClient) GetTeamName(ctx context.Context, botToken string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBase()+"/auth.test", nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+botToken)
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("slack auth.test request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
 	var result slackAuthTestResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return "", fmt.Errorf("failed to decode slack auth.test response: %w", err)
-	}
-	if !result.OK {
-		return "", slackError(result.Error)
+	if err := c.call(ctx, http.MethodPost, "auth.test", "", botToken, nil, 1<<20, &result); err != nil {
+		return "", err
 	}
 	return result.TeamName, nil
 }
@@ -256,29 +255,15 @@ func (c *SlackClient) ListChannels(ctx context.Context, botToken string) ([]Slac
 	cursor := ""
 
 	for page := 0; page < maxChannelPages; page++ {
-		endpoint := c.apiBase() + "/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=200"
+		query := "?types=public_channel,private_channel&exclude_archived=true&limit=200"
 		if cursor != "" {
-			endpoint += "&cursor=" + url.QueryEscape(cursor)
+			query += "&cursor=" + url.QueryEscape(cursor)
 		}
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+botToken)
-
-		resp, err := c.client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("slack conversations.list request failed: %w", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-
+		// call closes each page's body before the next request.
 		var result slackChannelResponse
-		if err = json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&result); err != nil {
-			return nil, fmt.Errorf("failed to decode slack channels response: %w", err)
-		}
-		if !result.OK {
-			return nil, slackError(result.Error)
+		if err := c.call(ctx, http.MethodGet, "conversations.list", query, botToken, nil, 5<<20, &result); err != nil {
+			return nil, err
 		}
 
 		for _, ch := range result.Channels {
