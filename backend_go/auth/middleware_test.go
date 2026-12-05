@@ -21,24 +21,30 @@ func initTestStore(t *testing.T) {
 	gothic.Store = store
 }
 
+// sessionRequest returns a GET /api/me request carrying a session cookie whose
+// user_data is userData. Call initTestStore first.
+func sessionRequest(t *testing.T, userData string) *http.Request {
+	t.Helper()
+	seedReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	seedRec := httptest.NewRecorder()
+	session, err := gothic.Store.New(seedReq, SessionName)
+	require.NoError(t, err)
+	session.Values["user_data"] = userData
+	require.NoError(t, session.Save(seedReq, seedRec))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	for _, c := range seedRec.Result().Cookies() {
+		req.AddCookie(c)
+	}
+	return req
+}
+
 func TestRequireUser_ValidSession(t *testing.T) {
 	initTestStore(t)
 
 	userData := `{"user_id":"u123","email":"a@b.com","name":"Alice","avatar_url":"https://img.png","provider":"google"}`
 
-	// Seed a session cookie by writing to a recorder first.
-	seedReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	seedRec := httptest.NewRecorder()
-	session, err := gothic.Store.New(seedReq, "watchemgo_user")
-	require.NoError(t, err)
-	session.Values["user_data"] = userData
-	require.NoError(t, session.Save(seedReq, seedRec))
-
-	// Build a real request with the session cookie.
-	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	for _, c := range seedRec.Result().Cookies() {
-		req.AddCookie(c)
-	}
+	req := sessionRequest(t, userData)
 
 	var got SessionUser
 	handler := RequireUser(func(w http.ResponseWriter, r *http.Request) {
@@ -122,58 +128,23 @@ func TestOptionalUser_NoSessionContinuesAnonymously(t *testing.T) {
 	assert.Equal(t, http.StatusOK, recorder.Code)
 }
 
-func TestRequireUser_EmptyUserData(t *testing.T) {
-	initTestStore(t)
+func TestRequireUser_UnusableUserData(t *testing.T) {
+	for _, tc := range []struct{ name, userData string }{
+		{"empty user data", ""},
+		{"invalid JSON", "not-json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			initTestStore(t)
+			req := sessionRequest(t, tc.userData)
 
-	seedReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	seedRec := httptest.NewRecorder()
-	session, err := gothic.Store.New(seedReq, "watchemgo_user")
-	require.NoError(t, err)
-	session.Values["user_data"] = ""
-	require.NoError(t, session.Save(seedReq, seedRec))
+			rec := httptest.NewRecorder()
+			called := false
+			RequireUser(func(w http.ResponseWriter, r *http.Request) { called = true }).ServeHTTP(rec, req)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	for _, c := range seedRec.Result().Cookies() {
-		req.AddCookie(c)
+			assert.False(t, called)
+			assert.Equal(t, http.StatusUnauthorized, rec.Code)
+		})
 	}
-
-	rec := httptest.NewRecorder()
-	called := false
-	handler := RequireUser(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-	})
-
-	handler.ServeHTTP(rec, req)
-
-	assert.False(t, called)
-	assert.Equal(t, http.StatusUnauthorized, rec.Code)
-}
-
-func TestRequireUser_InvalidJSON(t *testing.T) {
-	initTestStore(t)
-
-	seedReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	seedRec := httptest.NewRecorder()
-	session, err := gothic.Store.New(seedReq, "watchemgo_user")
-	require.NoError(t, err)
-	session.Values["user_data"] = "not-json"
-	require.NoError(t, session.Save(seedReq, seedRec))
-
-	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	for _, c := range seedRec.Result().Cookies() {
-		req.AddCookie(c)
-	}
-
-	rec := httptest.NewRecorder()
-	called := false
-	handler := RequireUser(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-	})
-
-	handler.ServeHTTP(rec, req)
-
-	assert.False(t, called)
-	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 }
 
 func TestUserFromContext_Missing(t *testing.T) {
@@ -195,17 +166,7 @@ func TestRequireUser_ParsesAllFields(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	seedReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	seedRec := httptest.NewRecorder()
-	session, err := gothic.Store.New(seedReq, "watchemgo_user")
-	require.NoError(t, err)
-	session.Values["user_data"] = string(data)
-	require.NoError(t, session.Save(seedReq, seedRec))
-
-	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	for _, c := range seedRec.Result().Cookies() {
-		req.AddCookie(c)
-	}
+	req := sessionRequest(t, string(data))
 
 	rec := httptest.NewRecorder()
 	handler := RequireUser(func(w http.ResponseWriter, r *http.Request) {
