@@ -54,9 +54,9 @@ func authedEventsRequest(t *testing.T, userID, monitorID uuid.UUID, query string
 	return req.WithContext(ctx)
 }
 
-func decodeListEvents(t *testing.T, body []byte) listEventsResponse {
+func decodeListEvents(t *testing.T, body []byte) eventsPage[sqlc.ListMonitorEventsRow] {
 	t.Helper()
-	var resp listEventsResponse
+	var resp eventsPage[sqlc.ListMonitorEventsRow]
 	require.NoError(t, json.Unmarshal(body, &resp))
 	return resp
 }
@@ -77,8 +77,7 @@ func TestEvents_List_Success(t *testing.T) {
 	}
 	h := &EventsHandler{Queries: q}
 
-	w := httptest.NewRecorder()
-	h.List(w, authedEventsRequest(t, uid, mid, ""))
+	w := serve(h.List, authedEventsRequest(t, uid, mid, ""))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	resp := decodeListEvents(t, w.Body.Bytes())
@@ -105,8 +104,7 @@ func TestEvents_List_EmptyResult(t *testing.T) {
 	q := &mockEventsQuerier{} // listFn nil → returns empty slice
 	h := &EventsHandler{Queries: q}
 
-	w := httptest.NewRecorder()
-	h.List(w, authedEventsRequest(t, uid, mid, ""))
+	w := serve(h.List, authedEventsRequest(t, uid, mid, ""))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	resp := decodeListEvents(t, w.Body.Bytes())
@@ -133,8 +131,7 @@ func TestEvents_List_PaginationCursorPresent(t *testing.T) {
 	}
 	h := &EventsHandler{Queries: q}
 
-	w := httptest.NewRecorder()
-	h.List(w, authedEventsRequest(t, uid, mid, "?limit=2"))
+	w := serve(h.List, authedEventsRequest(t, uid, mid, "?limit=2"))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	resp := decodeListEvents(t, w.Body.Bytes())
@@ -154,8 +151,7 @@ func TestEvents_List_BeforeCursorPassedToQuery(t *testing.T) {
 	q := &mockEventsQuerier{}
 	h := &EventsHandler{Queries: q}
 
-	w := httptest.NewRecorder()
-	h.List(w, authedEventsRequest(t, uid, mid, "?before="+cursorTime.Format(time.RFC3339Nano)+"&before_id="+cursorID.String()))
+	w := serve(h.List, authedEventsRequest(t, uid, mid, "?before="+cursorTime.Format(time.RFC3339Nano)+"&before_id="+cursorID.String()))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	require.True(t, q.capturedParams.Before.Valid)
@@ -170,8 +166,7 @@ func TestEvents_List_InvalidBefore(t *testing.T) {
 	q := &mockEventsQuerier{}
 	h := &EventsHandler{Queries: q}
 
-	w := httptest.NewRecorder()
-	h.List(w, authedEventsRequest(t, uid, mid, "?before=not-a-timestamp&before_id="+uuid.New().String()))
+	w := serve(h.List, authedEventsRequest(t, uid, mid, "?before=not-a-timestamp&before_id="+uuid.New().String()))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "invalid before cursor")
@@ -185,8 +180,7 @@ func TestEvents_List_InvalidBeforeID(t *testing.T) {
 	h := &EventsHandler{Queries: q}
 	cursor := time.Date(2026, 4, 25, 9, 11, 0, 0, time.UTC)
 
-	w := httptest.NewRecorder()
-	h.List(w, authedEventsRequest(t, uid, mid, "?before="+cursor.Format(time.RFC3339Nano)+"&before_id=not-a-uuid"))
+	w := serve(h.List, authedEventsRequest(t, uid, mid, "?before="+cursor.Format(time.RFC3339Nano)+"&before_id=not-a-uuid"))
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Contains(t, w.Body.String(), "invalid before_id cursor")
@@ -205,8 +199,7 @@ func TestEvents_List_PartialCursorRejected(t *testing.T) {
 			q := &mockEventsQuerier{}
 			h := &EventsHandler{Queries: q}
 
-			w := httptest.NewRecorder()
-			h.List(w, authedEventsRequest(t, uuid.New(), uuid.New(), tt.query))
+			w := serve(h.List, authedEventsRequest(t, uuid.New(), uuid.New(), tt.query))
 
 			assert.Equal(t, http.StatusBadRequest, w.Code)
 			assert.Contains(t, w.Body.String(), "before and before_id must be provided together")
@@ -237,8 +230,7 @@ func TestEvents_List_LimitValidation(t *testing.T) {
 			q := &mockEventsQuerier{}
 			h := &EventsHandler{Queries: q}
 
-			w := httptest.NewRecorder()
-			h.List(w, authedEventsRequest(t, uuid.New(), uuid.New(), tt.query))
+			w := serve(h.List, authedEventsRequest(t, uuid.New(), uuid.New(), tt.query))
 
 			if !tt.wantOK {
 				assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -259,8 +251,7 @@ func TestEvents_List_InvalidMonitorID(t *testing.T) {
 	req.SetPathValue("id", "not-a-uuid")
 	req = req.WithContext(auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: uuid.New().String()}))
 
-	w := httptest.NewRecorder()
-	h.List(w, req)
+	w := serve(h.List, req)
 
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	assert.Contains(t, w.Body.String(), monitorNotFoundMessage)
@@ -275,8 +266,7 @@ func TestEvents_List_AnonymousPublicMonitor(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+mid.String()+"/events", nil)
 	req.SetPathValue("id", mid.String())
 
-	w := httptest.NewRecorder()
-	h.List(w, req)
+	w := serve(h.List, req)
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, 1, q.callCount)
@@ -343,8 +333,7 @@ func TestEvents_List_RoundTripCursor_PagesThroughAllRows(t *testing.T) {
 		if nextBefore != nil && nextBeforeID != nil {
 			query += "&before=" + nextBefore.Format(time.RFC3339Nano) + "&before_id=" + nextBeforeID.String()
 		}
-		w := httptest.NewRecorder()
-		h.List(w, authedEventsRequest(t, uid, mid, query))
+		w := serve(h.List, authedEventsRequest(t, uid, mid, query))
 		require.Equal(t, http.StatusOK, w.Code, "page %d", i)
 		resp := decodeListEvents(t, w.Body.Bytes())
 		seen = append(seen, resp.Events...)
@@ -398,8 +387,7 @@ func TestEvents_List_PrivateExternalViewersAndMissingUseGeneric404(t *testing.T)
 				req = req.WithContext(auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: tt.viewerID.String()}))
 			}
 
-			w := httptest.NewRecorder()
-			h.List(w, req)
+			w := serve(h.List, req)
 
 			assert.Equal(t, http.StatusNotFound, w.Code)
 			assert.Equal(t, monitorNotFoundMessage+"\n", w.Body.String())
@@ -412,8 +400,7 @@ func TestEvents_List_AccessQueryErrorReturns500(t *testing.T) {
 	q := &mockEventsQuerier{getPageFn: func(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
 		return sqlc.GetMonitorPageRow{}, errors.New("connection refused")
 	}}
-	w := httptest.NewRecorder()
-	(&EventsHandler{Queries: q}).List(w, authedEventsRequest(t, uuid.New(), uuid.New(), ""))
+	w := serve((&EventsHandler{Queries: q}).List, authedEventsRequest(t, uuid.New(), uuid.New(), ""))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 	assert.Equal(t, 0, q.callCount)
 }
@@ -426,8 +413,7 @@ func TestEvents_List_QueryErrorReturns500(t *testing.T) {
 	}
 	h := &EventsHandler{Queries: q}
 
-	w := httptest.NewRecorder()
-	h.List(w, authedEventsRequest(t, uuid.New(), uuid.New(), ""))
+	w := serve(h.List, authedEventsRequest(t, uuid.New(), uuid.New(), ""))
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
@@ -458,8 +444,7 @@ func TestEvents_List_OwnerSeesServiceFields(t *testing.T) {
 		},
 	}
 
-	w := httptest.NewRecorder()
-	(&EventsHandler{Queries: q}).List(w, authedEventsRequest(t, uid, mid, ""))
+	w := serve((&EventsHandler{Queries: q}).List, authedEventsRequest(t, uid, mid, ""))
 
 	require.Equal(t, http.StatusOK, w.Code)
 	var raw struct {
@@ -500,8 +485,7 @@ func TestEvents_List_NonOwnerResponseOmitsServiceKeys(t *testing.T) {
 				req = req.WithContext(auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: tt.viewerID.String()}))
 			}
 
-			w := httptest.NewRecorder()
-			(&EventsHandler{Queries: q}).List(w, req)
+			w := serve((&EventsHandler{Queries: q}).List, req)
 
 			require.Equal(t, http.StatusOK, w.Code)
 			body := w.Body.String()
@@ -537,11 +521,10 @@ func TestEvents_List_NonOwnerStillGetsPaginationCursor(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+mid.String()+"/events?limit=2", nil)
 	req.SetPathValue("id", mid.String())
 
-	w := httptest.NewRecorder()
-	(&EventsHandler{Queries: q}).List(w, req)
+	w := serve((&EventsHandler{Queries: q}).List, req)
 
 	require.Equal(t, http.StatusOK, w.Code)
-	var resp listPublicEventsResponse
+	var resp eventsPage[publicEvent]
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	require.Len(t, resp.Events, 2)
 	require.NotNil(t, resp.NextBefore)
@@ -554,8 +537,7 @@ func TestEvents_List_NonOwnerEmptyResultIsEmptyArray(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/monitors/"+mid.String()+"/events", nil)
 	req.SetPathValue("id", mid.String())
 
-	w := httptest.NewRecorder()
-	(&EventsHandler{Queries: &mockEventsQuerier{}}).List(w, req)
+	w := serve((&EventsHandler{Queries: &mockEventsQuerier{}}).List, req)
 
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Body.String(), `"events":[]`, "public events must be [] not null")

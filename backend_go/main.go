@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -269,12 +268,7 @@ func registerMonitorRoutes(
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{
-		"status": "ok",
-	}); err != nil {
-		log.Printf("healthHandler: failed to write response: %v", err)
-	}
+	handlers.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // readinessHandler verifies the app can serve traffic by pinging the database.
@@ -285,52 +279,25 @@ func readinessHandler(pool *pgxpool.Pool) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 
-		w.Header().Set("Content-Type", "application/json")
 		var ready bool
 		if err := pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready); err != nil || !ready {
 			log.Printf("readiness check failed: %v", err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			if encErr := json.NewEncoder(w).Encode(map[string]string{
-				"status": "unavailable",
-			}); encErr != nil {
-				log.Printf("readinessHandler: failed to write response: %v", encErr)
-			}
+			handlers.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
 			return
 		}
-		if err := json.NewEncoder(w).Encode(map[string]string{
-			"status": "ok",
-		}); err != nil {
-			log.Printf("readinessHandler: failed to write response: %v", err)
-		}
+		handlers.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
-}
-
-// withProvider returns a shallow clone of the request with the provider query
-// param set. Gothic reads the provider name from r.URL.Query().Get("provider").
-func withProvider(r *http.Request, provider string) *http.Request {
-	r2 := r.Clone(r.Context())
-	q := r2.URL.Query()
-	q.Set("provider", provider)
-	r2.URL.RawQuery = q.Encode()
-	return r2
 }
 
 func logoutHandler(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
 	// A cookie that can't be decoded (e.g. signed before a SESSION_SECRET
 	// rotation) must not stop the user signing out: log it and keep clearing.
-	if err := gothic.Logout(w, withProvider(r, provider)); err != nil {
+	if err := gothic.Logout(w, auth.WithProvider(r, provider)); err != nil {
 		log.Printf("logout: clearing OAuth session: %v", err)
 	}
 
-	// Clear the app session. Store.Get returns a usable fresh session even when
-	// it reports a decode error (see gotchas.md), so expire the cookie anyway.
-	session, err := gothic.Store.Get(r, "watchemgo_user")
-	if err != nil {
-		log.Printf("logout: reading app session: %v", err)
-	}
-	session.Options.MaxAge = -1
-	if err := session.Save(r, w); err != nil {
+	if err := auth.ClearSession(w, r); err != nil {
 		http.Error(w, "failed to clear session", http.StatusInternalServerError)
 		return
 	}
@@ -348,30 +315,21 @@ func (s *pgUserStore) FindUserByProvider(ctx context.Context, arg sqlc.FindUserB
 }
 
 func (s *pgUserStore) CreateUserTx(ctx context.Context, params sqlc.CreateUserParams, provider, providerID string) (sqlc.User, error) {
-	tx, err := s.pool.Begin(ctx)
+	var user sqlc.User
+	err := handlers.WithTx(ctx, s.pool, func(q *sqlc.Queries) error {
+		var err error
+		if user, err = q.CreateUser(ctx, params); err != nil {
+			return err
+		}
+		return q.LinkProvider(ctx, sqlc.LinkProviderParams{
+			UserID:     user.ID,
+			Provider:   provider,
+			ProviderID: providerID,
+		})
+	})
 	if err != nil {
 		return sqlc.User{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	q := sqlc.New(tx)
-	user, err := q.CreateUser(ctx, params)
-	if err != nil {
-		return sqlc.User{}, err
-	}
-
-	if err := q.LinkProvider(ctx, sqlc.LinkProviderParams{
-		UserID:     user.ID,
-		Provider:   provider,
-		ProviderID: providerID,
-	}); err != nil {
-		return sqlc.User{}, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return sqlc.User{}, err
-	}
-
 	return user, nil
 }
 
@@ -381,12 +339,6 @@ func (s *pgUserStore) CleanupOrphan(ctx context.Context, id uuid.UUID) {
 	}
 }
 
-// sessionUser reads the watchemgo_user session and returns the SessionUser if
-// present and valid. Returns zero value and false otherwise.
-func sessionUser(r *http.Request) (auth.SessionUser, bool) {
-	return auth.ParseSession(r)
-}
-
 func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store auth.UserStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var gothUser goth.User
@@ -394,14 +346,14 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store
 			gothUser = goth.User{Provider: "google", UserID: "doggo-local-demo", Email: "demo@example.test", Name: "Local demo"}
 		} else {
 			var err error
-			gothUser, err = gothic.CompleteUserAuth(w, withProvider(r, r.PathValue("provider")))
+			gothUser, err = gothic.CompleteUserAuth(w, auth.WithProvider(r, r.PathValue("provider")))
 			if err != nil {
 				log.Printf("oauth callback error: %v", err)
 				http.Error(w, "authentication failed", http.StatusInternalServerError)
 				return
 			}
 			// An existing session makes this account linking rather than sign-in.
-			if sess, ok := sessionUser(r); ok {
+			if sess, ok := auth.ParseSession(r); ok {
 				handleLinkProvider(w, r, pool, discord, sess, gothUser)
 				return
 			}
@@ -511,13 +463,9 @@ func storeOAuthTokens(ctx context.Context, pool *pgxpool.Pool, discord *handlers
 				log.Printf("failed to store discord tokens for user %s: %v", uid, err)
 			}
 		}
-	case "github":
-		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, "github", gothUser.AccessToken); err != nil {
-			log.Printf("failed to store github tokens for user %s: %v", uid, err)
-		}
-	case "google":
-		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, "google", gothUser.AccessToken); err != nil {
-			log.Printf("failed to store google tokens for user %s: %v", uid, err)
+	case "github", "google":
+		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, gothUser.Provider, gothUser.AccessToken, ""); err != nil {
+			log.Printf("failed to store %s tokens for user %s: %v", gothUser.Provider, uid, err)
 		}
 	}
 }
@@ -530,8 +478,8 @@ func beginAuthHandler(w http.ResponseWriter, r *http.Request) {
 	// Clear any cached OAuth session for this provider so gothic always
 	// starts a fresh redirect. Without this, gothic reuses stale OAuth
 	// data after unlink→re-link flows.
-	_ = gothic.Logout(w, withProvider(r, provider))
-	gothic.BeginAuthHandler(&handlers.ConsentRewriter{ResponseWriter: w}, withProvider(r, provider))
+	_ = gothic.Logout(w, auth.WithProvider(r, provider))
+	gothic.BeginAuthHandler(&handlers.ConsentRewriter{ResponseWriter: w}, auth.WithProvider(r, provider))
 }
 
 func meHandler(w http.ResponseWriter, r *http.Request) {
@@ -541,10 +489,7 @@ func meHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(user); err != nil {
-		log.Printf("meHandler: failed to write response: %v", err)
-	}
+	handlers.WriteJSON(w, http.StatusOK, user)
 }
 
 func registerMockRoutes(mux *http.ServeMux, login http.HandlerFunc) {
@@ -575,10 +520,7 @@ func configHandler(w http.ResponseWriter, _ *http.Request) {
 	if id := os.Getenv("SLACK_CLIENT_ID"); id != "" {
 		cfg["slack_client_id"] = id
 	}
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(cfg); err != nil {
-		log.Printf("configHandler: failed to write response: %v", err)
-	}
+	handlers.WriteJSON(w, http.StatusOK, cfg)
 }
 
 // recoveryMinGap parses RECOVERY_MIN_GAP, the shortest DogGO outage that is

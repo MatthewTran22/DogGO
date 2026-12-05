@@ -56,8 +56,7 @@ func TestDiscordAlerter_SendDownAlert_DM(t *testing.T) {
 	}))
 	defer server.Close()
 
-	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
-	a.SetBaseURL(server.URL)
+	a := newTestDiscordAlerter(server.URL)
 
 	err := a.SendDownAlert(context.Background(), "prod-api", "user-123", "")
 	require.NoError(t, err)
@@ -81,8 +80,7 @@ func TestDiscordAlerter_SendDownAlert_Channel(t *testing.T) {
 	}))
 	defer server.Close()
 
-	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
-	a.SetBaseURL(server.URL)
+	a := newTestDiscordAlerter(server.URL)
 
 	err := a.SendDownAlert(context.Background(), "prod-api", "", "555666777888")
 	require.NoError(t, err)
@@ -107,8 +105,7 @@ func TestDiscordAlerter_SendRecoveryAlert_DM(t *testing.T) {
 	}))
 	defer server.Close()
 
-	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
-	a.SetBaseURL(server.URL)
+	a := newTestDiscordAlerter(server.URL)
 
 	err := a.SendRecoveryAlert(context.Background(), "prod-api", "user-123", "")
 	require.NoError(t, err)
@@ -141,8 +138,7 @@ func TestDiscordAlerter_DMCreateFails(t *testing.T) {
 	}))
 	defer server.Close()
 
-	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
-	a.SetBaseURL(server.URL)
+	a := newTestDiscordAlerter(server.URL)
 
 	err := a.SendDownAlert(context.Background(), "prod-api", "user-123", "")
 	assert.Error(t, err)
@@ -156,8 +152,7 @@ func TestDiscordAlerter_SendMessageFails(t *testing.T) {
 	}))
 	defer server.Close()
 
-	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
-	a.SetBaseURL(server.URL)
+	a := newTestDiscordAlerter(server.URL)
 
 	err := a.SendDownAlert(context.Background(), "prod-api", "", "555666777888")
 	assert.Error(t, err)
@@ -180,8 +175,7 @@ func TestDiscordAlerter_ChannelPreferredOverDM(t *testing.T) {
 	}))
 	defer server.Close()
 
-	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
-	a.SetBaseURL(server.URL)
+	a := newTestDiscordAlerter(server.URL)
 
 	err := a.SendDownAlert(context.Background(), "prod-api", "user-123", "555666777888")
 	require.NoError(t, err)
@@ -621,8 +615,7 @@ func captureDiscordMessage(t *testing.T, fn func(a *DiscordAlerter) error) map[s
 	}))
 	defer server.Close()
 
-	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
-	a.SetBaseURL(server.URL)
+	a := newTestDiscordAlerter(server.URL)
 	require.NoError(t, fn(a))
 	require.NotNil(t, body)
 	return body

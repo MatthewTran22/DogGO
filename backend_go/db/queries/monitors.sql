@@ -37,32 +37,24 @@ WHERE m.id = @id
     OR m.user_id = sqlc.narg('viewer_user_id')::uuid
   );
 
--- name: ListMonitorsByUserIDByCreated :many
-SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+-- name: ListMonitorsByUserID :many
+-- One query for every dashboard sort mode. @sort is 'created', 'name' or
+-- 'status' (validated by the handler). Each sort mode gets its own ORDER BY key
+-- because CASE branches must share one type; keys for other modes evaluate to
+-- NULL for every row and so do not affect ordering. created_at DESC is the
+-- final tie-breaker for all modes.
+SELECT sqlc.embed(m), si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
 FROM monitors m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
-WHERE m.user_id = $1
+WHERE m.user_id = @user_id
   AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
-ORDER BY m.created_at DESC
-LIMIT $2 OFFSET $3;
-
--- name: ListMonitorsByUserIDByName :many
-SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
-FROM monitors m
-LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
-WHERE m.user_id = $1
-  AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
-ORDER BY m.name ASC, m.created_at DESC
-LIMIT $2 OFFSET $3;
-
--- name: ListMonitorsByUserIDByStatus :many
-SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
-FROM monitors m
-LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
-WHERE m.user_id = $1
-  AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
-ORDER BY CASE m.status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, m.created_at DESC
-LIMIT $2 OFFSET $3;
+ORDER BY
+  CASE WHEN @sort::text = 'name' THEN m.name END ASC,
+  CASE WHEN @sort::text = 'status' THEN
+    CASE m.status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END
+  END ASC,
+  m.created_at DESC
+LIMIT @page_limit OFFSET @page_offset;
 
 -- name: UpdateMonitor :one
 -- Deadline math is done in bigint: interval_sec * grace_period can exceed the

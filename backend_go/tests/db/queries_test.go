@@ -40,10 +40,41 @@ func databaseURL() string {
 // that truncates all tables after the test.
 func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 	q, pool := testDB(t)
-	m, err := recovery.Start(context.Background(), pool, 0)
+	startRecovery(t, context.Background(), pool)
+	return q, pool
+}
+
+// startRecovery takes recovery ownership for the test database and releases
+// it when the test ends.
+func startRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) *recovery.Manager {
+	t.Helper()
+	m, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(m.Close)
-	return q, pool
+	return m
+}
+
+// processingDownAlert creates a user and monitor and leaves one 'down' alert
+// for it in the processing state, as DequeueAlerts would.
+func processingDownAlert(t *testing.T, q *sqlc.Queries, email, monitorName string) (sqlc.Monitor, sqlc.AlertQueue) {
+	t.Helper()
+	ctx := context.Background()
+	user := createTestUser(t, q, email)
+	m := createTestMonitor(t, q, user.ID, monitorName)
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{MonitorID: m.ID, AlertType: sqlc.AlertTypeDown})
+	require.NoError(t, err)
+	dequeued, err := q.DequeueAlerts(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, dequeued, 1)
+	return m, alert
+}
+
+// countRows runs a SELECT count(*) query and returns the count.
+func countRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
+	t.Helper()
+	var n int
+	require.NoError(t, pool.QueryRow(context.Background(), query, args...).Scan(&n))
+	return n
 }
 
 func testDB(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
@@ -287,7 +318,7 @@ func TestGetMonitorByID(t *testing.T) {
 	assert.Equal(t, created.Name, fetched.Name)
 }
 
-func TestListMonitorsByUserIDByCreated(t *testing.T) {
+func TestListMonitorsByUserID_SortCreated(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -297,24 +328,25 @@ func TestListMonitorsByUserIDByCreated(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	second := createTestMonitor(t, q, user.ID, "svc-2")
 
-	rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
-		UserID: user.ID,
-		Limit:  10,
-		Offset: 0,
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID:     user.ID,
+		Sort:       "created",
+		PageLimit:  10,
+		PageOffset: 0,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 
 	// ORDER BY created_at DESC — second should come first.
-	assert.Equal(t, second.ID, rows[0].ID)
-	assert.Equal(t, first.ID, rows[1].ID)
+	assert.Equal(t, second.ID, rows[0].Monitor.ID)
+	assert.Equal(t, first.ID, rows[1].Monitor.ID)
 
 	// Window function should report the total count on every row.
 	assert.Equal(t, int64(2), rows[0].TotalCount)
 	assert.Equal(t, int64(2), rows[1].TotalCount)
 }
 
-func TestListMonitorsByUserIDByName(t *testing.T) {
+func TestListMonitorsByUserID_SortName(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -323,22 +355,23 @@ func TestListMonitorsByUserIDByName(t *testing.T) {
 	createTestMonitor(t, q, user.ID, "alpha")
 	createTestMonitor(t, q, user.ID, "bravo")
 
-	rows, err := q.ListMonitorsByUserIDByName(ctx, sqlc.ListMonitorsByUserIDByNameParams{
-		UserID: user.ID,
-		Limit:  10,
-		Offset: 0,
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID:     user.ID,
+		Sort:       "name",
+		PageLimit:  10,
+		PageOffset: 0,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 
 	// ORDER BY name ASC
-	assert.Equal(t, "alpha", rows[0].Name)
-	assert.Equal(t, "bravo", rows[1].Name)
-	assert.Equal(t, "charlie", rows[2].Name)
+	assert.Equal(t, "alpha", rows[0].Monitor.Name)
+	assert.Equal(t, "bravo", rows[1].Monitor.Name)
+	assert.Equal(t, "charlie", rows[2].Monitor.Name)
 	assert.Equal(t, int64(3), rows[0].TotalCount)
 }
 
-func TestListMonitorsByUserIDByStatus(t *testing.T) {
+func TestListMonitorsByUserID_SortStatus(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
@@ -357,21 +390,22 @@ func TestListMonitorsByUserIDByStatus(t *testing.T) {
 	_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", down.ID)
 	require.NoError(t, err)
 
-	rows, err := q.ListMonitorsByUserIDByStatus(ctx, sqlc.ListMonitorsByUserIDByStatusParams{
-		UserID: user.ID,
-		Limit:  10,
-		Offset: 0,
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID:     user.ID,
+		Sort:       "status",
+		PageLimit:  10,
+		PageOffset: 0,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 
 	// ORDER BY: down(0) → active(1) → pending(2)
-	assert.Equal(t, down.ID, rows[0].ID)
-	assert.Equal(t, active.ID, rows[1].ID)
-	assert.Equal(t, pending.ID, rows[2].ID)
+	assert.Equal(t, down.ID, rows[0].Monitor.ID)
+	assert.Equal(t, active.ID, rows[1].Monitor.ID)
+	assert.Equal(t, pending.ID, rows[2].Monitor.ID)
 }
 
-func TestListMonitorsByUserIDByCreated_Search(t *testing.T) {
+func TestListMonitorsByUserID_SortCreated_Search(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -395,11 +429,12 @@ func TestListMonitorsByUserIDByCreated_Search(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
-				UserID: user.ID,
-				Limit:  10,
-				Offset: 0,
-				Search: tt.search,
+			rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+				UserID:     user.ID,
+				Sort:       "created",
+				PageLimit:  10,
+				PageOffset: 0,
+				Search:     tt.search,
 			})
 			require.NoError(t, err)
 			assert.Len(t, rows, tt.wantCount)
@@ -411,7 +446,7 @@ func TestListMonitorsByUserIDByCreated_Search(t *testing.T) {
 			if tt.wantNames != nil {
 				names := make(map[string]bool)
 				for _, r := range rows {
-					names[r.Name] = true
+					names[r.Monitor.Name] = true
 				}
 				for _, want := range tt.wantNames {
 					assert.True(t, names[want], "expected %q in results", want)
@@ -421,7 +456,7 @@ func TestListMonitorsByUserIDByCreated_Search(t *testing.T) {
 	}
 }
 
-func TestListMonitorsByUserIDByName_SearchAndSort(t *testing.T) {
+func TestListMonitorsByUserID_SortName_SearchAndSort(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -431,21 +466,22 @@ func TestListMonitorsByUserIDByName_SearchAndSort(t *testing.T) {
 	createTestMonitor(t, q, user.ID, "charlie-db")
 
 	// Search for "api" with name sort — should return alpha-api, bravo-api in A-Z order.
-	rows, err := q.ListMonitorsByUserIDByName(ctx, sqlc.ListMonitorsByUserIDByNameParams{
-		UserID: user.ID,
-		Limit:  10,
-		Offset: 0,
-		Search: "api",
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID:     user.ID,
+		Sort:       "name",
+		PageLimit:  10,
+		PageOffset: 0,
+		Search:     "api",
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 
-	assert.Equal(t, "alpha-api", rows[0].Name)
-	assert.Equal(t, "bravo-api", rows[1].Name)
+	assert.Equal(t, "alpha-api", rows[0].Monitor.Name)
+	assert.Equal(t, "bravo-api", rows[1].Monitor.Name)
 	assert.Equal(t, int64(2), rows[0].TotalCount)
 }
 
-func TestListMonitorsByUserIDByCreated_Tiebreaker(t *testing.T) {
+func TestListMonitorsByUserID_SortCreated_Tiebreaker(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -456,21 +492,22 @@ func TestListMonitorsByUserIDByCreated_Tiebreaker(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	third := createTestMonitor(t, q, user.ID, "svc-c")
 
-	rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
-		UserID: user.ID,
-		Limit:  10,
-		Offset: 0,
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID:     user.ID,
+		Sort:       "created",
+		PageLimit:  10,
+		PageOffset: 0,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 
 	// ORDER BY created_at DESC — newest first.
-	assert.Equal(t, third.ID, rows[0].ID)
-	assert.Equal(t, second.ID, rows[1].ID)
-	assert.Equal(t, first.ID, rows[2].ID)
+	assert.Equal(t, third.ID, rows[0].Monitor.ID)
+	assert.Equal(t, second.ID, rows[1].Monitor.ID)
+	assert.Equal(t, first.ID, rows[2].Monitor.ID)
 }
 
-func TestListMonitorsByUserIDByCreated_SpecialCharSearch(t *testing.T) {
+func TestListMonitorsByUserID_SortCreated_SpecialCharSearch(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -481,28 +518,30 @@ func TestListMonitorsByUserIDByCreated_SpecialCharSearch(t *testing.T) {
 
 	t.Run("percent literal", func(t *testing.T) {
 		// Search for "%" — should only match "100%-uptime", not everything.
-		rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
-			UserID: user.ID,
-			Limit:  10,
-			Offset: 0,
-			Search: `\%`,
+		rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+			UserID:     user.ID,
+			Sort:       "created",
+			PageLimit:  10,
+			PageOffset: 0,
+			Search:     `\%`,
 		})
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
-		assert.Equal(t, pctMon.ID, rows[0].ID)
+		assert.Equal(t, pctMon.ID, rows[0].Monitor.ID)
 	})
 
 	t.Run("underscore literal", func(t *testing.T) {
 		// Search for "_" — should only match "prod_db", not single-char wildcards.
-		rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
-			UserID: user.ID,
-			Limit:  10,
-			Offset: 0,
-			Search: `\_`,
+		rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+			UserID:     user.ID,
+			Sort:       "created",
+			PageLimit:  10,
+			PageOffset: 0,
+			Search:     `\_`,
 		})
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
-		assert.Equal(t, underMon.ID, rows[0].ID)
+		assert.Equal(t, underMon.ID, rows[0].Monitor.ID)
 	})
 }
 
@@ -1081,21 +1120,10 @@ func TestRetryAlert(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "retry@example.com")
-	m := createTestMonitor(t, q, user.ID, "retry-svc")
-
-	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID: m.ID,
-		AlertType: "down",
-	})
-	require.NoError(t, err)
-
-	// Dequeue to move to processing.
-	_, err = q.DequeueAlerts(ctx, 1)
-	require.NoError(t, err)
+	_, alert := processingDownAlert(t, q, "retry@example.com", "retry-svc")
 
 	// Retry the alert.
-	err = q.RetryAlert(ctx, sqlc.RetryAlertParams{
+	err := q.RetryAlert(ctx, sqlc.RetryAlertParams{
 		ID:          alert.ID,
 		ErrorDetail: pgtype.Text{String: "connection refused", Valid: true},
 	})
@@ -1120,18 +1148,7 @@ func TestFailAlertFinal(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "fail@example.com")
-	m := createTestMonitor(t, q, user.ID, "fail-svc")
-
-	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID: m.ID,
-		AlertType: "down",
-	})
-	require.NoError(t, err)
-
-	// Dequeue to move to processing.
-	_, err = q.DequeueAlerts(ctx, 1)
-	require.NoError(t, err)
+	_, alert := processingDownAlert(t, q, "fail@example.com", "fail-svc")
 
 	// Permanently fail the alert.
 	rowsAffected, err := q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{
@@ -1166,21 +1183,10 @@ func TestUpdateAlertChannelsCompleted(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "channels@example.com")
-	m := createTestMonitor(t, q, user.ID, "channels-svc")
-
-	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID: m.ID,
-		AlertType: "down",
-	})
-	require.NoError(t, err)
-
-	// Dequeue to move to processing.
-	_, err = q.DequeueAlerts(ctx, 1)
-	require.NoError(t, err)
+	_, alert := processingDownAlert(t, q, "channels@example.com", "channels-svc")
 
 	// Update channels_completed.
-	err = q.UpdateAlertChannelsCompleted(ctx, sqlc.UpdateAlertChannelsCompletedParams{
+	err := q.UpdateAlertChannelsCompleted(ctx, sqlc.UpdateAlertChannelsCompletedParams{
 		ID:                alert.ID,
 		ChannelsCompleted: "email,discord",
 	})
@@ -1200,22 +1206,11 @@ func TestResetStaleProcessingToRetry(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "stale-retry@example.com")
-	m := createTestMonitor(t, q, user.ID, "stale-retry-svc")
-
-	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID: m.ID,
-		AlertType: "down",
-	})
-	require.NoError(t, err)
-
-	// Dequeue to move to processing.
-	_, err = q.DequeueAlerts(ctx, 1)
-	require.NoError(t, err)
+	_, alert := processingDownAlert(t, q, "stale-retry@example.com", "stale-retry-svc")
 
 	// Backdate processed_at to >5 minutes ago so the stale check triggers.
 	// DequeueAlerts sets processed_at = now(), so we override it here.
-	_, err = pool.Exec(ctx,
+	_, err := pool.Exec(ctx,
 		"UPDATE alert_queue SET processed_at = now() - interval '10 minutes' WHERE id = $1",
 		alert.ID,
 	)
@@ -1237,22 +1232,11 @@ func TestArchiveStaleProcessingFailed(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "stale-fail@example.com")
-	m := createTestMonitor(t, q, user.ID, "stale-fail-svc")
-
-	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID: m.ID,
-		AlertType: "down",
-	})
-	require.NoError(t, err)
-
-	// Dequeue to move to processing.
-	_, err = q.DequeueAlerts(ctx, 1)
-	require.NoError(t, err)
+	_, alert := processingDownAlert(t, q, "stale-fail@example.com", "stale-fail-svc")
 
 	// Set retry_count >= max_retries and backdate processed_at.
 	// DequeueAlerts sets processed_at = now(), so we override it here.
-	_, err = pool.Exec(ctx,
+	_, err := pool.Exec(ctx,
 		"UPDATE alert_queue SET retry_count = max_retries, processed_at = now() - interval '10 minutes' WHERE id = $1",
 		alert.ID,
 	)

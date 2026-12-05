@@ -446,7 +446,7 @@ backend_go/
 │   │   └── slack_installations.sql  # Slack workspace queries
 │   └── sqlc/                # Generated query code (models, queries)
 ├── notify/
-│   ├── notify.go            # Alerter interface (SendDownAlert, SendRecoveryAlert)
+│   ├── notify.go            # Alerter interface (SMTP: down, recovery, custom, monitoring-gap)
 │   ├── smtp.go              # SMTPAlerter — sends email alerts via net/smtp with PlainAuth
 │   ├── smtp_test.go         # SMTP alerter unit tests
 │   ├── discord.go           # DiscordAlerter (DM/channel alerts), DiscordClient (guild/channel listing with cache)

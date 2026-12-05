@@ -397,257 +397,75 @@ func (q *Queries) GetUserNotificationInfo(ctx context.Context, id uuid.UUID) (Ge
 	return i, err
 }
 
-const listMonitorsByUserIDByCreated = `-- name: ListMonitorsByUserIDByCreated :many
+const listMonitorsByUserID = `-- name: ListMonitorsByUserID :many
 SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, m.is_public, m.monitoring_gap_started_at, m.monitoring_gap_ended_at, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
 FROM monitors m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
 WHERE m.user_id = $1
-  AND ($4::text = '' OR m.name ILIKE '%' || $4::text || '%')
-ORDER BY m.created_at DESC
-LIMIT $2 OFFSET $3
+  AND ($2::text = '' OR m.name ILIKE '%' || $2::text || '%')
+ORDER BY
+  CASE WHEN $3::text = 'name' THEN m.name END ASC,
+  CASE WHEN $3::text = 'status' THEN
+    CASE m.status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END
+  END ASC,
+  m.created_at DESC
+LIMIT $5 OFFSET $4
 `
 
-type ListMonitorsByUserIDByCreatedParams struct {
-	UserID uuid.UUID `json:"user_id"`
-	Limit  int32     `json:"limit"`
-	Offset int32     `json:"offset"`
-	Search string    `json:"search"`
+type ListMonitorsByUserIDParams struct {
+	UserID     uuid.UUID `json:"user_id"`
+	Search     string    `json:"search"`
+	Sort       string    `json:"sort"`
+	PageOffset int32     `json:"page_offset"`
+	PageLimit  int32     `json:"page_limit"`
 }
 
-type ListMonitorsByUserIDByCreatedRow struct {
-	ID                     uuid.UUID          `json:"id"`
-	ApiKey                 uuid.UUID          `json:"api_key"`
-	UserID                 uuid.UUID          `json:"user_id"`
-	Name                   string             `json:"name"`
-	IntervalSec            int32              `json:"interval_sec"`
-	GracePeriod            int32              `json:"grace_period"`
-	Status                 string             `json:"status"`
-	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt              time.Time          `json:"created_at"`
-	NotifyEmail            bool               `json:"notify_email"`
-	NotifyDiscord          bool               `json:"notify_discord"`
-	DiscordChannelID       pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack            bool               `json:"notify_slack"`
-	SlackChannelID         pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID       pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
-	IsPublic               bool               `json:"is_public"`
-	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
-	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
-	SlackWorkspaceName     pgtype.Text        `json:"slack_workspace_name"`
-	TotalCount             int64              `json:"total_count"`
+type ListMonitorsByUserIDRow struct {
+	Monitor            Monitor     `json:"monitor"`
+	SlackWorkspaceName pgtype.Text `json:"slack_workspace_name"`
+	TotalCount         int64       `json:"total_count"`
 }
 
-func (q *Queries) ListMonitorsByUserIDByCreated(ctx context.Context, arg ListMonitorsByUserIDByCreatedParams) ([]ListMonitorsByUserIDByCreatedRow, error) {
-	rows, err := q.db.Query(ctx, listMonitorsByUserIDByCreated,
+// One query for every dashboard sort mode. @sort is 'created', 'name' or
+// 'status' (validated by the handler). Each sort mode gets its own ORDER BY key
+// because CASE branches must share one type; keys for other modes evaluate to
+// NULL for every row and so do not affect ordering. created_at DESC is the
+// final tie-breaker for all modes.
+func (q *Queries) ListMonitorsByUserID(ctx context.Context, arg ListMonitorsByUserIDParams) ([]ListMonitorsByUserIDRow, error) {
+	rows, err := q.db.Query(ctx, listMonitorsByUserID,
 		arg.UserID,
-		arg.Limit,
-		arg.Offset,
 		arg.Search,
+		arg.Sort,
+		arg.PageOffset,
+		arg.PageLimit,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListMonitorsByUserIDByCreatedRow{}
+	items := []ListMonitorsByUserIDRow{}
 	for rows.Next() {
-		var i ListMonitorsByUserIDByCreatedRow
+		var i ListMonitorsByUserIDRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.ApiKey,
-			&i.UserID,
-			&i.Name,
-			&i.IntervalSec,
-			&i.GracePeriod,
-			&i.Status,
-			&i.LastPingAt,
-			&i.CreatedAt,
-			&i.NotifyEmail,
-			&i.NotifyDiscord,
-			&i.DiscordChannelID,
-			&i.NotifySlack,
-			&i.SlackChannelID,
-			&i.SlackWorkspaceID,
-			&i.TriggerAt,
-			&i.IsPublic,
-			&i.MonitoringGapStartedAt,
-			&i.MonitoringGapEndedAt,
-			&i.SlackWorkspaceName,
-			&i.TotalCount,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMonitorsByUserIDByName = `-- name: ListMonitorsByUserIDByName :many
-SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, m.is_public, m.monitoring_gap_started_at, m.monitoring_gap_ended_at, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
-FROM monitors m
-LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
-WHERE m.user_id = $1
-  AND ($4::text = '' OR m.name ILIKE '%' || $4::text || '%')
-ORDER BY m.name ASC, m.created_at DESC
-LIMIT $2 OFFSET $3
-`
-
-type ListMonitorsByUserIDByNameParams struct {
-	UserID uuid.UUID `json:"user_id"`
-	Limit  int32     `json:"limit"`
-	Offset int32     `json:"offset"`
-	Search string    `json:"search"`
-}
-
-type ListMonitorsByUserIDByNameRow struct {
-	ID                     uuid.UUID          `json:"id"`
-	ApiKey                 uuid.UUID          `json:"api_key"`
-	UserID                 uuid.UUID          `json:"user_id"`
-	Name                   string             `json:"name"`
-	IntervalSec            int32              `json:"interval_sec"`
-	GracePeriod            int32              `json:"grace_period"`
-	Status                 string             `json:"status"`
-	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt              time.Time          `json:"created_at"`
-	NotifyEmail            bool               `json:"notify_email"`
-	NotifyDiscord          bool               `json:"notify_discord"`
-	DiscordChannelID       pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack            bool               `json:"notify_slack"`
-	SlackChannelID         pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID       pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
-	IsPublic               bool               `json:"is_public"`
-	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
-	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
-	SlackWorkspaceName     pgtype.Text        `json:"slack_workspace_name"`
-	TotalCount             int64              `json:"total_count"`
-}
-
-func (q *Queries) ListMonitorsByUserIDByName(ctx context.Context, arg ListMonitorsByUserIDByNameParams) ([]ListMonitorsByUserIDByNameRow, error) {
-	rows, err := q.db.Query(ctx, listMonitorsByUserIDByName,
-		arg.UserID,
-		arg.Limit,
-		arg.Offset,
-		arg.Search,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListMonitorsByUserIDByNameRow{}
-	for rows.Next() {
-		var i ListMonitorsByUserIDByNameRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.ApiKey,
-			&i.UserID,
-			&i.Name,
-			&i.IntervalSec,
-			&i.GracePeriod,
-			&i.Status,
-			&i.LastPingAt,
-			&i.CreatedAt,
-			&i.NotifyEmail,
-			&i.NotifyDiscord,
-			&i.DiscordChannelID,
-			&i.NotifySlack,
-			&i.SlackChannelID,
-			&i.SlackWorkspaceID,
-			&i.TriggerAt,
-			&i.IsPublic,
-			&i.MonitoringGapStartedAt,
-			&i.MonitoringGapEndedAt,
-			&i.SlackWorkspaceName,
-			&i.TotalCount,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listMonitorsByUserIDByStatus = `-- name: ListMonitorsByUserIDByStatus :many
-SELECT m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period, m.status, m.last_ping_at, m.created_at, m.notify_email, m.notify_discord, m.discord_channel_id, m.notify_slack, m.slack_channel_id, m.slack_workspace_id, m.trigger_at, m.is_public, m.monitoring_gap_started_at, m.monitoring_gap_ended_at, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
-FROM monitors m
-LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
-WHERE m.user_id = $1
-  AND ($4::text = '' OR m.name ILIKE '%' || $4::text || '%')
-ORDER BY CASE m.status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, m.created_at DESC
-LIMIT $2 OFFSET $3
-`
-
-type ListMonitorsByUserIDByStatusParams struct {
-	UserID uuid.UUID `json:"user_id"`
-	Limit  int32     `json:"limit"`
-	Offset int32     `json:"offset"`
-	Search string    `json:"search"`
-}
-
-type ListMonitorsByUserIDByStatusRow struct {
-	ID                     uuid.UUID          `json:"id"`
-	ApiKey                 uuid.UUID          `json:"api_key"`
-	UserID                 uuid.UUID          `json:"user_id"`
-	Name                   string             `json:"name"`
-	IntervalSec            int32              `json:"interval_sec"`
-	GracePeriod            int32              `json:"grace_period"`
-	Status                 string             `json:"status"`
-	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt              time.Time          `json:"created_at"`
-	NotifyEmail            bool               `json:"notify_email"`
-	NotifyDiscord          bool               `json:"notify_discord"`
-	DiscordChannelID       pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack            bool               `json:"notify_slack"`
-	SlackChannelID         pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID       pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
-	IsPublic               bool               `json:"is_public"`
-	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
-	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
-	SlackWorkspaceName     pgtype.Text        `json:"slack_workspace_name"`
-	TotalCount             int64              `json:"total_count"`
-}
-
-func (q *Queries) ListMonitorsByUserIDByStatus(ctx context.Context, arg ListMonitorsByUserIDByStatusParams) ([]ListMonitorsByUserIDByStatusRow, error) {
-	rows, err := q.db.Query(ctx, listMonitorsByUserIDByStatus,
-		arg.UserID,
-		arg.Limit,
-		arg.Offset,
-		arg.Search,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListMonitorsByUserIDByStatusRow{}
-	for rows.Next() {
-		var i ListMonitorsByUserIDByStatusRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.ApiKey,
-			&i.UserID,
-			&i.Name,
-			&i.IntervalSec,
-			&i.GracePeriod,
-			&i.Status,
-			&i.LastPingAt,
-			&i.CreatedAt,
-			&i.NotifyEmail,
-			&i.NotifyDiscord,
-			&i.DiscordChannelID,
-			&i.NotifySlack,
-			&i.SlackChannelID,
-			&i.SlackWorkspaceID,
-			&i.TriggerAt,
-			&i.IsPublic,
-			&i.MonitoringGapStartedAt,
-			&i.MonitoringGapEndedAt,
+			&i.Monitor.ID,
+			&i.Monitor.ApiKey,
+			&i.Monitor.UserID,
+			&i.Monitor.Name,
+			&i.Monitor.IntervalSec,
+			&i.Monitor.GracePeriod,
+			&i.Monitor.Status,
+			&i.Monitor.LastPingAt,
+			&i.Monitor.CreatedAt,
+			&i.Monitor.NotifyEmail,
+			&i.Monitor.NotifyDiscord,
+			&i.Monitor.DiscordChannelID,
+			&i.Monitor.NotifySlack,
+			&i.Monitor.SlackChannelID,
+			&i.Monitor.SlackWorkspaceID,
+			&i.Monitor.TriggerAt,
+			&i.Monitor.IsPublic,
+			&i.Monitor.MonitoringGapStartedAt,
+			&i.Monitor.MonitoringGapEndedAt,
 			&i.SlackWorkspaceName,
 			&i.TotalCount,
 		); err != nil {

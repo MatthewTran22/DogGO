@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/sync/singleflight"
 
 	"watchemgo/db/sqlc"
@@ -24,7 +23,7 @@ var errNoDiscordTokens = errors.New("no discord tokens stored")
 
 // DiscordQuerier defines the database methods used by DiscordHandler.
 type DiscordQuerier interface {
-	GetDiscordTokens(ctx context.Context, userID uuid.UUID) (sqlc.GetDiscordTokensRow, error)
+	GetProviderTokens(ctx context.Context, arg sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error)
 	UpdateProviderTokens(ctx context.Context, arg sqlc.UpdateProviderTokensParams) error
 }
 
@@ -108,7 +107,7 @@ func (h *DiscordHandler) InvalidateUserCache(uid uuid.UUID) {
 // frontend can prompt re-authentication.
 func (h *DiscordHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 	if h.Client == nil {
-		writeJSON(w, http.StatusOK, []notify.GuildChannels{})
+		WriteJSON(w, http.StatusOK, []notify.GuildChannels{})
 		return
 	}
 
@@ -170,7 +169,7 @@ func (h *DiscordHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 
 	// No point fetching bot channels if user isn't in any guilds.
 	if len(userGuilds) == 0 {
-		writeJSON(w, http.StatusOK, []notify.GuildChannels{})
+		WriteJSON(w, http.StatusOK, []notify.GuildChannels{})
 		return
 	}
 
@@ -185,7 +184,7 @@ func (h *DiscordHandler) ListChannels(w http.ResponseWriter, r *http.Request) {
 	// Intersect: only return guilds where both bot and user are members.
 	filtered := intersectGuilds(botGuildChannels, userGuilds)
 
-	writeJSON(w, http.StatusOK, filtered)
+	WriteJSON(w, http.StatusOK, filtered)
 }
 
 // loadTokens fetches and decrypts the user's Discord tokens from the DB.
@@ -197,7 +196,7 @@ func (h *DiscordHandler) loadTokens(ctx context.Context, uid uuid.UUID) (accessT
 		return "", "", errNoDiscordTokens
 	}
 
-	tokens, err := h.Queries.GetDiscordTokens(ctx, uid)
+	tokens, err := h.Queries.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: uid, Provider: "discord"})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", errNoDiscordTokens
 	}
@@ -253,21 +252,7 @@ func (h *DiscordHandler) StoreTokens(ctx context.Context, uid uuid.UUID, accessT
 		return errors.New("no queries configured")
 	}
 
-	encAccess, err := encrypt.Encrypt([]byte(accessToken))
-	if err != nil {
-		return err
-	}
-	encRefresh, err := encrypt.Encrypt([]byte(refreshToken))
-	if err != nil {
-		return err
-	}
-
-	return h.Queries.UpdateProviderTokens(ctx, sqlc.UpdateProviderTokensParams{
-		UserID:       uid,
-		Provider:     "discord",
-		AccessToken:  pgtype.Text{String: encAccess, Valid: true},
-		RefreshToken: pgtype.Text{String: encRefresh, Valid: true},
-	})
+	return StoreProviderTokens(ctx, h.Queries, uid, "discord", accessToken, refreshToken)
 }
 
 // intersectGuilds returns only the bot guild/channel entries where the user
@@ -293,7 +278,7 @@ func intersectGuilds(botGuildChannels []notify.GuildChannels, userGuilds []notif
 // writeReauthRequired sends a 403 response indicating the frontend should
 // prompt the user to re-authenticate with Discord.
 func writeReauthRequired(w http.ResponseWriter) {
-	writeJSON(w, http.StatusForbidden, map[string]string{
+	WriteJSON(w, http.StatusForbidden, map[string]string{
 		"error": "discord_reauth_required",
 	})
 }

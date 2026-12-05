@@ -18,9 +18,7 @@ import (
 func TestHealthyCheckpointDoesNotWaitForHeartbeat(t *testing.T) {
 	q, pool := testDB(t)
 	ctx := context.Background()
-	manager, err := recovery.Start(ctx, pool, 0)
-	require.NoError(t, err)
-	t.Cleanup(manager.Close)
+	manager := startRecovery(t, ctx, pool)
 	user := createTestUser(t, q, "renewal@example.com")
 	monitor := createTestMonitor(t, q, user.ID, "renewal")
 	var before time.Time
@@ -38,9 +36,7 @@ func TestHealthyCheckpointDoesNotWaitForHeartbeat(t *testing.T) {
 	var after time.Time
 	require.NoError(t, pool.QueryRow(ctx, "SELECT last_seen_at FROM monitoring_runtime").Scan(&after))
 	require.True(t, after.After(before), "checkpoint must advance while the heartbeat is still open")
-	var gaps int
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
-	require.Zero(t, gaps, "healthy renewal must not manufacture a coverage gap")
+	require.Zero(t, countRows(t, pool, "SELECT count(*) FROM monitoring_gaps"), "healthy renewal must not manufacture a coverage gap")
 	require.NoError(t, tx.Commit(ctx))
 }
 
@@ -50,9 +46,7 @@ func TestHeartbeatTakesNoRuntimeRowLock(t *testing.T) {
 	q, pool := testDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	manager, err := recovery.Start(ctx, pool, 0)
-	require.NoError(t, err)
-	t.Cleanup(manager.Close)
+	startRecovery(t, ctx, pool)
 	user := createTestUser(t, q, "no-gate@example.com")
 	monitor := createTestMonitor(t, q, user.ID, "no gate")
 
@@ -77,9 +71,7 @@ func TestCheckpointRechecksLeaseAfterLockWait(t *testing.T) {
 	_, pool := testDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	manager, err := recovery.Start(ctx, pool, 0)
-	require.NoError(t, err)
-	t.Cleanup(manager.Close)
+	manager := startRecovery(t, ctx, pool)
 	var gapStart time.Time
 	var ownerPID int32
 	require.NoError(t, pool.QueryRow(ctx, `UPDATE monitoring_runtime
@@ -122,13 +114,11 @@ func TestCheckpointReconcilesInvalidRuntime(t *testing.T) {
 		t.Run(condition, func(t *testing.T) {
 			q, pool := testDB(t)
 			ctx := context.Background()
-			manager, err := recovery.Start(ctx, pool, 0)
-			require.NoError(t, err)
-			t.Cleanup(manager.Close)
+			manager := startRecovery(t, ctx, pool)
 			user := createTestUser(t, q, "invalid-runtime@example.com")
 			monitor := createTestMonitor(t, q, user.ID, "invalid runtime")
 			at := time.Now().UTC().Truncate(time.Microsecond)
-			_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: monitor.ApiKey, HeartbeatAt: at})
+			_, err := q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: monitor.ApiKey, HeartbeatAt: at})
 			require.NoError(t, err)
 			_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET "+condition)
 			require.NoError(t, err)
@@ -154,9 +144,7 @@ func TestExpiredCheckpointStillExcludesHeartbeats(t *testing.T) {
 			q, pool := testDB(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			manager, err := recovery.Start(ctx, pool, 0)
-			require.NoError(t, err)
-			t.Cleanup(manager.Close)
+			manager := startRecovery(t, ctx, pool)
 			user := createTestUser(t, q, "recovery-barrier@example.com")
 			a := createTestMonitor(t, q, user.ID, "a")
 			b := createTestMonitor(t, q, user.ID, "b")
@@ -170,10 +158,10 @@ func TestExpiredCheckpointStillExcludesHeartbeats(t *testing.T) {
 			require.NoError(t, pool.QueryRow(ctx, "SELECT clock_timestamp()-interval '1 minute'").Scan(&at))
 			at = at.UTC()
 			for _, monitor := range []sqlc.Monitor{held, pinged} {
-				_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: monitor.ApiKey, HeartbeatAt: at})
+				_, err := q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: monitor.ApiKey, HeartbeatAt: at})
 				require.NoError(t, err)
 			}
-			_, err = pool.Exec(ctx, "UPDATE monitors SET status=$2 WHERE id=$1", pinged.ID, status)
+			_, err := pool.Exec(ctx, "UPDATE monitors SET status=$2 WHERE id=$1", pinged.ID, status)
 			require.NoError(t, err)
 			_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET last_seen_at=clock_timestamp()-interval '30 seconds'")
 			require.NoError(t, err)
@@ -326,9 +314,7 @@ func TestHeartbeatNeverRewinds(t *testing.T) {
 func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
 	q, pool := testDB(t)
 	ctx := context.Background()
-	first, err := recovery.Start(ctx, pool, 0)
-	require.NoError(t, err)
-	t.Cleanup(first.Close)
+	first := startRecovery(t, ctx, pool)
 	user := createTestUser(t, q, "matrix@example.com")
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	gapStart := now.Add(-30 * time.Minute)
@@ -348,19 +334,17 @@ func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
 	for i, tc := range cases {
 		ids[i] = createTestMonitor(t, q, user.ID, tc.name)
 		if tc.status != "pending" {
-			_, err = pool.Exec(ctx, `UPDATE monitors SET status=$2,last_ping_at=$3,trigger_at=$4 WHERE id=$1`, ids[i].ID, tc.status, now.Add(-3*time.Hour), tc.deadline)
+			_, err := pool.Exec(ctx, `UPDATE monitors SET status=$2,last_ping_at=$3,trigger_at=$4 WHERE id=$1`, ids[i].ID, tc.status, now.Add(-3*time.Hour), tc.deadline)
 			require.NoError(t, err)
 		}
 	}
-	_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET last_seen_at=$1", gapStart)
+	_, err := pool.Exec(ctx, "UPDATE monitoring_runtime SET last_seen_at=$1", gapStart)
 	require.NoError(t, err)
 	first.Close()
 	stale, err := q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
 	require.NoError(t, err)
 	require.Empty(t, stale)
-	second, err := recovery.Start(ctx, pool, 0)
-	require.NoError(t, err)
-	t.Cleanup(second.Close)
+	second := startRecovery(t, ctx, pool)
 	defer second.Close()
 	for i, tc := range cases {
 		got, err := q.GetMonitorByID(ctx, ids[i].ID)
@@ -379,11 +363,8 @@ func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
 	for range 3 {
 		require.NoError(t, second.Checkpoint(ctx))
 	}
-	var count int
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&count))
-	require.Equal(t, 1, count)
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE alert_type='monitoring_gap'").Scan(&count))
-	require.Equal(t, 2, count)
+	require.Equal(t, 1, countRows(t, pool, "SELECT count(*) FROM monitoring_gaps"))
+	require.Equal(t, 2, countRows(t, pool, "SELECT count(*) FROM alert_queue WHERE alert_type='monitoring_gap'"))
 	// A delayed in-flight request from before the gap end cannot clear it.
 	_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: ids[0].ApiKey, HeartbeatAt: gapStart})
 	require.NoError(t, err)
@@ -397,10 +378,8 @@ func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, got.MonitoringGapStartedAt.Valid)
 	require.Equal(t, "active", got.Status)
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE alert_type='recovery'").Scan(&count))
-	require.Zero(t, count)
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1 AND event_type='monitoring_resumed'", got.ID).Scan(&count))
-	require.Equal(t, 1, count)
+	require.Zero(t, countRows(t, pool, "SELECT count(*) FROM alert_queue WHERE alert_type='recovery'"))
+	require.Equal(t, 1, countRows(t, pool, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1 AND event_type='monitoring_resumed'", got.ID))
 }
 
 func TestRecoverySecondOwnerIsRefused(t *testing.T) {
@@ -437,11 +416,8 @@ func TestRecoverySecondOwnerIsRefused(t *testing.T) {
 	}
 	require.Len(t, owners, 1, "exactly one API may own recovery")
 	require.Equal(t, 1, refused, "the other must refuse to start")
-	var locks, gaps int
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=87023145 AND objsubid=1 AND granted").Scan(&locks))
-	require.Equal(t, 1, locks)
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
-	require.Zero(t, gaps, "the refused start must not record a gap")
+	require.Equal(t, 1, countRows(t, pool, "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=87023145 AND objsubid=1 AND granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"))
+	require.Zero(t, countRows(t, pool, "SELECT count(*) FROM monitoring_gaps"), "the refused start must not record a gap")
 
 	// Once the owner stops, the next API can start (a normal restart).
 	owners[0].Close()
@@ -459,9 +435,7 @@ func TestRecoveryReconnectsAfterLostSession(t *testing.T) {
 	_, pool := testDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	owner, err := recovery.Start(ctx, pool, 0)
-	require.NoError(t, err)
-	t.Cleanup(owner.Close)
+	owner := startRecovery(t, ctx, pool)
 
 	// The database drops the owner's session (e.g. a Postgres restart or a
 	// killed backend): readiness ends with it, and the next checkpoint fails.
@@ -484,12 +458,9 @@ func TestRecoveryReconnectsAfterLostSession(t *testing.T) {
 		var ready bool
 		return pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready) == nil && ready
 	}, 3*time.Second, 20*time.Millisecond)
-	var gaps int
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
-	require.Equal(t, 1, gaps, "reconnection reconciles exactly once")
+	require.Equal(t, 1, countRows(t, pool, "SELECT count(*) FROM monitoring_gaps"), "reconnection reconciles exactly once")
 	require.NoError(t, owner.Checkpoint(ctx))
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
-	require.Equal(t, 1, gaps, "healthy checkpoints after reconnecting must not add gaps")
+	require.Equal(t, 1, countRows(t, pool, "SELECT count(*) FROM monitoring_gaps"), "healthy checkpoints after reconnecting must not add gaps")
 }
 
 func TestRecoveryBootIdentityAndOwnership(t *testing.T) {
@@ -526,19 +497,15 @@ func TestRecoveryBootIdentityAndOwnership(t *testing.T) {
 func TestRepeatedRestartsPreserveSeparateGaps(t *testing.T) {
 	q, pool := testDB(t)
 	ctx := context.Background()
-	first, err := recovery.Start(ctx, pool, 0)
-	require.NoError(t, err)
-	t.Cleanup(first.Close)
+	first := startRecovery(t, ctx, pool)
 	user := createTestUser(t, q, "repeated@example.com")
 	monitor := createTestMonitor(t, q, user.ID, "six-hour")
-	_, err = pool.Exec(ctx, "UPDATE monitors SET status='active',last_ping_at=now()-interval '3 hours',trigger_at=now()+interval '3 hours',interval_sec=21600,grace_period=0 WHERE id=$1", monitor.ID)
+	_, err := pool.Exec(ctx, "UPDATE monitors SET status='active',last_ping_at=now()-interval '3 hours',trigger_at=now()+interval '3 hours',interval_sec=21600,grace_period=0 WHERE id=$1", monitor.ID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, "UPDATE monitoring_runtime SET last_seen_at=now()-interval '30 minutes'")
 	require.NoError(t, err)
 	first.Close()
-	second, err := recovery.Start(ctx, pool, 0)
-	require.NoError(t, err)
-	t.Cleanup(second.Close)
+	second := startRecovery(t, ctx, pool)
 	before, err := q.GetMonitorByID(ctx, monitor.ID)
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, "UPDATE monitors SET monitoring_gap_started_at=now()-interval '8 hours', monitoring_gap_ended_at=now()-interval '7 hours' WHERE id=$1", monitor.ID)
@@ -601,18 +568,14 @@ func TestRecoveryWindowExpiresIntoOneDownAlert(t *testing.T) {
 			stale, err = q.FindMarkStaleAndEnqueueAlerts(ctx, 100)
 			require.NoError(t, err)
 			require.Empty(t, stale)
-			var alerts int
-			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE monitor_id=$1 AND alert_type='down'", m.ID).Scan(&alerts))
-			require.Equal(t, 1, alerts)
+			require.Equal(t, 1, countRows(t, pool, "SELECT count(*) FROM alert_queue WHERE monitor_id=$1 AND alert_type='down'", m.ID))
 			// An old request received before recovery cannot undo the new down state.
 			_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: got.MonitoringGapEndedAt.Time.Add(-time.Second)})
 			require.NoError(t, err)
 			got, err = q.GetMonitorByID(ctx, m.ID)
 			require.NoError(t, err)
 			require.Equal(t, "down", got.Status)
-			var recoveryEvents int
-			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1 AND event_type='recovery'", m.ID).Scan(&recoveryEvents))
-			require.Zero(t, recoveryEvents, "an ignored pre-gap ping must not record a recovery")
+			require.Zero(t, countRows(t, pool, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1 AND event_type='recovery'", m.ID), "an ignored pre-gap ping must not record a recovery")
 			// A real new ping resolves both the uncertainty and confirmed down state.
 			_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: time.Now()})
 			require.NoError(t, err)
@@ -620,8 +583,7 @@ func TestRecoveryWindowExpiresIntoOneDownAlert(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "active", got.Status)
 			require.False(t, got.MonitoringGapStartedAt.Valid)
-			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE monitor_id=$1 AND alert_type='recovery'", m.ID).Scan(&alerts))
-			require.Equal(t, 1, alerts)
+			require.Equal(t, 1, countRows(t, pool, "SELECT count(*) FROM alert_queue WHERE monitor_id=$1 AND alert_type='recovery'", m.ID))
 		})
 	}
 }
@@ -659,11 +621,8 @@ func TestHeartbeatTransitionEventIsAtomic(t *testing.T) {
 			after, err := q.GetMonitorByID(ctx, monitor.ID)
 			require.NoError(t, err)
 			require.Equal(t, before, after, "failed event insert must preserve all monitor evidence")
-			var count int
-			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE monitor_id=$1", monitor.ID).Scan(&count))
-			require.Zero(t, count)
-			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1", monitor.ID).Scan(&count))
-			require.Zero(t, count)
+			require.Zero(t, countRows(t, pool, "SELECT count(*) FROM alert_queue WHERE monitor_id=$1", monitor.ID))
+			require.Zero(t, countRows(t, pool, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1", monitor.ID))
 			_, err = pool.Exec(ctx, "DROP TRIGGER reject_transition_event_for_test ON monitor_events")
 			require.NoError(t, err)
 			_, err = q.RecordHeartbeat(ctx, params)
@@ -679,8 +638,7 @@ func TestHeartbeatTransitionEventIsAtomic(t *testing.T) {
 				require.Equal(t, "recovery", event)
 			}
 			require.True(t, at.Equal(occurredAt))
-			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1", monitor.ID).Scan(&count))
-			require.Equal(t, 1, count)
+			require.Equal(t, 1, countRows(t, pool, "SELECT count(*) FROM monitor_events WHERE monitor_id=$1", monitor.ID))
 		})
 	}
 }

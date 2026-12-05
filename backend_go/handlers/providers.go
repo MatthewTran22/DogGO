@@ -57,15 +57,8 @@ var validProviders = map[string]bool{
 // List returns the providers linked to the authenticated user.
 // GET /api/user/providers
 func (h *ProviderHandler) List(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := userID(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -76,10 +69,7 @@ func (h *ProviderHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(providers); err != nil {
-		log.Printf("ProviderHandler.List: failed to write response: %v", err)
-	}
+	WriteJSON(w, http.StatusOK, providers)
 }
 
 // Unlink removes a provider from the authenticated user's account.
@@ -87,21 +77,14 @@ func (h *ProviderHandler) List(w http.ResponseWriter, r *http.Request) {
 // last provider (would lock the user out).
 // DELETE /api/user/providers/{provider}
 func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := userID(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
 		return
 	}
 
 	provider := r.PathValue("provider")
 	if !validProviders[provider] {
 		http.Error(w, "invalid provider", http.StatusBadRequest)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -177,11 +160,7 @@ func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 	// Clear the gothic session cookie for this specific provider so the
 	// browser no longer carries stale OAuth state that would let the next
 	// re-link skip the consent screen.
-	r2 := r.Clone(r.Context())
-	q := r2.URL.Query()
-	q.Set("provider", provider)
-	r2.URL.RawQuery = q.Encode()
-	if logoutErr := gothic.Logout(w, r2); logoutErr != nil {
+	if logoutErr := gothic.Logout(w, auth.WithProvider(r, provider)); logoutErr != nil {
 		log.Printf("ProviderHandler.Unlink: gothic logout: %v", logoutErr)
 	}
 
@@ -196,15 +175,8 @@ func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 // GetProfile returns the authenticated user's profile (name, email).
 // GET /api/user
 func (h *ProviderHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := userID(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -215,27 +187,17 @@ func (h *ProviderHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{
+	WriteJSON(w, http.StatusOK, map[string]string{
 		"name":  dbUser.Name.String,
 		"email": dbUser.Email,
-	}); err != nil {
-		log.Printf("ProviderHandler.GetProfile: failed to write response: %v", err)
-	}
+	})
 }
 
 // UpdateProfile updates the authenticated user's name and email.
 // PUT /api/user
 func (h *ProviderHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	user, userID, ok := sessionUser(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -297,28 +259,18 @@ func (h *ProviderHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{
+	WriteJSON(w, http.StatusOK, map[string]string{
 		"name":  updated.Name.String,
 		"email": updated.Email,
-	}); err != nil {
-		log.Printf("ProviderHandler.UpdateProfile: failed to write response: %v", err)
-	}
+	})
 }
 
 // DeleteAccount permanently deletes the authenticated user's account.
 // All monitors, providers, and slack installations are cascade-deleted by the DB.
 // DELETE /api/user
 func (h *ProviderHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := userID(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -328,12 +280,10 @@ func (h *ProviderHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Clear the session cookie.
-	if session, err := gothic.Store.Get(r, "watchemgo_user"); err == nil {
-		session.Options.MaxAge = -1
-		if err := session.Save(r, w); err != nil {
-			log.Printf("ProviderHandler.DeleteAccount: clear session: %v", err)
-		}
+	// Clear the session cookie. The account is already gone, so a failure to
+	// write the cookie is logged rather than failing the request.
+	if err := auth.ClearSession(w, r); err != nil {
+		log.Printf("ProviderHandler.DeleteAccount: clear session: %v", err)
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -346,17 +296,13 @@ func (h *ProviderHandler) unlink(ctx context.Context, arg sqlc.UnlinkProviderPar
 	if h.Pool == nil {
 		return lockedUnlink(ctx, h.Queries, arg)
 	}
-	tx, err := h.Pool.Begin(ctx)
+	var result pgconn.CommandTag
+	err := WithTx(ctx, h.Pool, func(q *sqlc.Queries) error {
+		var err error
+		result, err = lockedUnlink(ctx, q, arg)
+		return err
+	})
 	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	result, err := lockedUnlink(ctx, sqlc.New(tx), arg)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
 		return pgconn.CommandTag{}, err
 	}
 	return result, nil

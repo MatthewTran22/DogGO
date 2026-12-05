@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"time"
 
@@ -18,10 +19,16 @@ import (
 
 const monitorNotFoundMessage = "monitor not found"
 
+// monitorPageGetter runs the owner-or-public access check shared by every
+// monitor-page read (page data, events, uptime).
+type monitorPageGetter interface {
+	GetMonitorPage(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error)
+}
+
 // MonitorPageQuerier is the database surface for the unified owner/public
 // monitor page and its owner-only sharing setting.
 type MonitorPageQuerier interface {
-	GetMonitorPage(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error)
+	monitorPageGetter
 	GetPublicAccessSettings(context.Context, sqlc.GetPublicAccessSettingsParams) (bool, error)
 	SetPublicAccess(context.Context, sqlc.SetPublicAccessParams) (bool, error)
 }
@@ -80,6 +87,33 @@ func publicMonitorID(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	return id, true
 }
 
+// loadMonitorPage is the shared preamble of every monitor-page read: it sets
+// the no-store/noindex headers, resolves {id} and the optional viewer, and
+// runs the owner-or-public access check. Private, missing and malformed IDs
+// all get the same generic 404. On failure it writes the response (failMsg
+// for a 500) and returns false.
+func loadMonitorPage(w http.ResponseWriter, r *http.Request, q monitorPageGetter, failMsg string) (page sqlc.GetMonitorPageRow, mid uuid.UUID, viewer pgtype.UUID, ok bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
+
+	mid, ok = publicMonitorID(w, r)
+	if !ok {
+		return page, mid, viewer, false
+	}
+	viewer = optionalUserID(r)
+	page, err := q.GetMonitorPage(r.Context(), sqlc.GetMonitorPageParams{ViewerUserID: viewer, ID: mid})
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.Error(w, monitorNotFoundMessage, http.StatusNotFound)
+		return page, mid, viewer, false
+	}
+	if err != nil {
+		log.Printf("%s: %v", failMsg, err)
+		http.Error(w, failMsg, http.StatusInternalServerError)
+		return page, mid, viewer, false
+	}
+	return page, mid, viewer, true
+}
+
 func publicAccessSettingsResponse(id uuid.UUID, enabled bool) publicAccessResponse {
 	if !enabled {
 		return publicAccessResponse{}
@@ -92,31 +126,11 @@ func publicAccessSettingsResponse(id uuid.UUID, enabled bool) publicAccessRespon
 // monitor page. It never exposes the heartbeat key, owner ID, notification
 // configuration, or the public-access flag itself.
 func (h *MonitorPageHandler) Show(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Robots-Tag", "noindex, nofollow")
-
-	mid, ok := publicMonitorID(w, r)
+	monitor, _, _, ok := loadMonitorPage(w, r, h.Queries, "failed to get monitor")
 	if !ok {
 		return
 	}
-	monitor, err := h.Queries.GetMonitorPage(r.Context(), sqlc.GetMonitorPageParams{
-		ViewerUserID: optionalUserID(r),
-		ID:           mid,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		http.Error(w, monitorNotFoundMessage, http.StatusNotFound)
-		return
-	}
-	if err != nil {
-		http.Error(w, "failed to get monitor", http.StatusInternalServerError)
-		return
-	}
-
-	var lastHeartbeat *time.Time
-	if monitor.LastPingAt.Valid {
-		lastHeartbeat = &monitor.LastPingAt.Time
-	}
-	writeJSON(w, http.StatusOK, monitorPageResponse{
+	WriteJSON(w, http.StatusOK, monitorPageResponse{
 		ID:                     monitor.ID,
 		Name:                   monitor.Name,
 		Status:                 gapStatus(monitor.Status, monitor.TriggerAt, monitor.MonitoringGapStartedAt),
@@ -124,7 +138,7 @@ func (h *MonitorPageHandler) Show(w http.ResponseWriter, r *http.Request) {
 		MonitoringGapEndedAt:   timestampPtr(monitor.MonitoringGapEndedAt),
 		OutageStartedAt:        timestampPtr(monitor.OutageStartedAt),
 		OutageEndedAt:          timestampPtr(monitor.OutageEndedAt),
-		LastHeartbeatAt:        lastHeartbeat,
+		LastHeartbeatAt:        timestampPtr(monitor.LastPingAt),
 		IntervalSec:            monitor.IntervalSec,
 		GracePeriod:            monitor.GracePeriod,
 		ObservedAt:             monitor.ObservedAt,
@@ -156,7 +170,7 @@ func (h *MonitorPageHandler) GetPublicAccess(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to get public access", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, publicAccessSettingsResponse(mid, enabled))
+	WriteJSON(w, http.StatusOK, publicAccessSettingsResponse(mid, enabled))
 }
 
 // SetPublicAccess enables or disables public reads while keeping the monitor's
@@ -203,7 +217,7 @@ func (h *MonitorPageHandler) SetPublicAccess(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to set public access", http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, publicAccessSettingsResponse(mid, enabled))
+	WriteJSON(w, http.StatusOK, publicAccessSettingsResponse(mid, enabled))
 }
 
 var _ MonitorPageQuerier = (*sqlc.Queries)(nil)

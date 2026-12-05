@@ -13,12 +13,7 @@ WHERE user_providers.provider = $1
 SELECT provider, provider_id FROM user_providers
 WHERE user_id = $1;
 
--- name: GetDiscordTokens :one
-SELECT access_token, refresh_token FROM user_providers
-WHERE user_id = $1 AND provider = 'discord';
-
 -- name: GetProviderTokens :one
--- This query introduces technical debt because both GetDiscordTokens and the query below may retrieve Discord tokens. Please create a PR to address this in the future
 SELECT access_token, refresh_token FROM user_providers
 WHERE user_id = $1 AND provider = $2;
 

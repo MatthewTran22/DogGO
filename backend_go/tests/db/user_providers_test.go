@@ -120,7 +120,7 @@ func TestProviderTokens_StoreRefreshAndScope(t *testing.T) {
 	linkProvider(t, q, sqlc.LinkProviderParams{UserID: bob.ID, Provider: "discord", ProviderID: "d-bob"})
 
 	// Freshly linked providers have NULL tokens.
-	dt, err := q.GetDiscordTokens(ctx, alice.ID)
+	dt, err := q.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: alice.ID, Provider: "discord"})
 	require.NoError(t, err)
 	assert.False(t, dt.AccessToken.Valid)
 	assert.False(t, dt.RefreshToken.Valid)
@@ -132,19 +132,13 @@ func TestProviderTokens_StoreRefreshAndScope(t *testing.T) {
 		UserID: bob.ID, Provider: "discord", AccessToken: text("b-access"), RefreshToken: text("b-refresh"),
 	}))
 
-	dt, err = q.GetDiscordTokens(ctx, alice.ID)
+	dt, err = q.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: alice.ID, Provider: "discord"})
 	require.NoError(t, err)
 	assert.Equal(t, "a-access-1", dt.AccessToken.String)
 	assert.Equal(t, "a-refresh-1", dt.RefreshToken.String)
 
-	// GetProviderTokens agrees with GetDiscordTokens for discord.
-	pt, err := q.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: alice.ID, Provider: "discord"})
-	require.NoError(t, err)
-	assert.Equal(t, dt.AccessToken, pt.AccessToken)
-	assert.Equal(t, dt.RefreshToken, pt.RefreshToken)
-
 	// Updating discord did not touch the github row.
-	pt, err = q.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: alice.ID, Provider: "github"})
+	pt, err := q.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: alice.ID, Provider: "github"})
 	require.NoError(t, err)
 	assert.False(t, pt.AccessToken.Valid)
 
@@ -152,19 +146,19 @@ func TestProviderTokens_StoreRefreshAndScope(t *testing.T) {
 	require.NoError(t, q.UpdateProviderTokens(ctx, sqlc.UpdateProviderTokensParams{
 		UserID: alice.ID, Provider: "discord", AccessToken: text("a-access-2"), RefreshToken: text("a-refresh-2"),
 	}))
-	dt, err = q.GetDiscordTokens(ctx, alice.ID)
+	dt, err = q.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: alice.ID, Provider: "discord"})
 	require.NoError(t, err)
 	assert.Equal(t, "a-access-2", dt.AccessToken.String)
 	assert.Equal(t, "a-refresh-2", dt.RefreshToken.String)
 
-	bt, err := q.GetDiscordTokens(ctx, bob.ID)
+	bt, err := q.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: bob.ID, Provider: "discord"})
 	require.NoError(t, err)
 	assert.Equal(t, "b-access", bt.AccessToken.String)
 	assert.Equal(t, "b-refresh", bt.RefreshToken.String)
 
 	// Tokens can be cleared to NULL.
 	require.NoError(t, q.UpdateProviderTokens(ctx, sqlc.UpdateProviderTokensParams{UserID: alice.ID, Provider: "discord"}))
-	dt, err = q.GetDiscordTokens(ctx, alice.ID)
+	dt, err = q.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: alice.ID, Provider: "discord"})
 	require.NoError(t, err)
 	assert.False(t, dt.AccessToken.Valid)
 	assert.False(t, dt.RefreshToken.Valid)
@@ -182,7 +176,7 @@ func TestProviderTokens_NotLinked(t *testing.T) {
 	user := createTestUser(t, q, "tokens-none@example.com")
 	linkProvider(t, q, sqlc.LinkProviderParams{UserID: user.ID, Provider: "google", ProviderID: "g-none"})
 
-	_, err := q.GetDiscordTokens(ctx, user.ID)
+	_, err := q.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: user.ID, Provider: "discord"})
 	assert.ErrorIs(t, err, pgx.ErrNoRows)
 	_, err = q.GetProviderTokens(ctx, sqlc.GetProviderTokensParams{UserID: user.ID, Provider: "github"})
 	assert.ErrorIs(t, err, pgx.ErrNoRows)

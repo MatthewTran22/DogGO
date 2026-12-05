@@ -118,7 +118,7 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		h.recordServiceMessage(row.ID, svcMsg)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
+	WriteJSON(w, http.StatusOK, map[string]string{
 		"status":     row.Status,
 		"monitor_id": row.ID.String(),
 	})
@@ -131,17 +131,28 @@ func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context,
 		ApiKey:      apiKey,
 		HeartbeatAt: heartbeatAt,
 	}
-	row, err := h.recordOnce(ctx, params)
-	if err == nil || errors.Is(err, pgx.ErrNoRows) {
-		return row, err
-	}
-	if ctx.Err() != nil {
-		return sqlc.RecordHeartbeatRow{}, ctx.Err()
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return sqlc.RecordHeartbeatRow{}, err
+	// attempt records the heartbeat once. done means stop: success, unknown
+	// key, or a cancelled/expired context.
+	attempt := func() (row sqlc.RecordHeartbeatRow, err error, done bool) {
+		row, err = h.recordOnce(ctx, params)
+		if err == nil || errors.Is(err, pgx.ErrNoRows) {
+			return row, err, true
+		}
+		if ctx.Err() != nil {
+			return sqlc.RecordHeartbeatRow{}, ctx.Err(), true
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return sqlc.RecordHeartbeatRow{}, err, true
+		}
+		return sqlc.RecordHeartbeatRow{}, err, false
 	}
 
+	row, err, done := attempt()
+	if done {
+		return row, err
+	}
+
+	// Only a recovering (down) monitor is retried.
 	status, statusErr := h.Queries.GetMonitorStatusByAPIKey(ctx, apiKey)
 	if statusErr != nil || status != sqlc.MonitorStatusDown {
 		return sqlc.RecordHeartbeatRow{}, err
@@ -149,28 +160,15 @@ func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context,
 
 	for retry := 1; retry <= recoveryHeartbeatRetryLimit; retry++ {
 		delay := recoveryHeartbeatRetryBaseDelay << (retry - 1)
-		log.Printf(
-			"recovery heartbeat failed; retrying %d/%d in %s: %v",
-			retry,
-			recoveryHeartbeatRetryLimit,
-			delay,
-			err,
-		)
+		log.Printf("recovery heartbeat failed; retrying %d/%d in %s: %v", retry, recoveryHeartbeatRetryLimit, delay, err)
 		select {
 		case <-time.After(delay):
 		case <-ctx.Done():
 			return sqlc.RecordHeartbeatRow{}, ctx.Err()
 		}
 
-		row, err = h.recordOnce(ctx, params)
-		if err == nil || errors.Is(err, pgx.ErrNoRows) {
+		if row, err, done = attempt(); done {
 			return row, err
-		}
-		if ctx.Err() != nil {
-			return sqlc.RecordHeartbeatRow{}, ctx.Err()
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return sqlc.RecordHeartbeatRow{}, err
 		}
 	}
 
@@ -216,16 +214,9 @@ func (h *HeartbeatHandler) recordServiceMessage(monitorID uuid.UUID, svcMsg Serv
 }
 
 func (h *HeartbeatHandler) recordServiceMessageInTx(ctx context.Context, monitorID uuid.UUID, svcMsg ServiceMonitorMSG) error {
-	tx, err := h.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := writeServiceMessage(ctx, sqlc.New(tx), monitorID, svcMsg); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return WithTx(ctx, h.Pool, func(q *sqlc.Queries) error {
+		return writeServiceMessage(ctx, q, monitorID, svcMsg)
+	})
 }
 
 // writeServiceMessage inserts the 'custom' event and enqueues the 'custom'

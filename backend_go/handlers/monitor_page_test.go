@@ -86,8 +86,7 @@ func TestMonitorPageShow_OwnerAndAnonymousViewerIDs(t *testing.T) {
 					}, nil
 				},
 			}
-			recorder := httptest.NewRecorder()
-			(&MonitorPageHandler{Queries: mock}).Show(recorder, monitorPageRequest(http.MethodGet, "", tt.authenticated, ""))
+			recorder := serve((&MonitorPageHandler{Queries: mock}).Show, monitorPageRequest(http.MethodGet, "", tt.authenticated, ""))
 
 			require.Equal(t, http.StatusOK, recorder.Code)
 			assert.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
@@ -116,8 +115,7 @@ func TestMonitorPageShow_NullHeartbeat(t *testing.T) {
 	mock := &mockMonitorPageQuerier{getPageFn: func(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
 		return sqlc.GetMonitorPageRow{ID: monitorPageTestID, Name: "New", Status: sqlc.MonitorStatusPending, ObservedAt: time.Now()}, nil
 	}}
-	recorder := httptest.NewRecorder()
-	(&MonitorPageHandler{Queries: mock}).Show(recorder, monitorPageRequest(http.MethodGet, "", false, ""))
+	recorder := serve((&MonitorPageHandler{Queries: mock}).Show, monitorPageRequest(http.MethodGet, "", false, ""))
 	require.Equal(t, http.StatusOK, recorder.Code)
 	var got map[string]any
 	require.NoError(t, json.NewDecoder(recorder.Body).Decode(&got))
@@ -135,8 +133,7 @@ func TestMonitorPageShow_PlatformOutageWithoutMonitorGap(t *testing.T) {
 			OutageEndedAt:   pgtype.Timestamptz{Time: end, Valid: true},
 		}, nil
 	}}
-	recorder := httptest.NewRecorder()
-	(&MonitorPageHandler{Queries: mock}).Show(recorder, monitorPageRequest(http.MethodGet, "", false, ""))
+	recorder := serve((&MonitorPageHandler{Queries: mock}).Show, monitorPageRequest(http.MethodGet, "", false, ""))
 	require.Equal(t, http.StatusOK, recorder.Code)
 	var got monitorPageResponse
 	require.NoError(t, json.NewDecoder(recorder.Body).Decode(&got))
@@ -152,13 +149,11 @@ func TestMonitorPageShow_PrivateMissingAndMalformedUseSame404(t *testing.T) {
 	}}
 	handler := &MonitorPageHandler{Queries: mock}
 
-	missing := httptest.NewRecorder()
-	handler.Show(missing, monitorPageRequest(http.MethodGet, "", false, ""))
+	missing := serve(handler.Show, monitorPageRequest(http.MethodGet, "", false, ""))
 
 	malformedReq := unauthReq(http.MethodGet, "/api/monitors/not-a-uuid")
 	malformedReq.SetPathValue("id", "not-a-uuid")
-	malformed := httptest.NewRecorder()
-	handler.Show(malformed, malformedReq)
+	malformed := serve(handler.Show, malformedReq)
 
 	assert.Equal(t, http.StatusNotFound, missing.Code)
 	assert.Equal(t, http.StatusNotFound, malformed.Code)
@@ -194,8 +189,7 @@ func TestMonitorPageShow_PrivateExternalViewersAreDenied(t *testing.T) {
 				req = req.WithContext(auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: tt.viewerID.String()}))
 			}
 
-			recorder := httptest.NewRecorder()
-			(&MonitorPageHandler{Queries: mock}).Show(recorder, req)
+			recorder := serve((&MonitorPageHandler{Queries: mock}).Show, req)
 
 			assert.Equal(t, http.StatusNotFound, recorder.Code)
 			assert.Equal(t, monitorNotFoundMessage+"\n", recorder.Body.String())
@@ -207,8 +201,7 @@ func TestMonitorPageShow_DatabaseError(t *testing.T) {
 	mock := &mockMonitorPageQuerier{getPageFn: func(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
 		return sqlc.GetMonitorPageRow{}, errors.New("database unavailable")
 	}}
-	recorder := httptest.NewRecorder()
-	(&MonitorPageHandler{Queries: mock}).Show(recorder, monitorPageRequest(http.MethodGet, "", false, ""))
+	recorder := serve((&MonitorPageHandler{Queries: mock}).Show, monitorPageRequest(http.MethodGet, "", false, ""))
 	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
 }
 
@@ -220,8 +213,7 @@ func TestPublicAccessGet_OwnerOnlyAndResponse(t *testing.T) {
 				assert.Equal(t, testUserID, arg.UserID)
 				return enabled, nil
 			}}
-			recorder := httptest.NewRecorder()
-			(&MonitorPageHandler{Queries: mock}).GetPublicAccess(recorder, monitorPageRequest(http.MethodGet, "/public-access", true, ""))
+			recorder := serve((&MonitorPageHandler{Queries: mock}).GetPublicAccess, monitorPageRequest(http.MethodGet, "/public-access", true, ""))
 			require.Equal(t, http.StatusOK, recorder.Code)
 			assert.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
 			var got publicAccessResponse
@@ -241,8 +233,7 @@ func TestPublicAccessGet_NonOwnerUsesGeneric404(t *testing.T) {
 	mock := &mockMonitorPageQuerier{getSettingsFn: func(context.Context, sqlc.GetPublicAccessSettingsParams) (bool, error) {
 		return false, pgx.ErrNoRows
 	}}
-	recorder := httptest.NewRecorder()
-	(&MonitorPageHandler{Queries: mock}).GetPublicAccess(recorder, monitorPageRequest(http.MethodGet, "/public-access", true, ""))
+	recorder := serve((&MonitorPageHandler{Queries: mock}).GetPublicAccess, monitorPageRequest(http.MethodGet, "/public-access", true, ""))
 	assert.Equal(t, http.StatusNotFound, recorder.Code)
 	assert.Equal(t, monitorNotFoundMessage+"\n", recorder.Body.String())
 }
@@ -251,8 +242,7 @@ func TestPublicAccessGet_DatabaseError(t *testing.T) {
 	mock := &mockMonitorPageQuerier{getSettingsFn: func(context.Context, sqlc.GetPublicAccessSettingsParams) (bool, error) {
 		return false, errors.New("database unavailable")
 	}}
-	recorder := httptest.NewRecorder()
-	(&MonitorPageHandler{Queries: mock}).GetPublicAccess(recorder, monitorPageRequest(http.MethodGet, "/public-access", true, ""))
+	recorder := serve((&MonitorPageHandler{Queries: mock}).GetPublicAccess, monitorPageRequest(http.MethodGet, "/public-access", true, ""))
 	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
 }
 
@@ -291,8 +281,7 @@ func TestPublicAccessSet_RejectsInvalidBodies(t *testing.T) {
 				called = true
 				return false, nil
 			}}
-			recorder := httptest.NewRecorder()
-			(&MonitorPageHandler{Queries: mock}).SetPublicAccess(recorder, monitorPageRequest(http.MethodPut, "/public-access", true, tt.body))
+			recorder := serve((&MonitorPageHandler{Queries: mock}).SetPublicAccess, monitorPageRequest(http.MethodPut, "/public-access", true, tt.body))
 			assert.Equal(t, http.StatusBadRequest, recorder.Code)
 			assert.Contains(t, recorder.Body.String(), tt.message)
 			assert.False(t, called)
@@ -314,8 +303,7 @@ func TestPublicAccessSet_NonOwnerAndDatabaseError(t *testing.T) {
 			mock := &mockMonitorPageQuerier{setAccessFn: func(context.Context, sqlc.SetPublicAccessParams) (bool, error) {
 				return false, tt.err
 			}}
-			recorder := httptest.NewRecorder()
-			(&MonitorPageHandler{Queries: mock}).SetPublicAccess(recorder, monitorPageRequest(http.MethodPut, "/public-access", true, `{"enabled":true}`))
+			recorder := serve((&MonitorPageHandler{Queries: mock}).SetPublicAccess, monitorPageRequest(http.MethodPut, "/public-access", true, `{"enabled":true}`))
 			assert.Equal(t, tt.wantCode, recorder.Code)
 		})
 	}
@@ -332,8 +320,7 @@ func TestPublicAccessHandlers_RequireAuthenticationContext(t *testing.T) {
 		{name: "set", method: http.MethodPut, call: handler.SetPublicAccess},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			tt.call(recorder, monitorPageRequest(tt.method, "/public-access", false, `{"enabled":true}`))
+			recorder := serve(tt.call, monitorPageRequest(tt.method, "/public-access", false, `{"enabled":true}`))
 			assert.Equal(t, http.StatusUnauthorized, recorder.Code)
 		})
 	}

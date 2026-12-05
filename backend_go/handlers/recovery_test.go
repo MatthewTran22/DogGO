@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/require"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 	"watchemgo/db/sqlc"
@@ -33,8 +32,7 @@ func TestPingIgnoredOlderHeartbeatDoesNotLogRecovery(t *testing.T) {
 	row.Status = "down"
 	q := &mockHeartbeatQuerier{recordHeartbeatFn: func(context.Context, uuid.UUID) (sqlc.RecordHeartbeatRow, error) { return row, nil }}
 	h := HeartbeatHandler{Queries: q}
-	w := httptest.NewRecorder()
-	h.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", key.String()))
+	w := serve(h.Ping, bearerReq(http.MethodPost, "/api/heartbeat", key.String()))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"status":"down"`)
 	require.Empty(t, q.insertedEvents, "an unchanged down state is not a recovery")
@@ -46,8 +44,7 @@ func TestMonitorPageShowsCoverageForOwnerAndPublicViewers(t *testing.T) {
 		q := &mockMonitorPageQuerier{getPageFn: func(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
 			return sqlc.GetMonitorPageRow{ID: monitorPageTestID, Name: "outage", Status: "active", TriggerAt: pgtype.Timestamptz{Time: now.Add(-time.Minute), Valid: true}, MonitoringGapStartedAt: pgtype.Timestamptz{Time: now.Add(-30 * time.Minute), Valid: true}, MonitoringGapEndedAt: pgtype.Timestamptz{Time: now, Valid: true}, IsOwner: pgtype.Bool{Bool: isOwner, Valid: true}, ObservedAt: now}, nil
 		}}
-		w := httptest.NewRecorder()
-		(&MonitorPageHandler{Queries: q}).Show(w, monitorPageRequest(http.MethodGet, "", isOwner, ""))
+		w := serve((&MonitorPageHandler{Queries: q}).Show, monitorPageRequest(http.MethodGet, "", isOwner, ""))
 		require.Equal(t, http.StatusOK, w.Code)
 		var body map[string]any
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
