@@ -89,9 +89,9 @@ func TestCheckMonitorLimitAndUsage(t *testing.T) {
 	assert.Equal(t, int32(1), row.MonitorCount)
 
 	// Deleting a monitor lowers the count.
-	list, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{UserID: alice.ID, Limit: 10})
+	list, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "created", UserID: alice.ID, PageLimit: 10})
 	require.NoError(t, err)
-	_, err = q.DeleteMonitor(ctx, sqlc.DeleteMonitorParams{ID: list[0].ID, UserID: alice.ID})
+	_, err = q.DeleteMonitor(ctx, sqlc.DeleteMonitorParams{ID: list[0].Monitor.ID, UserID: alice.ID})
 	require.NoError(t, err)
 	usage, err = q.GetMonitorUsage(ctx, alice.ID)
 	require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestSlackWorkspaceJoin_DoesNotLeakAcrossUsers(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, info.SlackBotToken.Valid, "must not use another user's bot token")
 
-	created, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{UserID: alice.ID, Limit: 10})
+	created, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "created", UserID: alice.ID, PageLimit: 10})
 	require.NoError(t, err)
 	require.Len(t, created, 1)
 	assert.False(t, created[0].SlackWorkspaceName.Valid)
@@ -185,18 +185,18 @@ func TestSlackWorkspaceJoin_DoesNotLeakAcrossUsers(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "alice-bot", info.GetSlackBotToken())
 
-	byName, err := q.ListMonitorsByUserIDByName(ctx, sqlc.ListMonitorsByUserIDByNameParams{UserID: alice.ID, Limit: 10})
+	byName, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "name", UserID: alice.ID, PageLimit: 10})
 	require.NoError(t, err)
 	require.Len(t, byName, 1)
 	assert.Equal(t, "Alice WS", byName[0].SlackWorkspaceName.String)
 
-	byStatus, err := q.ListMonitorsByUserIDByStatus(ctx, sqlc.ListMonitorsByUserIDByStatusParams{UserID: alice.ID, Limit: 10})
+	byStatus, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "status", UserID: alice.ID, PageLimit: 10})
 	require.NoError(t, err)
 	require.Len(t, byStatus, 1)
 	assert.Equal(t, "Alice WS", byStatus[0].SlackWorkspaceName.String)
 
 	// Bob's list is unaffected and doesn't include Alice's monitor.
-	bobList, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{UserID: bob.ID, Limit: 10})
+	bobList, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "created", UserID: bob.ID, PageLimit: 10})
 	require.NoError(t, err)
 	assert.Empty(t, bobList)
 }
@@ -211,14 +211,14 @@ func TestListMonitors_PaginationTotalCount(t *testing.T) {
 	}
 	createTestMonitor(t, q, bob.ID, "bob")
 
-	page2, err := q.ListMonitorsByUserIDByName(ctx, sqlc.ListMonitorsByUserIDByNameParams{UserID: alice.ID, Limit: 2, Offset: 2})
+	page2, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "name", UserID: alice.ID, PageLimit: 2, PageOffset: 2})
 	require.NoError(t, err)
 	require.Len(t, page2, 2)
-	assert.Equal(t, "c", page2[0].Name)
-	assert.Equal(t, "d", page2[1].Name)
+	assert.Equal(t, "c", page2[0].Monitor.Name)
+	assert.Equal(t, "d", page2[1].Monitor.Name)
 	assert.Equal(t, int64(5), page2[0].TotalCount, "total excludes other users' monitors")
 
-	beyond, err := q.ListMonitorsByUserIDByStatus(ctx, sqlc.ListMonitorsByUserIDByStatusParams{UserID: alice.ID, Limit: 2, Offset: 10})
+	beyond, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "status", UserID: alice.ID, PageLimit: 2, PageOffset: 10})
 	require.NoError(t, err)
 	assert.Empty(t, beyond)
 }
@@ -241,9 +241,7 @@ func TestQueriesPropagateConnectionErrors(t *testing.T) {
 	_, checks["ArchiveStaleProcessingFailed"] = q.ArchiveStaleProcessingFailed(ctx)
 	_, checks["ResetStaleProcessingToRetry"] = q.ResetStaleProcessingToRetry(ctx)
 	_, checks["FindMarkStaleAndEnqueueAlerts"] = q.FindMarkStaleAndEnqueueAlerts(ctx, 1)
-	_, checks["ListMonitorsByUserIDByCreated"] = q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{UserID: id, Limit: 1})
-	_, checks["ListMonitorsByUserIDByName"] = q.ListMonitorsByUserIDByName(ctx, sqlc.ListMonitorsByUserIDByNameParams{UserID: id, Limit: 1})
-	_, checks["ListMonitorsByUserIDByStatus"] = q.ListMonitorsByUserIDByStatus(ctx, sqlc.ListMonitorsByUserIDByStatusParams{UserID: id, Limit: 1})
+	_, checks["ListMonitorsByUserID"] = q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{UserID: id, Sort: "created", PageLimit: 1})
 	_, checks["ListMonitorEvents"] = q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{MonitorID: id, LimitCount: 1})
 	_, checks["GetProvidersByUserID"] = q.GetProvidersByUserID(ctx, id)
 	_, checks["ListSlackInstallations"] = q.ListSlackInstallations(ctx, id)

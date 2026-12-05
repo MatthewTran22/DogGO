@@ -287,7 +287,7 @@ func TestGetMonitorByID(t *testing.T) {
 	assert.Equal(t, created.Name, fetched.Name)
 }
 
-func TestListMonitorsByUserIDByCreated(t *testing.T) {
+func TestListMonitorsByUserID_SortCreated(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -297,24 +297,25 @@ func TestListMonitorsByUserIDByCreated(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	second := createTestMonitor(t, q, user.ID, "svc-2")
 
-	rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
-		UserID: user.ID,
-		Limit:  10,
-		Offset: 0,
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID:     user.ID,
+		Sort:       "created",
+		PageLimit:  10,
+		PageOffset: 0,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 
 	// ORDER BY created_at DESC — second should come first.
-	assert.Equal(t, second.ID, rows[0].ID)
-	assert.Equal(t, first.ID, rows[1].ID)
+	assert.Equal(t, second.ID, rows[0].Monitor.ID)
+	assert.Equal(t, first.ID, rows[1].Monitor.ID)
 
 	// Window function should report the total count on every row.
 	assert.Equal(t, int64(2), rows[0].TotalCount)
 	assert.Equal(t, int64(2), rows[1].TotalCount)
 }
 
-func TestListMonitorsByUserIDByName(t *testing.T) {
+func TestListMonitorsByUserID_SortName(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -323,22 +324,23 @@ func TestListMonitorsByUserIDByName(t *testing.T) {
 	createTestMonitor(t, q, user.ID, "alpha")
 	createTestMonitor(t, q, user.ID, "bravo")
 
-	rows, err := q.ListMonitorsByUserIDByName(ctx, sqlc.ListMonitorsByUserIDByNameParams{
-		UserID: user.ID,
-		Limit:  10,
-		Offset: 0,
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID:     user.ID,
+		Sort:       "name",
+		PageLimit:  10,
+		PageOffset: 0,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 
 	// ORDER BY name ASC
-	assert.Equal(t, "alpha", rows[0].Name)
-	assert.Equal(t, "bravo", rows[1].Name)
-	assert.Equal(t, "charlie", rows[2].Name)
+	assert.Equal(t, "alpha", rows[0].Monitor.Name)
+	assert.Equal(t, "bravo", rows[1].Monitor.Name)
+	assert.Equal(t, "charlie", rows[2].Monitor.Name)
 	assert.Equal(t, int64(3), rows[0].TotalCount)
 }
 
-func TestListMonitorsByUserIDByStatus(t *testing.T) {
+func TestListMonitorsByUserID_SortStatus(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
@@ -357,21 +359,22 @@ func TestListMonitorsByUserIDByStatus(t *testing.T) {
 	_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", down.ID)
 	require.NoError(t, err)
 
-	rows, err := q.ListMonitorsByUserIDByStatus(ctx, sqlc.ListMonitorsByUserIDByStatusParams{
-		UserID: user.ID,
-		Limit:  10,
-		Offset: 0,
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID:     user.ID,
+		Sort:       "status",
+		PageLimit:  10,
+		PageOffset: 0,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 
 	// ORDER BY: down(0) → active(1) → pending(2)
-	assert.Equal(t, down.ID, rows[0].ID)
-	assert.Equal(t, active.ID, rows[1].ID)
-	assert.Equal(t, pending.ID, rows[2].ID)
+	assert.Equal(t, down.ID, rows[0].Monitor.ID)
+	assert.Equal(t, active.ID, rows[1].Monitor.ID)
+	assert.Equal(t, pending.ID, rows[2].Monitor.ID)
 }
 
-func TestListMonitorsByUserIDByCreated_Search(t *testing.T) {
+func TestListMonitorsByUserID_SortCreated_Search(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -395,11 +398,12 @@ func TestListMonitorsByUserIDByCreated_Search(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
-				UserID: user.ID,
-				Limit:  10,
-				Offset: 0,
-				Search: tt.search,
+			rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+				UserID:     user.ID,
+				Sort:       "created",
+				PageLimit:  10,
+				PageOffset: 0,
+				Search:     tt.search,
 			})
 			require.NoError(t, err)
 			assert.Len(t, rows, tt.wantCount)
@@ -411,7 +415,7 @@ func TestListMonitorsByUserIDByCreated_Search(t *testing.T) {
 			if tt.wantNames != nil {
 				names := make(map[string]bool)
 				for _, r := range rows {
-					names[r.Name] = true
+					names[r.Monitor.Name] = true
 				}
 				for _, want := range tt.wantNames {
 					assert.True(t, names[want], "expected %q in results", want)
@@ -421,7 +425,7 @@ func TestListMonitorsByUserIDByCreated_Search(t *testing.T) {
 	}
 }
 
-func TestListMonitorsByUserIDByName_SearchAndSort(t *testing.T) {
+func TestListMonitorsByUserID_SortName_SearchAndSort(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -431,21 +435,22 @@ func TestListMonitorsByUserIDByName_SearchAndSort(t *testing.T) {
 	createTestMonitor(t, q, user.ID, "charlie-db")
 
 	// Search for "api" with name sort — should return alpha-api, bravo-api in A-Z order.
-	rows, err := q.ListMonitorsByUserIDByName(ctx, sqlc.ListMonitorsByUserIDByNameParams{
-		UserID: user.ID,
-		Limit:  10,
-		Offset: 0,
-		Search: "api",
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID:     user.ID,
+		Sort:       "name",
+		PageLimit:  10,
+		PageOffset: 0,
+		Search:     "api",
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 
-	assert.Equal(t, "alpha-api", rows[0].Name)
-	assert.Equal(t, "bravo-api", rows[1].Name)
+	assert.Equal(t, "alpha-api", rows[0].Monitor.Name)
+	assert.Equal(t, "bravo-api", rows[1].Monitor.Name)
 	assert.Equal(t, int64(2), rows[0].TotalCount)
 }
 
-func TestListMonitorsByUserIDByCreated_Tiebreaker(t *testing.T) {
+func TestListMonitorsByUserID_SortCreated_Tiebreaker(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -456,21 +461,22 @@ func TestListMonitorsByUserIDByCreated_Tiebreaker(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	third := createTestMonitor(t, q, user.ID, "svc-c")
 
-	rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
-		UserID: user.ID,
-		Limit:  10,
-		Offset: 0,
+	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+		UserID:     user.ID,
+		Sort:       "created",
+		PageLimit:  10,
+		PageOffset: 0,
 	})
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 
 	// ORDER BY created_at DESC — newest first.
-	assert.Equal(t, third.ID, rows[0].ID)
-	assert.Equal(t, second.ID, rows[1].ID)
-	assert.Equal(t, first.ID, rows[2].ID)
+	assert.Equal(t, third.ID, rows[0].Monitor.ID)
+	assert.Equal(t, second.ID, rows[1].Monitor.ID)
+	assert.Equal(t, first.ID, rows[2].Monitor.ID)
 }
 
-func TestListMonitorsByUserIDByCreated_SpecialCharSearch(t *testing.T) {
+func TestListMonitorsByUserID_SortCreated_SpecialCharSearch(t *testing.T) {
 	q, _ := testSetup(t)
 	ctx := context.Background()
 
@@ -481,28 +487,30 @@ func TestListMonitorsByUserIDByCreated_SpecialCharSearch(t *testing.T) {
 
 	t.Run("percent literal", func(t *testing.T) {
 		// Search for "%" — should only match "100%-uptime", not everything.
-		rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
-			UserID: user.ID,
-			Limit:  10,
-			Offset: 0,
-			Search: `\%`,
+		rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+			UserID:     user.ID,
+			Sort:       "created",
+			PageLimit:  10,
+			PageOffset: 0,
+			Search:     `\%`,
 		})
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
-		assert.Equal(t, pctMon.ID, rows[0].ID)
+		assert.Equal(t, pctMon.ID, rows[0].Monitor.ID)
 	})
 
 	t.Run("underscore literal", func(t *testing.T) {
 		// Search for "_" — should only match "prod_db", not single-char wildcards.
-		rows, err := q.ListMonitorsByUserIDByCreated(ctx, sqlc.ListMonitorsByUserIDByCreatedParams{
-			UserID: user.ID,
-			Limit:  10,
-			Offset: 0,
-			Search: `\_`,
+		rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
+			UserID:     user.ID,
+			Sort:       "created",
+			PageLimit:  10,
+			PageOffset: 0,
+			Search:     `\_`,
 		})
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
-		assert.Equal(t, underMon.ID, rows[0].ID)
+		assert.Equal(t, underMon.ID, rows[0].Monitor.ID)
 	})
 }
 
