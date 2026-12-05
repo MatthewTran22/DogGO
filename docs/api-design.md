@@ -324,6 +324,7 @@ explicit owner action.
 ```
 GET       /api/monitors/{id}                       Read the safe monitor-page projection
 GET       /api/monitors/{id}/events?limit=N&before=T&before_id=U
+GET       /api/monitors/{id}/uptime?tz=Area/City     30 days of per-day uptime
 GET       /api/monitors/{id}/public-access         Read sharing state (owner only)
 PUT       /api/monitors/{id}/public-access         Set {"enabled": boolean} (owner only)
 ```
@@ -336,6 +337,14 @@ PUT       /api/monitors/{id}/public-access         Set {"enabled": boolean} (own
 - Disabling public access leaves the stable URL unchanged but immediately makes non-owner reads return 404; re-enabling restores access at the same URL.
 - Monitor page HTML and JSON are `noindex`; API responses are `no-store`.
 - Monitor names and other user-controlled strings are rendered as text by React, never inserted as HTML. Production also applies a restrictive Content Security Policy.
+
+### Monitor Uptime (Owner or public access)
+
+- `tz` is an IANA time zone name (for example `America/Los_Angeles`); days start at local midnight there. Omitted means `UTC`. Unknown names, `Local`, and names longer than 64 characters return 400.
+- Response: `{"time_zone": "<tz>", "days": [{"date": "YYYY-MM-DD", "monitored_seconds": N, "down_seconds": N}], "uptime_percent": <number|null>}`, 30 days oldest first, ending today.
+- `monitored_seconds` counts time since the monitor's first recorded event, up to now; earlier time is "no data". `down_seconds` is time inside down periods (a `down` event until the next transition, or until now if still down).
+- `uptime_percent` is `100 × (monitored − down) / monitored` over the 30 days, or `null` when nothing was monitored. DogGO's own monitoring gaps are not subtracted.
+- Same access rule and generic 404 as the page; `no-store` and `noindex`.
 
 ### Monitor Events (Owner or public access)
 

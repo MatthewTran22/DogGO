@@ -127,7 +127,7 @@ describe('MonitorEventLog', () => {
 
     const { findByText, queryByRole } = wrap(<MonitorEventLog monitorId="m1" />)
     await findByText('First ping')
-    expect(queryByRole('button', { name: /load more/i })).not.toBeInTheDocument()
+    expect(queryByRole('button', { name: /show more/i })).not.toBeInTheDocument()
   })
 
   it('fetches the next page with the cursor and disables the button while loading', async () => {
@@ -138,7 +138,7 @@ describe('MonitorEventLog', () => {
       .mockReturnValueOnce(second.promise) as MockInstance
 
     const { findByRole, getByText } = wrap(<MonitorEventLog monitorId="m1" />)
-    const btn = (await findByRole('button', { name: /load more/i })) as HTMLButtonElement
+    const btn = (await findByRole('button', { name: /show more/i })) as HTMLButtonElement
 
     fireEvent.click(btn)
 

@@ -151,16 +151,6 @@
   text-decoration: underline;
 }
 
-.chartPlaceholder {
-  display: flex;
-  min-height: 220px;
-  align-items: center;
-  justify-content: center;
-  border: 1px dashed var(--card-border);
-  border-radius: 8px;
-  color: var(--text-dim);
-  font-size: 13px;
-}
 
 .notFound {
   padding: clamp(28px, 7vw, 52px);

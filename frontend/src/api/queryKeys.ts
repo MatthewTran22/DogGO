@@ -22,6 +22,7 @@ export const queryKeys = {
   },
   monitorPage: {
     detail: (id: string) => ['monitor-page', id] as const,
+    uptime: (id: string, timeZone: string) => ['monitor-page', id, 'uptime', timeZone] as const,
     publicAccess: (id: string) => ['monitor-page', id, 'public-access'] as const,
   },
   discord: {

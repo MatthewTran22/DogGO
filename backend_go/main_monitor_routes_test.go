@@ -29,12 +29,14 @@ func TestMonitorAnalyticsRoutesAreReadOnly(t *testing.T) {
 		identity,
 		&handlers.MonitorPageHandler{},
 		&handlers.EventsHandler{},
+		&handlers.UptimeHandler{},
 	)
 
 	id := uuid.New().String()
 	for _, path := range []string{
 		"/api/monitors/" + id,
 		"/api/monitors/" + id + "/events",
+		"/api/monitors/" + id + "/uptime",
 	} {
 		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 			t.Run(method+" "+path, func(t *testing.T) {

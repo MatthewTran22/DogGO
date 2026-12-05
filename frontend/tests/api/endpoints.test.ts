@@ -138,11 +138,24 @@ describe('endpoints', () => {
     })
   })
 
+  describe('getMonitorUptime', () => {
+    it('sends the viewer time zone and skips the global 401 redirect', async () => {
+      const listener = vi.fn()
+      window.addEventListener(UNAUTHORIZED_EVENT, listener)
+      await endpoints.getMonitorUptime('m/1', 'America/Los_Angeles')
+      expect(lastCall().url).toBe('/api/monitors/m%2F1/uptime?tz=America%2FLos_Angeles')
+      fetchMock().mockImplementation(async () => new Response('nope', { status: 401 }))
+      await expect(endpoints.getMonitorUptime('m1', 'UTC')).rejects.toMatchObject({ status: 401 })
+      window.removeEventListener(UNAUTHORIZED_EVENT, listener)
+      expect(listener).not.toHaveBeenCalled()
+    })
+  })
+
   describe('listMonitorEvents', () => {
     it('requests the first page with only a limit', async () => {
       await endpoints.listMonitorEvents('m/1')
       expect(lastCall()).toEqual({
-        url: '/api/monitors/m%2F1/events?limit=50',
+        url: '/api/monitors/m%2F1/events?limit=10',
         method: 'GET',
         body: undefined,
       })
@@ -156,7 +169,7 @@ describe('endpoints', () => {
       const url = new URL(lastCall().url, 'https://x.test')
       expect(url.pathname).toBe('/api/monitors/m1/events')
       expect(Object.fromEntries(url.searchParams)).toEqual({
-        limit: '50',
+        limit: '10',
         before: '2026-05-10T12:00:00Z',
         before_id: 'e9',
       })
