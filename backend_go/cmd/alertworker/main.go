@@ -181,7 +181,7 @@ func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier,
 	var succeeded []string
 	var dispatchErr error
 	switch alert.AlertType {
-	case "monitoring_gap":
+	case sqlc.AlertTypeMonitoringGap:
 		succeeded, dispatchErr = notifier.SendMonitoringGapAlert(ctx, ac, completed)
 	case sqlc.AlertTypeDown:
 		succeeded, dispatchErr = notifier.SendDownAlert(ctx, ac, completed)
