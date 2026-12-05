@@ -438,7 +438,7 @@ func TestRecoverySecondOwnerIsRefused(t *testing.T) {
 	require.Len(t, owners, 1, "exactly one API may own recovery")
 	require.Equal(t, 1, refused, "the other must refuse to start")
 	var locks, gaps int
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=87023145 AND objsubid=1 AND granted").Scan(&locks))
+	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=87023145 AND objsubid=1 AND granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())").Scan(&locks))
 	require.Equal(t, 1, locks)
 	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM monitoring_gaps").Scan(&gaps))
 	require.Zero(t, gaps, "the refused start must not record a gap")
