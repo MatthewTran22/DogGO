@@ -25,6 +25,19 @@ describe('App', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled()
   })
 
+  it('lists the monitor quickstart first in the docs navigation', async () => {
+    window.history.replaceState({}, '', '/docs')
+    render(<App />)
+    const nav = within(await screen.findByRole('navigation', { name: 'Documentation sections' }))
+    const topLevel = nav.getAllByRole('link').map((l) => l.getAttribute('href'))
+    expect(topLevel[0]).toBe('#quickstart')
+    for (const href of ['#create-monitor', '#copy-api-key', '#send-first-heartbeat', '#confirm-monitor', '#next-steps']) {
+      expect(nav.getAllByRole('link').some((l) => l.getAttribute('href') === href)).toBe(true)
+    }
+    expect(screen.getByRole('heading', { level: 2, name: 'Quickstart: set up a monitor' })).toBeInTheDocument()
+    expect(globalThis.fetch).not.toHaveBeenCalled()
+  })
+
   it('keeps every subsection visible even when linking to the later topic', async () => {
     window.history.replaceState({}, '', '/docs#error-codes')
     render(<App />)
