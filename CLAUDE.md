@@ -6,57 +6,18 @@
 
 **Architecture:** 3 Go processes (watchemgo, stalechecker, alertworker share Postgres) + nginx/OpenResty with Lua rate limiting via Redis. See `.claude/rules/architecture.md` for details; env vars table below for ports and intervals.
 
-## Build & Test Commands
+## Build, Test & Verification
 
-Local demo: add `MOCK_MODE=true` to the normal local `.env`, then use the same
-Docker Compose commands. No OAuth credentials are needed; the usual local
-database and session settings still apply. See the notes in `impl.yaml`;
-run the demo API suite from `backend_go/` with
-`MOCK_MODE=true go test -race -run TestMock .`.
+Commands, the throwaway test-database setup, the verification checklist and
+what CI enforces live in `docs/development.md` (the human-facing guide),
+imported here so there is one source:
 
-```bash
-# Run all services locally (watchemgo + stalechecker + alertworker + ratelimiter + redis + postgres)
-# Requires a root .env copied from .env.example
-docker compose up --build
+@docs/development.md
 
-# Run in background
-docker compose up --build -d
-
-# Stop all services
-docker compose down
-
-# Run tests (auth + encrypt + handlers — no Postgres needed)
-SESSION_SECRET=test go test -v -race ./...
-
-# Run all tests incl. database-backed ones (backend_go/tests/), with coverage (requires Postgres on localhost:5432)
-docker compose up -d postgres
-DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" \
-  SESSION_SECRET=test go test -race -p 1 -coverpkg=./... -coverprofile=coverage.out ./...
-go tool cover -func=coverage.out | tail -1   # CI fails below 80%
-
-# Lint (install once: go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest)
-~/go/bin/golangci-lint run ./...
-
-# Frontend (React SPA — pnpm; lockfile is pnpm-lock.yaml)
-cd frontend
-pnpm install
-pnpm run lint
-pnpm test            # unit/integration tests in frontend/tests/ (mirrors src/; import app code via @/)
-pnpm test:coverage   # fails below 80% lines/statements/functions/branches
-
-# Frontend end-to-end (Selenium + Chrome) against the mock-mode stack;
-# see frontend/e2e/README.md
-E2E_BASE_URL=http://localhost pnpm test:e2e
-```
-
-## Verification Steps
-
-After every code change, run these before considering the task complete:
-
-1. `SESSION_SECRET=test go test -v -race ./...`
-2. `~/go/bin/golangci-lint run ./...`
-3. `DATABASE_URL="postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable" SESSION_SECRET=test go test -race -p 1 ./...` (requires `docker compose up -d postgres`). `-p 1` is required: several packages' database tests truncate the same tables. CI also enforces 80% Go statement coverage (cross-package).
-4. Update relevant `.claude/rules/` files, `CLAUDE.md`, and `docs/api-design.md` if the change affects schema, API behavior, architecture decisions, or project structure.
+After every code change, run that verification checklist before considering
+the task complete, and update the relevant `.claude/rules/` files, `CLAUDE.md`
+and `docs/api-design.md` if the change affects schema, API behavior,
+architecture decisions or project structure.
 
 ## Environment Variables
 
@@ -94,6 +55,7 @@ Detailed project knowledge is split across rule files that Claude loads automati
 - **`.claude/rules/review-process.md`** — engineering preferences and code review workflow
 - **`.claude/rules/gotchas.md`** — past mistakes and lessons learned
 - **`.claude/rules/documentation.md`** — rules for keeping docs in sync
+- **`docs/development.md`** — running locally, all tests and checks, verification checklist, CI gates (imported above)
 - **`docs/api-design.md`** — API specification
 
 ## Key Conventions

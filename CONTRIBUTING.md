@@ -15,6 +15,6 @@ see the Credits section of the [README](README.md#credits).
 
 ## Before opening a pull request
 
-Run the checks listed under "Verification Steps" in [CLAUDE.md](CLAUDE.md):
-backend tests, lint and the Postgres-backed tests, plus `pnpm run lint` and
-`pnpm test` in `frontend/`.
+Run the [verification checklist](docs/development.md#verification-checklist)
+in `docs/development.md`, which also covers running the stack locally, the
+database-backed tests and what CI enforces.
