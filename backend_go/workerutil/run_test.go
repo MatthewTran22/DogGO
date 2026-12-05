@@ -90,23 +90,25 @@ func TestRun_WaitsForAnUnreachableDatabase(t *testing.T) {
 	var out syncBuffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	require.NoError(t, cmd.Start())
-	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	// exited is closed when the child exits; waitErr holds why.
+	exited := make(chan struct{})
+	var waitErr error
+	go func() { waitErr = cmd.Wait(); close(exited) }()
 	t.Cleanup(func() { _ = cmd.Process.Kill(); <-exited })
 
 	deadline := time.After(10 * time.Second)
 	for !strings.Contains(out.String(), "waiting for database") {
 		select {
-		case err := <-exited:
-			t.Fatalf("worker exited instead of waiting (err=%v): %s", err, out.String())
+		case <-exited:
+			t.Fatalf("worker exited instead of waiting (err=%v): %s", waitErr, out.String())
 		case <-deadline:
 			t.Fatalf("worker never reported waiting: %s", out.String())
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
 	select {
-	case err := <-exited:
-		t.Fatalf("worker exited while the database was still down (err=%v): %s", err, out.String())
+	case <-exited:
+		t.Fatalf("worker exited while the database was still down (err=%v): %s", waitErr, out.String())
 	case <-time.After(1500 * time.Millisecond):
 		// Still waiting, as intended.
 	}
