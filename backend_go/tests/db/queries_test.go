@@ -40,10 +40,41 @@ func databaseURL() string {
 // that truncates all tables after the test.
 func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 	q, pool := testDB(t)
-	m, err := recovery.Start(context.Background(), pool, 0)
+	startRecovery(t, context.Background(), pool)
+	return q, pool
+}
+
+// startRecovery takes recovery ownership for the test database and releases
+// it when the test ends.
+func startRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) *recovery.Manager {
+	t.Helper()
+	m, err := recovery.Start(ctx, pool, 0)
 	require.NoError(t, err)
 	t.Cleanup(m.Close)
-	return q, pool
+	return m
+}
+
+// processingDownAlert creates a user and monitor and leaves one 'down' alert
+// for it in the processing state, as DequeueAlerts would.
+func processingDownAlert(t *testing.T, q *sqlc.Queries, email, monitorName string) (sqlc.Monitor, sqlc.AlertQueue) {
+	t.Helper()
+	ctx := context.Background()
+	user := createTestUser(t, q, email)
+	m := createTestMonitor(t, q, user.ID, monitorName)
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{MonitorID: m.ID, AlertType: sqlc.AlertTypeDown})
+	require.NoError(t, err)
+	dequeued, err := q.DequeueAlerts(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, dequeued, 1)
+	return m, alert
+}
+
+// countRows runs a SELECT count(*) query and returns the count.
+func countRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
+	t.Helper()
+	var n int
+	require.NoError(t, pool.QueryRow(context.Background(), query, args...).Scan(&n))
+	return n
 }
 
 func testDB(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
@@ -1089,21 +1120,10 @@ func TestRetryAlert(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "retry@example.com")
-	m := createTestMonitor(t, q, user.ID, "retry-svc")
-
-	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID: m.ID,
-		AlertType: "down",
-	})
-	require.NoError(t, err)
-
-	// Dequeue to move to processing.
-	_, err = q.DequeueAlerts(ctx, 1)
-	require.NoError(t, err)
+	_, alert := processingDownAlert(t, q, "retry@example.com", "retry-svc")
 
 	// Retry the alert.
-	err = q.RetryAlert(ctx, sqlc.RetryAlertParams{
+	err := q.RetryAlert(ctx, sqlc.RetryAlertParams{
 		ID:          alert.ID,
 		ErrorDetail: pgtype.Text{String: "connection refused", Valid: true},
 	})
@@ -1128,18 +1148,7 @@ func TestFailAlertFinal(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "fail@example.com")
-	m := createTestMonitor(t, q, user.ID, "fail-svc")
-
-	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID: m.ID,
-		AlertType: "down",
-	})
-	require.NoError(t, err)
-
-	// Dequeue to move to processing.
-	_, err = q.DequeueAlerts(ctx, 1)
-	require.NoError(t, err)
+	_, alert := processingDownAlert(t, q, "fail@example.com", "fail-svc")
 
 	// Permanently fail the alert.
 	rowsAffected, err := q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{
@@ -1174,21 +1183,10 @@ func TestUpdateAlertChannelsCompleted(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "channels@example.com")
-	m := createTestMonitor(t, q, user.ID, "channels-svc")
-
-	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID: m.ID,
-		AlertType: "down",
-	})
-	require.NoError(t, err)
-
-	// Dequeue to move to processing.
-	_, err = q.DequeueAlerts(ctx, 1)
-	require.NoError(t, err)
+	_, alert := processingDownAlert(t, q, "channels@example.com", "channels-svc")
 
 	// Update channels_completed.
-	err = q.UpdateAlertChannelsCompleted(ctx, sqlc.UpdateAlertChannelsCompletedParams{
+	err := q.UpdateAlertChannelsCompleted(ctx, sqlc.UpdateAlertChannelsCompletedParams{
 		ID:                alert.ID,
 		ChannelsCompleted: "email,discord",
 	})
@@ -1208,22 +1206,11 @@ func TestResetStaleProcessingToRetry(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "stale-retry@example.com")
-	m := createTestMonitor(t, q, user.ID, "stale-retry-svc")
-
-	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID: m.ID,
-		AlertType: "down",
-	})
-	require.NoError(t, err)
-
-	// Dequeue to move to processing.
-	_, err = q.DequeueAlerts(ctx, 1)
-	require.NoError(t, err)
+	_, alert := processingDownAlert(t, q, "stale-retry@example.com", "stale-retry-svc")
 
 	// Backdate processed_at to >5 minutes ago so the stale check triggers.
 	// DequeueAlerts sets processed_at = now(), so we override it here.
-	_, err = pool.Exec(ctx,
+	_, err := pool.Exec(ctx,
 		"UPDATE alert_queue SET processed_at = now() - interval '10 minutes' WHERE id = $1",
 		alert.ID,
 	)
@@ -1245,22 +1232,11 @@ func TestArchiveStaleProcessingFailed(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	user := createTestUser(t, q, "stale-fail@example.com")
-	m := createTestMonitor(t, q, user.ID, "stale-fail-svc")
-
-	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{
-		MonitorID: m.ID,
-		AlertType: "down",
-	})
-	require.NoError(t, err)
-
-	// Dequeue to move to processing.
-	_, err = q.DequeueAlerts(ctx, 1)
-	require.NoError(t, err)
+	_, alert := processingDownAlert(t, q, "stale-fail@example.com", "stale-fail-svc")
 
 	// Set retry_count >= max_retries and backdate processed_at.
 	// DequeueAlerts sets processed_at = now(), so we override it here.
-	_, err = pool.Exec(ctx,
+	_, err := pool.Exec(ctx,
 		"UPDATE alert_queue SET retry_count = max_retries, processed_at = now() - interval '10 minutes' WHERE id = $1",
 		alert.ID,
 	)
