@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -103,6 +105,97 @@ func parseGuildChannelsPath(path string) (string, bool) {
 	return rest[:slash], true
 }
 
+// fakeDiscordAPI stands in for the Discord endpoints the channel picker and
+// token refresh use. Bot requests and unexpired user tokens get guilds; user
+// tokens listed in expired get 401. /oauth2/token answers with fresh tokens
+// (or invalid_grant when refreshFails) after refreshDelay.
+type fakeDiscordAPI struct {
+	expired      map[string]bool
+	refreshFails bool
+	refreshDelay time.Duration
+
+	refreshes atomic.Int32 // /oauth2/token calls
+	refreshed atomic.Int32 // user-guild calls made with the refreshed token
+}
+
+const refreshedAccessToken = "new-access-token"
+
+var fakeGuilds = []notify.Guild{{ID: "100000000000000001", Name: "Server"}}
+
+func (f *fakeDiscordAPI) start(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/oauth2/token":
+			f.refreshes.Add(1)
+			time.Sleep(f.refreshDelay)
+			if f.refreshFails {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error": "invalid_grant"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(notify.TokenResponse{AccessToken: refreshedAccessToken, RefreshToken: "new-refresh-token"})
+		case "/users/@me/guilds":
+			token, isUser := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if isUser && f.expired[token] {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if token == refreshedAccessToken {
+				f.refreshed.Add(1)
+			}
+			_ = json.NewEncoder(w).Encode(fakeGuilds)
+		default:
+			_ = json.NewEncoder(w).Encode([]notify.Channel{})
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// newDiscordTestHandler wires a DiscordHandler to a fake API.
+func newDiscordTestHandler(apiURL string, q DiscordQuerier) *DiscordHandler {
+	dhttp := notify.NewDiscordHTTP("test-token")
+	dhttp.SetBaseURL(apiURL)
+	return &DiscordHandler{
+		Client:       notify.NewDiscordClient(dhttp),
+		Queries:      q,
+		ClientID:     "test-client-id",
+		ClientSecret: "test-client-secret",
+	}
+}
+
+// storedTokens is the encrypted row loadTokens reads; an empty refresh token
+// is stored as NULL.
+func storedTokens(t *testing.T, access, refresh string) sqlc.GetProviderTokensRow {
+	t.Helper()
+	row := sqlc.GetProviderTokensRow{AccessToken: pgtype.Text{String: encryptToken(t, access), Valid: true}}
+	if refresh != "" {
+		row.RefreshToken = pgtype.Text{String: encryptToken(t, refresh), Valid: true}
+	}
+	return row
+}
+
+func channelsRequest(uid uuid.UUID) *http.Request {
+	return withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
+}
+
+// serveConcurrently runs n channel-list requests for uid at once.
+func serveConcurrently(h *DiscordHandler, uid uuid.UUID, n int) []*httptest.ResponseRecorder {
+	results := make([]*httptest.ResponseRecorder, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = serve(h.ListChannels, channelsRequest(uid))
+		}()
+	}
+	wg.Wait()
+	return results
+}
+
 // withUser attaches an authenticated user to the request context.
 func withUser(r *http.Request, uid uuid.UUID) *http.Request {
 	ctx := auth.ContextWithUser(r.Context(), auth.SessionUser{
@@ -128,20 +221,8 @@ func TestDiscordHandler_ListChannels_Success(t *testing.T) {
 	api := newTestDiscordAPI(t, botGuilds, userGuilds, channels)
 	defer api.Close()
 
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
 	uid := uuid.New()
-	h := &DiscordHandler{
-		Client: client,
-		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetProviderTokensRow{
-				AccessToken:  pgtype.Text{String: encryptToken(t, "user-access-token"), Valid: true},
-				RefreshToken: pgtype.Text{String: encryptToken(t, "user-refresh-token"), Valid: true},
-			},
-		},
-	}
+	h := newDiscordTestHandler(api.URL, &mockDiscordQuerier{tokens: storedTokens(t, "user-access-token", "user-refresh-token")})
 
 	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
 	w := serve(h.ListChannels, req)
@@ -193,65 +274,14 @@ func TestDiscordHandler_ListChannels_NoTokens_ReauthRequired(t *testing.T) {
 }
 
 func TestDiscordHandler_ListChannels_ExpiredToken_RefreshSuccess(t *testing.T) {
-	// First user guilds call returns 401, then after refresh returns guilds.
-	callCount := 0
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+	api := &fakeDiscordAPI{expired: map[string]bool{"user-access-token": true}}
+	mock := &mockDiscordQuerier{tokens: storedTokens(t, "user-access-token", "user-refresh-token")}
+	h := newDiscordTestHandler(api.start(t).URL, mock)
 
-		// Token refresh endpoint.
-		if r.URL.Path == "/oauth2/token" && r.Method == http.MethodPost {
-			_ = json.NewEncoder(w).Encode(notify.TokenResponse{
-				AccessToken:  "new-access-token",
-				RefreshToken: "new-refresh-token",
-			})
-			return
-		}
-
-		if r.URL.Path == "/users/@me/guilds" {
-			auth := r.Header.Get("Authorization")
-			if auth == "Bearer user-access-token" {
-				// Old token → 401.
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			if auth == "Bearer new-access-token" {
-				// Refreshed token → success.
-				callCount++
-				_ = json.NewEncoder(w).Encode([]notify.Guild{{ID: "100000000000000001", Name: "Server"}})
-				return
-			}
-			// Bot token → bot guilds.
-			_ = json.NewEncoder(w).Encode([]notify.Guild{{ID: "100000000000000001", Name: "Server"}})
-			return
-		}
-		// Guild channels.
-		_ = json.NewEncoder(w).Encode([]notify.Channel{})
-	}))
-	defer api.Close()
-
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
-	uid := uuid.New()
-	mock := &mockDiscordQuerier{
-		tokens: sqlc.GetProviderTokensRow{
-			AccessToken:  pgtype.Text{String: encryptToken(t, "user-access-token"), Valid: true},
-			RefreshToken: pgtype.Text{String: encryptToken(t, "user-refresh-token"), Valid: true},
-		},
-	}
-	h := &DiscordHandler{
-		Client:       client,
-		Queries:      mock,
-		ClientID:     "test-client-id",
-		ClientSecret: "test-client-secret",
-	}
-
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uuid.New()))
 
 	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Equal(t, 1, callCount, "should succeed after token refresh")
+	assert.Equal(t, int32(1), api.refreshed.Load(), "should succeed after token refresh")
 
 	// Verify tokens were persisted.
 	require.NotNil(t, mock.updatedArgs)
@@ -261,44 +291,10 @@ func TestDiscordHandler_ListChannels_ExpiredToken_RefreshSuccess(t *testing.T) {
 }
 
 func TestDiscordHandler_ListChannels_ExpiredToken_RefreshFails(t *testing.T) {
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+	api := &fakeDiscordAPI{expired: map[string]bool{"expired-token": true}, refreshFails: true}
+	h := newDiscordTestHandler(api.start(t).URL, &mockDiscordQuerier{tokens: storedTokens(t, "expired-token", "bad-refresh")})
 
-		if r.URL.Path == "/oauth2/token" {
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error": "invalid_grant"}`))
-			return
-		}
-		if r.URL.Path == "/users/@me/guilds" {
-			auth := r.Header.Get("Authorization")
-			if len(auth) > 7 && auth[:7] == "Bearer " {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer api.Close()
-
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
-	uid := uuid.New()
-	h := &DiscordHandler{
-		Client: client,
-		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetProviderTokensRow{
-				AccessToken:  pgtype.Text{String: encryptToken(t, "expired-token"), Valid: true},
-				RefreshToken: pgtype.Text{String: encryptToken(t, "bad-refresh"), Valid: true},
-			},
-		},
-		ClientID:     "test-client-id",
-		ClientSecret: "test-client-secret",
-	}
-
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uuid.New()))
 
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	assert.Contains(t, w.Body.String(), "discord_reauth_required")
@@ -308,20 +304,8 @@ func TestDiscordHandler_ListChannels_EmptyGuilds(t *testing.T) {
 	api := newTestDiscordAPI(t, []notify.Guild{}, []notify.Guild{}, nil)
 	defer api.Close()
 
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
 	uid := uuid.New()
-	h := &DiscordHandler{
-		Client: client,
-		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetProviderTokensRow{
-				AccessToken:  pgtype.Text{String: encryptToken(t, "token"), Valid: true},
-				RefreshToken: pgtype.Text{String: encryptToken(t, "refresh"), Valid: true},
-			},
-		},
-	}
+	h := newDiscordTestHandler(api.URL, &mockDiscordQuerier{tokens: storedTokens(t, "token", "refresh")})
 
 	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
 	w := serve(h.ListChannels, req)
@@ -353,20 +337,8 @@ func TestDiscordHandler_ListChannels_BotAPIError(t *testing.T) {
 	}))
 	defer api.Close()
 
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
 	uid := uuid.New()
-	h := &DiscordHandler{
-		Client: client,
-		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetProviderTokensRow{
-				AccessToken:  pgtype.Text{String: encryptToken(t, "token"), Valid: true},
-				RefreshToken: pgtype.Text{String: encryptToken(t, "refresh"), Valid: true},
-			},
-		},
-	}
+	h := newDiscordTestHandler(api.URL, &mockDiscordQuerier{tokens: storedTokens(t, "token", "refresh")})
 
 	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
 	w := serve(h.ListChannels, req)
@@ -393,20 +365,8 @@ func TestDiscordHandler_ListChannels_MultipleGuilds_Intersection(t *testing.T) {
 	api := newTestDiscordAPI(t, botGuilds, userGuilds, channels)
 	defer api.Close()
 
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
 	uid := uuid.New()
-	h := &DiscordHandler{
-		Client: client,
-		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetProviderTokensRow{
-				AccessToken:  pgtype.Text{String: encryptToken(t, "token"), Valid: true},
-				RefreshToken: pgtype.Text{String: encryptToken(t, "refresh"), Valid: true},
-			},
-		},
-	}
+	h := newDiscordTestHandler(api.URL, &mockDiscordQuerier{tokens: storedTokens(t, "token", "refresh")})
 
 	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
 	w := serve(h.ListChannels, req)
@@ -535,62 +495,19 @@ func TestDiscordHandler_ListChannels_DBError_Returns500(t *testing.T) {
 
 // Issue 14: storeTokens failure during refresh does not block the request.
 func TestDiscordHandler_ListChannels_RefreshSuccess_StoreFails(t *testing.T) {
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+	api := &fakeDiscordAPI{expired: map[string]bool{"user-access-token": true}}
+	h := newDiscordTestHandler(api.start(t).URL, &mockDiscordQuerier{
+		tokens:    storedTokens(t, "user-access-token", "user-refresh-token"),
+		updateErr: errors.New("db connection lost"),
+	})
 
-		if r.URL.Path == "/oauth2/token" && r.Method == http.MethodPost {
-			_ = json.NewEncoder(w).Encode(notify.TokenResponse{
-				AccessToken:  "new-access-token",
-				RefreshToken: "new-refresh-token",
-			})
-			return
-		}
-
-		if r.URL.Path == "/users/@me/guilds" {
-			auth := r.Header.Get("Authorization")
-			if auth == "Bearer user-access-token" {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			if auth == "Bearer new-access-token" {
-				_ = json.NewEncoder(w).Encode([]notify.Guild{{ID: "100000000000000001", Name: "Server"}})
-				return
-			}
-			// Bot token.
-			_ = json.NewEncoder(w).Encode([]notify.Guild{{ID: "100000000000000001", Name: "Server"}})
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]notify.Channel{})
-	}))
-	defer api.Close()
-
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
-	uid := uuid.New()
-	h := &DiscordHandler{
-		Client: client,
-		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetProviderTokensRow{
-				AccessToken:  pgtype.Text{String: encryptToken(t, "user-access-token"), Valid: true},
-				RefreshToken: pgtype.Text{String: encryptToken(t, "user-refresh-token"), Valid: true},
-			},
-			updateErr: errors.New("db connection lost"),
-		},
-		ClientID:     "test-client-id",
-		ClientSecret: "test-client-secret",
-	}
-
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uuid.New()))
 
 	// Request should succeed despite token persistence failure.
 	assert.Equal(t, http.StatusOK, w.Code)
 
 	var result []notify.GuildChannels
-	err := json.Unmarshal(w.Body.Bytes(), &result)
-	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
 	assert.Len(t, result, 1)
 }
 
@@ -598,232 +515,56 @@ func TestDiscordHandler_ListChannels_RefreshSuccess_StoreFails(t *testing.T) {
 // refresh via singleflight. Without this, the second request would fail
 // because Discord invalidates the old refresh token on first use.
 func TestDiscordHandler_ListChannels_ConcurrentRefresh_Coalesced(t *testing.T) {
-	var refreshCount int32
-	var mu sync.Mutex
+	// The refresh delay makes the concurrent requests overlap.
+	api := &fakeDiscordAPI{expired: map[string]bool{"expired-token": true}, refreshDelay: 50 * time.Millisecond}
+	h := newDiscordTestHandler(api.start(t).URL, &mockDiscordQuerier{tokens: storedTokens(t, "expired-token", "refresh-token")})
 
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		if r.URL.Path == "/oauth2/token" && r.Method == http.MethodPost {
-			mu.Lock()
-			refreshCount++
-			mu.Unlock()
-			// Simulate slight delay so concurrent requests overlap.
-			time.Sleep(50 * time.Millisecond)
-			_ = json.NewEncoder(w).Encode(notify.TokenResponse{
-				AccessToken:  "new-access-token",
-				RefreshToken: "new-refresh-token",
-			})
-			return
-		}
-
-		if r.URL.Path == "/users/@me/guilds" {
-			authHeader := r.Header.Get("Authorization")
-			if authHeader == "Bearer expired-token" {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			_ = json.NewEncoder(w).Encode([]notify.Guild{{ID: "100000000000000001", Name: "Server"}})
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]notify.Channel{{ID: "200000000000000001", Name: "general", Type: 0}})
-	}))
-	defer api.Close()
-
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
-	uid := uuid.New()
-	h := &DiscordHandler{
-		Client: client,
-		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetProviderTokensRow{
-				AccessToken:  pgtype.Text{String: encryptToken(t, "expired-token"), Valid: true},
-				RefreshToken: pgtype.Text{String: encryptToken(t, "refresh-token"), Valid: true},
-			},
-		},
-		ClientID:     "test-client-id",
-		ClientSecret: "test-client-secret",
-	}
-
-	// Fire 5 concurrent requests — all should see the expired token and
-	// attempt refresh, but singleflight should coalesce them.
-	const concurrency = 5
-	var wg sync.WaitGroup
-	results := make([]*httptest.ResponseRecorder, concurrency)
-	for i := range concurrency {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-			w := serve(h.ListChannels, req)
-			results[idx] = w
-		}(i)
-	}
-	wg.Wait()
-
-	// All requests should succeed.
-	for i, w := range results {
+	// All 5 see the expired token and attempt a refresh; singleflight should
+	// coalesce them.
+	for i, w := range serveConcurrently(h, uuid.New(), 5) {
 		assert.Equal(t, http.StatusOK, w.Code, "request %d should succeed", i)
 	}
-
-	// Only one refresh call should have been made to Discord.
-	mu.Lock()
-	count := refreshCount
-	mu.Unlock()
-	assert.Equal(t, int32(1), count, "singleflight should coalesce concurrent refreshes into one")
+	assert.Equal(t, int32(1), api.refreshes.Load(), "singleflight should coalesce concurrent refreshes into one")
 }
 
 // Different users should refresh independently — singleflight keys by user ID,
 // so user A's refresh must not block or coalesce with user B's.
 func TestDiscordHandler_ListChannels_ConcurrentRefresh_DifferentUsers_Independent(t *testing.T) {
-	var refreshCount int32
-	var mu sync.Mutex
-
-	uidA := uuid.New()
-	uidB := uuid.New()
-
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		if r.URL.Path == "/oauth2/token" && r.Method == http.MethodPost {
-			mu.Lock()
-			refreshCount++
-			mu.Unlock()
-			time.Sleep(50 * time.Millisecond)
-			_ = json.NewEncoder(w).Encode(notify.TokenResponse{
-				AccessToken:  "new-access-token",
-				RefreshToken: "new-refresh-token",
-			})
-			return
-		}
-
-		if r.URL.Path == "/users/@me/guilds" {
-			authHeader := r.Header.Get("Authorization")
-			if authHeader == "Bearer expired-a" || authHeader == "Bearer expired-b" {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			_ = json.NewEncoder(w).Encode([]notify.Guild{{ID: "100000000000000001", Name: "Server"}})
-			return
-		}
-		_ = json.NewEncoder(w).Encode([]notify.Channel{})
-	}))
-	defer api.Close()
-
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
+	uidA, uidB := uuid.New(), uuid.New()
+	api := &fakeDiscordAPI{expired: map[string]bool{"expired-a": true, "expired-b": true}, refreshDelay: 50 * time.Millisecond}
 	tokensByUser := map[uuid.UUID]sqlc.GetProviderTokensRow{
-		uidA: {
-			AccessToken:  pgtype.Text{String: encryptToken(t, "expired-a"), Valid: true},
-			RefreshToken: pgtype.Text{String: encryptToken(t, "refresh-a"), Valid: true},
-		},
-		uidB: {
-			AccessToken:  pgtype.Text{String: encryptToken(t, "expired-b"), Valid: true},
-			RefreshToken: pgtype.Text{String: encryptToken(t, "refresh-b"), Valid: true},
-		},
+		uidA: storedTokens(t, "expired-a", "refresh-a"),
+		uidB: storedTokens(t, "expired-b", "refresh-b"),
 	}
-	h := &DiscordHandler{
-		Client: client,
-		Queries: &mockDiscordQuerier{
-			getTokensFunc: func(_ context.Context, uid uuid.UUID) (sqlc.GetProviderTokensRow, error) {
-				row, ok := tokensByUser[uid]
-				if !ok {
-					return sqlc.GetProviderTokensRow{}, pgx.ErrNoRows
-				}
-				return row, nil
-			},
+	h := newDiscordTestHandler(api.start(t).URL, &mockDiscordQuerier{
+		getTokensFunc: func(_ context.Context, uid uuid.UUID) (sqlc.GetProviderTokensRow, error) {
+			row, ok := tokensByUser[uid]
+			if !ok {
+				return sqlc.GetProviderTokensRow{}, pgx.ErrNoRows
+			}
+			return row, nil
 		},
-		ClientID:     "test-client-id",
-		ClientSecret: "test-client-secret",
-	}
+	})
 
 	var wg sync.WaitGroup
-	wg.Add(2)
-
 	var wA, wB *httptest.ResponseRecorder
-	go func() {
-		defer wg.Done()
-		req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uidA)
-		wA = httptest.NewRecorder()
-		h.ListChannels(wA, req)
-	}()
-	go func() {
-		defer wg.Done()
-		req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uidB)
-		wB = httptest.NewRecorder()
-		h.ListChannels(wB, req)
-	}()
+	wg.Add(2)
+	go func() { defer wg.Done(); wA = serve(h.ListChannels, channelsRequest(uidA)) }()
+	go func() { defer wg.Done(); wB = serve(h.ListChannels, channelsRequest(uidB)) }()
 	wg.Wait()
 
 	assert.Equal(t, http.StatusOK, wA.Code)
 	assert.Equal(t, http.StatusOK, wB.Code)
-
-	// Both users should have triggered independent refreshes.
-	mu.Lock()
-	count := refreshCount
-	mu.Unlock()
-	assert.Equal(t, int32(2), count, "different users should refresh independently")
+	assert.Equal(t, int32(2), api.refreshes.Load(), "different users should refresh independently")
 }
 
 // When the singleflight leader's refresh fails, all waiting goroutines
 // should receive the same error and return 403 (reauth required).
 func TestDiscordHandler_ListChannels_ConcurrentRefresh_LeaderFails_AllGet403(t *testing.T) {
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+	api := &fakeDiscordAPI{expired: map[string]bool{"expired-token": true}, refreshFails: true, refreshDelay: 50 * time.Millisecond}
+	h := newDiscordTestHandler(api.start(t).URL, &mockDiscordQuerier{tokens: storedTokens(t, "expired-token", "refresh-token")})
 
-		if r.URL.Path == "/oauth2/token" {
-			time.Sleep(50 * time.Millisecond)
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error": "invalid_grant"}`))
-			return
-		}
-		if r.URL.Path == "/users/@me/guilds" {
-			authHeader := r.Header.Get("Authorization")
-			if len(authHeader) > 7 && authHeader[:7] == "Bearer " {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer api.Close()
-
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
-	uid := uuid.New()
-	h := &DiscordHandler{
-		Client: client,
-		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetProviderTokensRow{
-				AccessToken:  pgtype.Text{String: encryptToken(t, "expired-token"), Valid: true},
-				RefreshToken: pgtype.Text{String: encryptToken(t, "refresh-token"), Valid: true},
-			},
-		},
-		ClientID:     "test-client-id",
-		ClientSecret: "test-client-secret",
-	}
-
-	const concurrency = 3
-	var wg sync.WaitGroup
-	results := make([]*httptest.ResponseRecorder, concurrency)
-	for i := range concurrency {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-			w := serve(h.ListChannels, req)
-			results[idx] = w
-		}(i)
-	}
-	wg.Wait()
-
-	for i, w := range results {
+	for i, w := range serveConcurrently(h, uuid.New(), 3) {
 		assert.Equal(t, http.StatusForbidden, w.Code, "request %d should get 403", i)
 		assert.Contains(t, w.Body.String(), "discord_reauth_required", "request %d should prompt reauth", i)
 	}
@@ -1027,42 +768,15 @@ func TestDiscordHandler_ListChannels_CacheExpiration_RefetchesGuilds(t *testing.
 
 // Expired token with no refresh token stored should return 403 (reauth), not 500.
 func TestDiscordHandler_ListChannels_ExpiredToken_NoRefreshToken(t *testing.T) {
-	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/users/@me/guilds" {
-			auth := r.Header.Get("Authorization")
-			if len(auth) > 7 && auth[:7] == "Bearer " {
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer api.Close()
+	api := &fakeDiscordAPI{expired: map[string]bool{"expired-token": true}}
+	// Valid access token but no refresh token.
+	h := newDiscordTestHandler(api.start(t).URL, &mockDiscordQuerier{tokens: storedTokens(t, "expired-token", "")})
 
-	dhttp := notify.NewDiscordHTTP("test-token")
-	dhttp.SetBaseURL(api.URL)
-	client := notify.NewDiscordClient(dhttp)
-
-	uid := uuid.New()
-	h := &DiscordHandler{
-		Client: client,
-		Queries: &mockDiscordQuerier{
-			tokens: sqlc.GetProviderTokensRow{
-				// Valid access token but no refresh token.
-				AccessToken:  pgtype.Text{String: encryptToken(t, "expired-token"), Valid: true},
-				RefreshToken: pgtype.Text{Valid: false},
-			},
-		},
-		ClientID:     "test-client-id",
-		ClientSecret: "test-client-secret",
-	}
-
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uuid.New()))
 
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	assert.Contains(t, w.Body.String(), "discord_reauth_required")
+	assert.Zero(t, api.refreshes.Load(), "nothing to refresh with")
 }
 
 // Corrupted/undecryptable tokens are a server-side error, not a reauth case.
