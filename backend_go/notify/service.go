@@ -34,7 +34,8 @@ type AlertContext struct {
 }
 
 // ErrUnknownAlertType is returned by Send for an alert type with no channel
-// renderer. The alertworker treats it as permanent.
+// renderer. The alertworker never dispatches such an alert; it goes through
+// the normal retry/archive path.
 var ErrUnknownAlertType = errors.New("unknown alert type")
 
 // KnownAlertType reports whether kind is an alert type Send can deliver.

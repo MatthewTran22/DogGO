@@ -103,7 +103,7 @@
 - Stale processing recovery runs every poll tick (every POLL_INTERVAL, default 5s) as the first step of `processAlerts`. Two queries: `ArchiveStaleProcessingFailed` moves exhausted-retry alerts to history, then `ResetStaleProcessingToRetry` resets retryable alerts to pending. Both use `FOR UPDATE SKIP LOCKED` and are no-ops when nothing is stale.
 
 ## Multi-Channel Notifications
-- `NotificationService.Send(ctx, kind, ac, completed)` is the single entry point; `kind` is a `sqlc.AlertType*` value and `notify.KnownAlertType` gates it (the alertworker fails unknown types permanently). Each channel is a `channelAlerter` adapter (smtpChannel, discordChannel, slackChannel) whose `Send` switches on `kind` to that channel's own renderer, so mention/escaping rules stay per channel.
+- `NotificationService.Send(ctx, kind, ac, completed)` is the single entry point; `kind` is a `sqlc.AlertType*` value and `notify.KnownAlertType` gates it (the alertworker routes an unknown type through the normal retry/archive path without dispatching it). Each channel is a `channelAlerter` adapter (smtpChannel, discordChannel, slackChannel) whose `Send` switches on `kind` to that channel's own renderer, so mention/escaping rules stay per channel.
 - `NewNotificationService(smtp, discord, slack)` is nil-safe — nil args skipped.
 - Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), `notify_slack` (default false).
 - `GetUserNotificationInfo` joins users + monitors + user_providers + slack_installations in one query. Also returns `monitor_name` — alertworker uses this single query instead of separate `GetMonitorByID` + notification info calls.

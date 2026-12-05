@@ -156,30 +156,62 @@ func makeAlert(alertType string, retryCount, maxRetries int32) sqlc.AlertQueue {
 // Tests: dispatchAlert
 // ---------------------------------------------------------------------------
 
-func TestDispatchAlert_DownSuccess(t *testing.T) {
-	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	alert := makeAlert("down", 0, 3)
+// TestDispatchAlert_EveryTypeAndOutcome runs every alert type through every
+// dispatch outcome: each type is sent to exactly its own notifier path, and
+// success, partial failure, retry and terminal failure are handled the same
+// way for all of them.
+func TestDispatchAlert_EveryTypeAndOutcome(t *testing.T) {
+	kinds := []string{sqlc.AlertTypeDown, sqlc.AlertTypeRecovery, sqlc.AlertTypeCustom, sqlc.AlertTypeMonitoringGap}
+	outcomes := []struct {
+		name       string
+		retryCount int32
+		sent       []string
+		err        error
+		check      func(t *testing.T, q *mockAlertQuerier, alert sqlc.AlertQueue)
+	}{
+		{"success", 0, []string{"email"}, nil, func(t *testing.T, q *mockAlertQuerier, alert sqlc.AlertQueue) {
+			assert.Equal(t, []uuid.UUID{alert.ID}, q.completeAlertCalls)
+			assert.Empty(t, q.retryAlertCalls)
+			assert.Empty(t, q.failAlertFinalCalls)
+		}},
+		{"partial failure persists sent channels and retries", 0, []string{"email"}, errors.New("discord: API error 500"), func(t *testing.T, q *mockAlertQuerier, alert sqlc.AlertQueue) {
+			assert.Empty(t, q.completeAlertCalls)
+			require.Len(t, q.updateChannelsCompletedCalls, 1)
+			assert.Equal(t, "email", q.updateChannelsCompletedCalls[0].ChannelsCompleted)
+			require.Len(t, q.retryAlertCalls, 1)
+			assert.Equal(t, alert.ID, q.retryAlertCalls[0].ID)
+		}},
+		{"failure with retries left retries", 1, nil, errors.New("temporary failure"), func(t *testing.T, q *mockAlertQuerier, alert sqlc.AlertQueue) {
+			require.Len(t, q.retryAlertCalls, 1)
+			assert.Equal(t, alert.ID, q.retryAlertCalls[0].ID)
+			assert.Empty(t, q.failAlertFinalCalls)
+			assert.Empty(t, q.completeAlertCalls)
+		}},
+		{"failure at max retries archives", 2, nil, errors.New("permanent failure"), func(t *testing.T, q *mockAlertQuerier, alert sqlc.AlertQueue) {
+			assert.Empty(t, q.retryAlertCalls)
+			require.Len(t, q.failAlertFinalCalls, 1)
+			assert.Equal(t, alert.ID, q.failAlertFinalCalls[0].ID)
+			assert.True(t, q.failAlertFinalCalls[0].ErrorDetail.Valid)
+			assert.Contains(t, q.failAlertFinalCalls[0].ErrorDetail.String, "permanent failure")
+		}},
+	}
+	for _, kind := range kinds {
+		for _, oc := range outcomes {
+			t.Run(kind+"/"+oc.name, func(t *testing.T) {
+				q := newMockAlertQuerier()
+				n := newMockNotifier()
+				n.sendFn[kind] = func(context.Context, notify.AlertContext, map[string]bool) ([]string, error) {
+					return oc.sent, oc.err
+				}
+				alert := makeAlert(kind, oc.retryCount, 3)
 
-	dispatchAlert(context.Background(), q, n, alert)
+				dispatchAlert(context.Background(), q, n, alert)
 
-	assert.Equal(t, 1, n.calls[sqlc.AlertTypeDown], "should call SendDownAlert once")
-	assert.Equal(t, 0, n.calls[sqlc.AlertTypeRecovery], "should not call SendRecoveryAlert")
-	require.Len(t, q.completeAlertCalls, 1, "should call CompleteAlert once")
-	assert.Equal(t, alert.ID, q.completeAlertCalls[0])
-}
-
-func TestDispatchAlert_RecoverySuccess(t *testing.T) {
-	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	alert := makeAlert("recovery", 0, 3)
-
-	dispatchAlert(context.Background(), q, n, alert)
-
-	assert.Equal(t, 0, n.calls[sqlc.AlertTypeDown])
-	assert.Equal(t, 1, n.calls[sqlc.AlertTypeRecovery], "should call SendRecoveryAlert once")
-	require.Len(t, q.completeAlertCalls, 1)
-	assert.Equal(t, alert.ID, q.completeAlertCalls[0])
+				assert.Equal(t, map[string]int{kind: 1}, n.calls, "only the alert's own type is dispatched, once")
+				oc.check(t, q, alert)
+			})
+		}
+	}
 }
 
 func TestDispatchAlert_GetUserNotificationInfoFailure(t *testing.T) {
@@ -213,25 +245,6 @@ func TestDispatchAlert_UnknownAlertType(t *testing.T) {
 	require.Len(t, q.retryAlertCalls, 1)
 }
 
-func TestDispatchAlert_PartialFailure_UpdatesChannelsCompleted(t *testing.T) {
-	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	n.sendFn[sqlc.AlertTypeDown] = func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
-		// email succeeded, but discord failed
-		return []string{"email"}, errors.New("discord: API error 500")
-	}
-	alert := makeAlert("down", 0, 3)
-
-	dispatchAlert(context.Background(), q, n, alert)
-
-	assert.Empty(t, q.completeAlertCalls, "should not complete on partial failure")
-	// Should update channels_completed with the succeeded channel
-	require.Len(t, q.updateChannelsCompletedCalls, 1, "should persist succeeded channels")
-	assert.Equal(t, "email", q.updateChannelsCompletedCalls[0].ChannelsCompleted)
-	// Should retry
-	require.Len(t, q.retryAlertCalls, 1)
-}
-
 func TestDispatchAlert_PartialFailure_MergesExistingChannels(t *testing.T) {
 	q := newMockAlertQuerier()
 	n := newMockNotifier()
@@ -259,39 +272,6 @@ func TestDispatchAlert_PartialFailure_NoSucceeded_NoUpdate(t *testing.T) {
 
 	assert.Empty(t, q.updateChannelsCompletedCalls, "should not update channels_completed when none succeeded")
 	require.Len(t, q.retryAlertCalls, 1, "should still retry")
-}
-
-func TestDispatchAlert_RetryPath(t *testing.T) {
-	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	n.sendFn[sqlc.AlertTypeDown] = func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
-		return nil, errors.New("temporary failure")
-	}
-	// retryCount=1, maxRetries=3 → 1+1 < 3, so should retry
-	alert := makeAlert("down", 1, 3)
-
-	dispatchAlert(context.Background(), q, n, alert)
-
-	require.Len(t, q.retryAlertCalls, 1, "should call RetryAlert when retries remain")
-	assert.Empty(t, q.failAlertFinalCalls, "should not call FailAlertFinal")
-}
-
-func TestDispatchAlert_TerminalFailure(t *testing.T) {
-	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	n.sendFn[sqlc.AlertTypeDown] = func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
-		return nil, errors.New("permanent failure")
-	}
-	// retryCount=2, maxRetries=3 → 2+1 >= 3, terminal
-	alert := makeAlert("down", 2, 3)
-
-	dispatchAlert(context.Background(), q, n, alert)
-
-	assert.Empty(t, q.retryAlertCalls, "should not retry at max retries")
-	require.Len(t, q.failAlertFinalCalls, 1, "should call FailAlertFinal")
-	assert.Equal(t, alert.ID, q.failAlertFinalCalls[0].ID)
-	assert.True(t, q.failAlertFinalCalls[0].ErrorDetail.Valid)
-	assert.Contains(t, q.failAlertFinalCalls[0].ErrorDetail.String, "permanent failure")
 }
 
 func TestDispatchAlert_PassesCompletedToNotifier(t *testing.T) {
@@ -401,41 +381,19 @@ func TestProcessAlerts_EmptyQueue(t *testing.T) {
 // Tests: sanitizeErrorDetail
 // ---------------------------------------------------------------------------
 
-func TestSanitizeErrorDetail_ShortError(t *testing.T) {
-	err := errors.New("short error")
-	result := sanitizeErrorDetail(err)
-	assert.Equal(t, "short error", result)
-}
-
-func TestSanitizeErrorDetail_ExactlyAtLimit(t *testing.T) {
-	msg := strings.Repeat("a", 256)
-	err := errors.New(msg)
-	result := sanitizeErrorDetail(err)
-	assert.Equal(t, msg, result, "should not truncate at exactly 256 runes")
-}
-
-func TestSanitizeErrorDetail_TruncatesLongError(t *testing.T) {
-	msg := strings.Repeat("a", 300)
-	err := errors.New(msg)
-	result := sanitizeErrorDetail(err)
-	assert.Len(t, []rune(result), 256+len("...(truncated)"))
-	assert.True(t, strings.HasSuffix(result, "...(truncated)"))
-	// First 256 runes should be preserved
-	assert.True(t, strings.HasPrefix(result, strings.Repeat("a", 256)))
-}
-
-func TestSanitizeErrorDetail_RuneSafe(t *testing.T) {
-	// Use multi-byte runes (Chinese characters are 3 bytes each in UTF-8)
-	msg := strings.Repeat("\u4e16", 300) // 300 runes of "世"
-	err := errors.New(msg)
-	result := sanitizeErrorDetail(err)
-	runes := []rune(result)
-
-	// Should truncate at 256 runes, not bytes
-	truncSuffix := "...(truncated)"
-	expectedRuneLen := 256 + len([]rune(truncSuffix))
-	assert.Equal(t, expectedRuneLen, len(runes), "should truncate at rune boundary, not byte boundary")
-	assert.True(t, strings.HasSuffix(result, truncSuffix))
+// sanitizeErrorDetail keeps up to 256 runes (not bytes) and marks a cut.
+func TestSanitizeErrorDetail(t *testing.T) {
+	const suffix = "...(truncated)"
+	for _, tc := range []struct{ name, in, want string }{
+		{"short error unchanged", "short error", "short error"},
+		{"exactly at limit unchanged", strings.Repeat("a", 256), strings.Repeat("a", 256)},
+		{"long error truncated", strings.Repeat("a", 300), strings.Repeat("a", 256) + suffix},
+		{"multi-byte runes cut on a rune boundary", strings.Repeat("\u4e16", 300), strings.Repeat("\u4e16", 256) + suffix},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, sanitizeErrorDetail(errors.New(tc.in)))
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -761,20 +719,6 @@ func makeCustomAlert(message, status string) sqlc.AlertQueue {
 	return alert
 }
 
-func TestDispatchAlert_CustomSuccess(t *testing.T) {
-	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	alert := makeCustomAlert("db pool exhausted", "error")
-
-	dispatchAlert(context.Background(), q, n, alert)
-
-	assert.Equal(t, 1, n.calls[sqlc.AlertTypeCustom], "should call SendCustomAlert once")
-	assert.Equal(t, 0, n.calls[sqlc.AlertTypeDown])
-	assert.Equal(t, 0, n.calls[sqlc.AlertTypeRecovery])
-	require.Len(t, q.completeAlertCalls, 1)
-	assert.Equal(t, alert.ID, q.completeAlertCalls[0])
-}
-
 // TestDispatchAlert_CustomThreadsServiceFields is the core regression guard:
 // the reported text is per-alert data and must be merged into the AlertContext,
 // which is otherwise built purely from the monitor's notification config.
@@ -820,67 +764,4 @@ func TestDispatchAlert_NonCustomHasEmptyServiceFields(t *testing.T) {
 			assert.Empty(t, n.lastContext.ServiceStatus)
 		})
 	}
-}
-
-// TestDispatchAlert_CustomRetryPath keeps custom alerts on the same retry
-// machinery as the other types rather than being dropped on first failure.
-func TestDispatchAlert_CustomRetryPath(t *testing.T) {
-	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	n.sendFn[sqlc.AlertTypeCustom] = func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
-		return nil, errors.New("discord unreachable")
-	}
-	alert := makeCustomAlert("boom", "error")
-
-	dispatchAlert(context.Background(), q, n, alert)
-
-	require.Len(t, q.retryAlertCalls, 1, "a retryable custom alert should be retried")
-	assert.Equal(t, alert.ID, q.retryAlertCalls[0].ID)
-	assert.Empty(t, q.completeAlertCalls)
-}
-
-// TestDispatchAlert_CustomTerminalFailure archives an exhausted custom alert
-// instead of retrying it forever.
-func TestDispatchAlert_CustomTerminalFailure(t *testing.T) {
-	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	n.sendFn[sqlc.AlertTypeCustom] = func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
-		return nil, errors.New("permanently broken")
-	}
-	alert := makeCustomAlert("boom", "error")
-	alert.RetryCount = 2
-	alert.MaxRetries = 3
-
-	dispatchAlert(context.Background(), q, n, alert)
-
-	require.Len(t, q.failAlertFinalCalls, 1, "exhausted custom alert should be archived")
-	assert.Equal(t, alert.ID, q.failAlertFinalCalls[0].ID)
-	assert.Empty(t, q.retryAlertCalls)
-}
-
-// TestDispatchAlert_CustomPartialFailure_UpdatesChannelsCompleted ensures the
-// per-channel dedup on retry applies to custom alerts too.
-func TestDispatchAlert_CustomPartialFailure_UpdatesChannelsCompleted(t *testing.T) {
-	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	n.sendFn[sqlc.AlertTypeCustom] = func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
-		return []string{"email"}, errors.New("discord failed")
-	}
-	alert := makeCustomAlert("boom", "error")
-
-	dispatchAlert(context.Background(), q, n, alert)
-
-	require.Len(t, q.updateChannelsCompletedCalls, 1)
-	assert.Equal(t, "email", q.updateChannelsCompletedCalls[0].ChannelsCompleted)
-}
-
-func TestDispatchAlert_MonitoringGap(t *testing.T) {
-	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	alert := makeAlert("monitoring_gap", 0, 3)
-	dispatchAlert(context.Background(), q, n, alert)
-	require.Equal(t, 1, n.calls[sqlc.AlertTypeMonitoringGap], "the gap alert must be sent")
-	require.Equal(t, 0, n.calls[sqlc.AlertTypeDown])
-	require.Equal(t, 0, n.calls[sqlc.AlertTypeRecovery])
-	require.Equal(t, []uuid.UUID{alert.ID}, q.completeAlertCalls)
 }
