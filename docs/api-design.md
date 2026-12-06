@@ -126,7 +126,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `is_public` | `BOOLEAN NOT NULL DEFAULT FALSE` | Controls whether non-owners may read the monitor analytics page and event log. |
 | `user_id` | `UUID` (FK → `users.id`, CASCADE) | Owner |
 | `name` | `TEXT NOT NULL` | Human label (e.g. "prod-api", "db-replica-2") |
-| `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds. The API accepts 10 s to 30 days (2,592,000 s) on create and update; 400 otherwise. 10 s matches the stale checker's poll and stays under the 10-per-minute heartbeat rate limit. Rows stored before these limits keep working until next edited. |
+| `interval_sec` | `INTEGER` (default 60) | Expected heartbeat interval in seconds. The API accepts 10 s to 24 hours (86,400 s) on create and update; 400 otherwise. 10 s matches the stale checker's poll and stays under the 10-per-minute heartbeat rate limit. Rows stored before these limits keep working until next edited. |
 | `grace_period` | `INTEGER` (default 3) | Additional missed intervals tolerated after the first; the API accepts 1–100 (more changes nothing, as grace is capped at 1 hour). Total window = `interval_sec + LEAST(interval_sec * grace_period, 3600)` — the grace portion is capped at 1 hour so long-interval monitors aren't silent for days. |
 | `status` | `TEXT` (default `'pending'`, CHECK constraint) | `pending` / `active` / `down` / `paused` |
 | `notify_email` | `BOOLEAN` (default `true`) | Send email alerts for this monitor (down + recovery) |

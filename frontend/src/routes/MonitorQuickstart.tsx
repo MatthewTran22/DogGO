@@ -40,7 +40,7 @@ function MonitorQuickstart() {
               <th scope="row">Heartbeat Interval</th>
               <td>
                 How often your job runs, as <code>HH:MM:SS</code>: from <code>00:00:10</code> (10
-                seconds) to <code>720:00:00</code> (30 days).
+                seconds) to <code>24:00:00</code> (24 hours).
               </td>
             </tr>
             <tr>
