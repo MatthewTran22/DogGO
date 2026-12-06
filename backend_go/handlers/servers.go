@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +20,6 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
-	"watchemgo/features"
 	"watchemgo/notify"
 )
 
@@ -63,8 +63,8 @@ type Querier interface {
 // ServerHandler holds dependencies for server management endpoints.
 type ServerHandler struct {
 	Queries  Querier
-	Pool     TxBeginner   // nil-safe: if nil, Create runs without a transaction (tests).
-	Features features.Set // alert channels that are on
+	Pool     TxBeginner      // nil-safe: if nil, Create runs without a transaction (tests).
+	Features map[string]bool // alert channels that are on
 }
 
 // monitorResponse is the public representation of a monitor.
@@ -208,9 +208,9 @@ const (
 // validate returns an error message if the request is invalid, or "" if valid.
 // feats are the alert channels that are on; omitting notify_channels picks the
 // first of them.
-func (req *serverRequest) validate(feats features.Set) string {
+func (req *serverRequest) validate(feats map[string]bool) string {
 	if req.NotifyChannels == nil {
-		on := feats.List()
+		on := notify.ChannelsOn(feats)
 		if len(on) == 0 {
 			return "no notification channels are turned on"
 		}
@@ -221,15 +221,13 @@ func (req *serverRequest) validate(feats features.Set) string {
 	}
 	req.channels = map[string]bool{}
 	for _, ch := range req.NotifyChannels {
-		switch ch {
-		case notify.ChannelEmail, notify.ChannelDiscord, notify.ChannelSlack:
-			if !feats.On(ch) {
-				return fmt.Sprintf("notification channel %q is turned off", ch)
-			}
-			req.channels[ch] = true
-		default:
+		if !slices.Contains(notify.Channels, ch) {
 			return fmt.Sprintf("unknown notification channel %q", ch)
 		}
+		if !feats[ch] {
+			return fmt.Sprintf("notification channel %q is turned off", ch)
+		}
+		req.channels[ch] = true
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
@@ -306,7 +304,7 @@ const maxBodySize = 1 << 20
 
 // decodeAndValidate reads a JSON request body (with size limit) into a
 // serverRequest and validates it. Returns false if it wrote an error response.
-func decodeAndValidate(w http.ResponseWriter, r *http.Request, feats features.Set) (serverRequest, bool) {
+func decodeAndValidate(w http.ResponseWriter, r *http.Request, feats map[string]bool) (serverRequest, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodySize)
 	var req serverRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -549,12 +547,12 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Name:             req.Name,
 		IntervalSec:      req.IntervalSec,
 		GracePeriod:      req.GracePeriod,
-		EmailOn:          h.Features.On(notify.ChannelEmail),
+		EmailOn:          h.Features[notify.ChannelEmail],
 		NotifyEmail:      req.channels[notify.ChannelEmail],
-		DiscordOn:        h.Features.On(notify.ChannelDiscord),
+		DiscordOn:        h.Features[notify.ChannelDiscord],
 		NotifyDiscord:    req.channels[notify.ChannelDiscord],
 		DiscordChannelID: optText(req.DiscordChannelID),
-		SlackOn:          h.Features.On(notify.ChannelSlack),
+		SlackOn:          h.Features[notify.ChannelSlack],
 		NotifySlack:      req.channels[notify.ChannelSlack],
 		SlackChannelID:   optText(req.SlackChannelID),
 		SlackWorkspaceID: optText(req.SlackWorkspaceID),

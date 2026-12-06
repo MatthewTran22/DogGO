@@ -49,3 +49,9 @@ func TestSend_TurnedOffChannelFallsBack(t *testing.T) {
 	assert.Equal(t, []string{ChannelEmail}, sent)
 	assert.Len(t, smtp.downCalls, 1)
 }
+
+func TestChannelsOn(t *testing.T) {
+	on := map[string]bool{ChannelSlack: true, ChannelEmail: true, ChannelDiscord: false}
+	assert.Equal(t, []string{"email", "slack"}, ChannelsOn(on), "display order")
+	assert.Equal(t, []string{}, ChannelsOn(nil))
+}

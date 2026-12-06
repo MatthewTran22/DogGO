@@ -14,12 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchemgo/db/sqlc"
-	"watchemgo/features"
 	"watchemgo/notify"
 )
 
 // allChannels turns every channel on, so these tests see every configured sender.
-var allChannels = features.Set{notify.ChannelEmail: true, notify.ChannelDiscord: true, notify.ChannelSlack: true}
+var allChannels = map[string]bool{notify.ChannelEmail: true, notify.ChannelDiscord: true, notify.ChannelSlack: true}
 
 var notifierEnvVars = []string{
 	"MOCK_MODE",

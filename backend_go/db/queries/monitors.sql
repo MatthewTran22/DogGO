@@ -58,7 +58,7 @@ LIMIT @page_limit OFFSET @page_offset;
 -- name: UpdateMonitor :one
 -- Through monitors_live so RETURNING carries the recomputed liveness values
 -- in the same statement. A channel that is turned off keeps its stored
--- settings (the form can't show them), so turning it back on restores them.
+-- settings, since the form can't show them.
 UPDATE monitors_live
 SET name = @name, interval_sec = @interval_sec, grace_period = @grace_period,
     notify_email = CASE WHEN @email_on::bool THEN @notify_email ELSE notify_email END,

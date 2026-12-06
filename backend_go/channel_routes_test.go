@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 
-	"watchemgo/features"
 	"watchemgo/handlers"
 	"watchemgo/notify"
 )
@@ -25,7 +24,7 @@ func TestRegisterChannelRoutes(t *testing.T) {
 		"/api/slack/workspaces":      notify.ChannelSlack,
 		"/api/slack/workspaces/T123": notify.ChannelSlack,
 	}
-	for _, feats := range []features.Set{{}, {notify.ChannelDiscord: true}, {notify.ChannelSlack: true}, {notify.ChannelDiscord: true, notify.ChannelSlack: true}} {
+	for _, feats := range []map[string]bool{{}, {notify.ChannelDiscord: true}, {notify.ChannelSlack: true}, {notify.ChannelDiscord: true, notify.ChannelSlack: true}} {
 		mux := http.NewServeMux()
 		registerChannelRoutes(mux, stub, feats, &handlers.DiscordHandler{}, &handlers.SlackHandler{})
 		for path, feature := range paths {
@@ -36,10 +35,10 @@ func TestRegisterChannelRoutes(t *testing.T) {
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, httptest.NewRequest(method, path, nil))
 			want := http.StatusNotFound
-			if feats.On(feature) {
+			if feats[feature] {
 				want = http.StatusNoContent
 			}
-			assert.Equal(t, want, w.Code, "%s with %v", path, feats.List())
+			assert.Equal(t, want, w.Code, "%s with %v", path, notify.ChannelsOn(feats))
 		}
 	}
 }

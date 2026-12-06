@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchemgo/auth"
-	"watchemgo/features"
 	"watchemgo/handlers"
 	"watchemgo/notify"
 	"watchemgo/recovery"
@@ -140,14 +139,14 @@ func TestMeHandler(t *testing.T) {
 }
 
 func TestConfigHandler(t *testing.T) {
-	noSlack := features.Set{notify.ChannelEmail: true, notify.ChannelDiscord: true}
+	noSlack := map[string]bool{notify.ChannelEmail: true, notify.ChannelDiscord: true}
 	for _, tc := range []struct {
 		name                     string
-		feats                    features.Set
+		feats                    map[string]bool
 		mock, discordID, slackID string
 		want                     map[string]any
 	}{
-		{"nothing on", features.Set{}, "false", "", "", map[string]any{"features": []any{}}},
+		{"nothing on", map[string]bool{}, "false", "", "", map[string]any{"features": []any{}}},
 		{"mock mode", noSlack, "true", "", "", map[string]any{"features": []any{"email", "discord"}, "mock_mode": "true"}},
 		{"client ids", noSlack, "false", "d-123", "s-456", map[string]any{"features": []any{"email", "discord"}, "discord_client_id": "d-123", "slack_client_id": "s-456"}},
 	} {

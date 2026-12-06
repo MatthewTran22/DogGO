@@ -12,6 +12,17 @@ const (
 // order Restrict falls back in.
 var Channels = []string{ChannelEmail, ChannelDiscord, ChannelSlack}
 
+// ChannelsOn returns the channels that are on, in display order.
+func ChannelsOn(on map[string]bool) []string {
+	list := []string{}
+	for _, ch := range Channels {
+		if on[ch] {
+			list = append(list, ch)
+		}
+	}
+	return list
+}
+
 // switches returns the monitor's per-channel opt-ins, keyed by channel name.
 func (ac *AlertContext) switches() map[string]*bool {
 	return map[string]*bool{

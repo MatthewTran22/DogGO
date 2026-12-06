@@ -65,7 +65,7 @@ func main() {
 
 // buildNotifier creates a sender for each configured channel; on restricts
 // every alert to the channels turned on.
-func buildNotifier(on features.Set) *notify.NotificationService {
+func buildNotifier(on map[string]bool) *notify.NotificationService {
 	if mockmode.Enabled() {
 		log.Println("MOCK MODE: alerts are logged locally; no external notifications will be sent")
 		return notify.NewNotificationService(on, nil, nil, nil)

@@ -17,16 +17,5 @@ func TestAlertChannelsListsEveryChannel(t *testing.T) {
 		assert.True(t, listed, "%s is missing from AlertChannels", ch)
 	}
 	assert.Len(t, AlertChannels, len(notify.Channels), "AlertChannels lists only known channels")
-	require.NotEmpty(t, AlertChannels.List(), "at least one channel must be on")
-}
-
-func TestSet(t *testing.T) {
-	s := Set{notify.ChannelSlack: true, notify.ChannelEmail: true, notify.ChannelDiscord: false}
-	assert.Equal(t, []string{"email", "slack"}, s.List(), "display order")
-	assert.True(t, s.On(notify.ChannelSlack))
-	assert.False(t, s.On(notify.ChannelDiscord))
-
-	var empty Set
-	assert.False(t, empty.On(notify.ChannelEmail))
-	assert.Equal(t, []string{}, empty.List())
+	require.NotEmpty(t, notify.ChannelsOn(AlertChannels), "at least one channel must be on")
 }

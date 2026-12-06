@@ -23,7 +23,6 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
-	"watchemgo/features"
 	"watchemgo/notify"
 )
 
@@ -1485,11 +1484,11 @@ func TestValidate_ChannelFeatures(t *testing.T) {
 		return serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, NotifyChannels: channels,
 			SlackWorkspaceID: ptr("T12345"), SlackChannelID: ptr("C012345ABCD")}
 	}
-	noSlack := features.Set{notify.ChannelEmail: true, notify.ChannelDiscord: true}
-	discordOnly := features.Set{notify.ChannelDiscord: true}
+	noSlack := map[string]bool{notify.ChannelEmail: true, notify.ChannelDiscord: true}
+	discordOnly := map[string]bool{notify.ChannelDiscord: true}
 	for _, tc := range []struct {
 		name  string
-		feats features.Set
+		feats map[string]bool
 		req   serverRequest
 		want  string
 	}{
@@ -1498,8 +1497,8 @@ func TestValidate_ChannelFeatures(t *testing.T) {
 		{"slack off", noSlack, req("discord", "slack"), `notification channel "slack" is turned off`},
 		{"slack on", allOn, req("slack"), ""},
 		{"unknown channel", allOn, req("sms"), `unknown notification channel "sms"`},
-		{"unknown beats off", features.Set{}, req("sms"), `unknown notification channel "sms"`},
-		{"nothing on", features.Set{}, serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3}, "no notification channels are turned on"},
+		{"unknown beats off", map[string]bool{}, req("sms"), `unknown notification channel "sms"`},
+		{"nothing on", map[string]bool{}, serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3}, "no notification channels are turned on"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := tc.req
@@ -1511,7 +1510,7 @@ func TestValidate_ChannelFeatures(t *testing.T) {
 // Omitting notify_channels picks the first channel that is on.
 func TestValidate_DefaultChannelIsFirstOn(t *testing.T) {
 	r := serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3}
-	require.Empty(t, r.validate(features.Set{notify.ChannelDiscord: true, notify.ChannelSlack: true}))
+	require.Empty(t, r.validate(map[string]bool{notify.ChannelDiscord: true, notify.ChannelSlack: true}))
 	assert.Equal(t, []string{"discord"}, r.NotifyChannels)
 }
 
@@ -1525,7 +1524,7 @@ func TestUpdate_PassesWhichChannelsAreOn(t *testing.T) {
 			return sampleMonitor(testUserID), nil
 		},
 	}
-	h := &ServerHandler{Features: features.Set{notify.ChannelEmail: true, notify.ChannelDiscord: true}, Queries: mock}
+	h := &ServerHandler{Features: map[string]bool{notify.ChannelEmail: true, notify.ChannelDiscord: true}, Queries: mock}
 	body := serverRequest{Name: "renamed", IntervalSec: 60, GracePeriod: 3, NotifyChannels: []string{"email"}}
 	req := authReq(http.MethodPut, "/api/servers/x", body)
 	req.SetPathValue("id", uuid.New().String())
@@ -1539,7 +1538,7 @@ func TestUpdate_PassesWhichChannelsAreOn(t *testing.T) {
 }
 
 func TestCreate_TurnedOffChannelRejected(t *testing.T) {
-	h := &ServerHandler{Features: features.Set{notify.ChannelEmail: true, notify.ChannelDiscord: true}, Queries: &mockQuerier{}}
+	h := &ServerHandler{Features: map[string]bool{notify.ChannelEmail: true, notify.ChannelDiscord: true}, Queries: &mockQuerier{}}
 	body := serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, NotifyChannels: []string{"slack"},
 		SlackWorkspaceID: ptr("T12345"), SlackChannelID: ptr("C012345ABCD")}
 	rec := serve(h.Create, authReq(http.MethodPost, "/api/servers", body))

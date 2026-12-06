@@ -39,7 +39,7 @@ func main() {
 		log.Fatal(err)
 	}
 	feats := features.AlertChannels
-	log.Printf("Alert channels on: %v", feats.List())
+	log.Printf("Alert channels on: %v", notify.ChannelsOn(feats))
 
 	auth.InitAuth()
 
@@ -510,11 +510,11 @@ func mockExternalAuthDisabled(next http.Handler) http.Handler {
 // turned-off channel's routes are not registered (404). The
 // Discord handler exists either way because Discord login stores tokens
 // through it.
-func registerChannelRoutes(mux *http.ServeMux, requireUser func(http.HandlerFunc) http.HandlerFunc, feats features.Set, discord *handlers.DiscordHandler, slack *handlers.SlackHandler) {
-	if feats.On(notify.ChannelDiscord) {
+func registerChannelRoutes(mux *http.ServeMux, requireUser func(http.HandlerFunc) http.HandlerFunc, feats map[string]bool, discord *handlers.DiscordHandler, slack *handlers.SlackHandler) {
+	if feats[notify.ChannelDiscord] {
 		mux.HandleFunc("GET /api/discord/channels", requireUser(discord.ListChannels))
 	}
-	if feats.On(notify.ChannelSlack) {
+	if feats[notify.ChannelSlack] {
 		mux.HandleFunc("GET /api/slack/install", requireUser(slack.Install))
 		mux.HandleFunc("GET /api/slack/callback", requireUser(slack.Callback))
 		mux.HandleFunc("GET /api/slack/channels", requireUser(slack.ListChannels))
@@ -524,9 +524,9 @@ func registerChannelRoutes(mux *http.ServeMux, requireUser func(http.HandlerFunc
 }
 
 // configHandler serves public config, including the alert channels that are on.
-func configHandler(feats features.Set) http.HandlerFunc {
+func configHandler(feats map[string]bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		cfg := map[string]any{"features": feats.List()}
+		cfg := map[string]any{"features": notify.ChannelsOn(feats)}
 		if mockmode.Enabled() {
 			cfg["mock_mode"] = "true"
 		}

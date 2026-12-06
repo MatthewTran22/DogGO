@@ -51,7 +51,6 @@ func KnownAlertType(kind string) bool {
 // with that channel's own templates and mention rules.
 type channelAlerter interface {
 	Send(ctx context.Context, kind string, ac AlertContext) error
-	Enabled(ac AlertContext) bool
 	Name() string
 }
 
@@ -71,8 +70,7 @@ func (s smtpChannel) Send(ctx context.Context, kind string, ac AlertContext) err
 	}
 	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
-func (s smtpChannel) Enabled(ac AlertContext) bool { return ac.NotifyEmail }
-func (s smtpChannel) Name() string                 { return ChannelEmail }
+func (s smtpChannel) Name() string { return ChannelEmail }
 
 // discordChannel adapts *DiscordAlerter to channelAlerter.
 type discordChannel struct{ a *DiscordAlerter }
@@ -90,8 +88,7 @@ func (d discordChannel) Send(ctx context.Context, kind string, ac AlertContext) 
 	}
 	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
-func (d discordChannel) Enabled(ac AlertContext) bool { return ac.NotifyDiscord }
-func (d discordChannel) Name() string                 { return ChannelDiscord }
+func (d discordChannel) Name() string { return ChannelDiscord }
 
 // slackChannel adapts *SlackAlerter to channelAlerter.
 type slackChannel struct{ a *SlackAlerter }
@@ -109,8 +106,7 @@ func (s slackChannel) Send(ctx context.Context, kind string, ac AlertContext) er
 	}
 	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
-func (s slackChannel) Enabled(ac AlertContext) bool { return ac.NotifySlack }
-func (s slackChannel) Name() string                 { return ChannelSlack }
+func (s slackChannel) Name() string { return ChannelSlack }
 
 // NotificationService dispatches alerts to all configured channels.
 type NotificationService struct {
@@ -154,13 +150,14 @@ func (s *NotificationService) Send(ctx context.Context, kind string, ac AlertCon
 		}
 		return succeeded, nil
 	}
+	sw := ac.switches()
 	var errs []error
 	for _, a := range s.alerters {
 		if completed[a.Name()] {
 			log.Printf("notify: %s %s alert already sent for %q, skipping", a.Name(), kind, ac.MonitorName)
 			continue
 		}
-		if !a.Enabled(ac) {
+		if !*sw[a.Name()] {
 			continue
 		}
 		if sendErr := a.Send(ctx, kind, ac); sendErr != nil {
