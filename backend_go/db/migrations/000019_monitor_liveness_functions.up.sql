@@ -18,7 +18,7 @@ $$;
 -- monitors.trigger_at. bigint because interval * grace can overflow integer
 -- before the cap applies.
 CREATE OR REPLACE FUNCTION monitor_grace_end(last_ping_at timestamptz, interval_sec integer, grace_period integer)
-RETURNS timestamptz LANGUAGE sql STABLE AS $$
+RETURNS liveness_time LANGUAGE sql STABLE AS $$
     SELECT last_ping_at + make_interval(secs => interval_sec::bigint + LEAST(interval_sec::bigint * grace_period, 3600))
 $$;
 
@@ -38,3 +38,14 @@ RETURNS text LANGUAGE sql STABLE AS $$
     SELECT CASE WHEN status = 'active' AND gap_started_at IS NOT NULL AND grace_end <= at
         THEN 'unknown' ELSE status END
 $$;
+
+-- Every read and the create/update writes go through this view, so the
+-- liveness projection is written once. Single-table and simple, so it stays
+-- insertable/updatable. Its m.* is expanded when the view is created: a
+-- migration that adds a column to monitors must recreate this view.
+CREATE VIEW monitors_live AS
+SELECT m.*,
+       monitor_due_at(m.last_ping_at, m.interval_sec) AS due_at,
+       monitor_deadline(m.trigger_at, m.monitoring_gap_ended_at) AS deadline_at,
+       monitor_effective_status(m.status, m.trigger_at, m.monitoring_gap_started_at, now()) AS effective_status
+FROM monitors m;

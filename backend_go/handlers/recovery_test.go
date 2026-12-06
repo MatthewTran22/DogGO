@@ -15,16 +15,20 @@ import (
 // The unknown rule is tested in SQL (TestLivenessFunctions).
 func TestMonitorResponsePassesThroughSQLLiveness(t *testing.T) {
 	now := time.Now().UTC()
-	m := sqlc.Monitor{Status: "active", LastPingAt: pgtype.Timestamptz{Time: now.Add(-time.Hour), Valid: true}}
-	due := pgtype.Timestamptz{Time: now.Add(-50 * time.Minute), Valid: true}
-	deadline := pgtype.Timestamptz{Time: now.Add(24 * time.Minute), Valid: true}
-	got := toMonitorResponse(m, liveness{Status: "unknown", DueAt: due, DeadlineAt: deadline})
+	m := sqlc.MonitorsLive{
+		Status:          "active",
+		EffectiveStatus: "unknown",
+		LastPingAt:      pgtype.Timestamptz{Time: now.Add(-time.Hour), Valid: true},
+		DueAt:           pgtype.Timestamptz{Time: now.Add(-50 * time.Minute), Valid: true},
+		DeadlineAt:      pgtype.Timestamptz{Time: now.Add(24 * time.Minute), Valid: true},
+	}
+	got := toMonitorResponse(m)
 	require.Equal(t, "unknown", got.Status, "the effective status, not the stored one")
 	require.Equal(t, m.LastPingAt.Time, *got.LastPingAt)
-	require.Equal(t, due.Time, *got.DueAt)
-	require.Equal(t, deadline.Time, *got.DeadlineAt)
+	require.Equal(t, m.DueAt.Time, *got.DueAt)
+	require.Equal(t, m.DeadlineAt.Time, *got.DeadlineAt)
 
-	pending := toMonitorResponse(sqlc.Monitor{Status: "pending"}, liveness{Status: "pending"})
+	pending := toMonitorResponse(sqlc.MonitorsLive{Status: "pending", EffectiveStatus: "pending"})
 	require.Nil(t, pending.DueAt, "no heartbeat yet: no due time")
 	require.Nil(t, pending.DeadlineAt)
 }

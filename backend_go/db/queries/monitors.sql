@@ -1,5 +1,5 @@
 -- name: CreateMonitor :one
-INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
+INSERT INTO monitors_live (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING *;
 
@@ -8,12 +8,8 @@ SELECT * FROM monitors
 WHERE id = $1;
 
 -- name: GetMonitor :one
-SELECT sqlc.embed(m),
-       monitor_due_at(m.last_ping_at, m.interval_sec) AS due_at,
-       monitor_deadline(m.trigger_at, m.monitoring_gap_ended_at) AS deadline_at,
-       monitor_effective_status(m.status, m.trigger_at, m.monitoring_gap_started_at, now())::text AS effective_status
-FROM monitors m
-WHERE m.id = $1 AND m.user_id = $2;
+SELECT * FROM monitors_live
+WHERE id = $1 AND user_id = $2;
 
 -- name: GetMonitorPage :one
 -- Resolves the unified monitor page for an optional viewer. Owners can always
@@ -22,16 +18,13 @@ WHERE m.id = $1 AND m.user_id = $2;
 -- nonexistent UUIDs so callers do not leak monitor existence.
 -- due_at and deadline_at let the page show the countdown to the next
 -- expected ping; they are schedule, not credentials or notification config.
-SELECT m.id, m.name, m.last_ping_at,
-       monitor_due_at(m.last_ping_at, m.interval_sec) AS due_at,
-       monitor_deadline(m.trigger_at, m.monitoring_gap_ended_at) AS deadline_at,
-       monitor_effective_status(m.status, m.trigger_at, m.monitoring_gap_started_at, now())::text AS effective_status,
+SELECT m.id, m.name, m.last_ping_at, m.due_at, m.deadline_at, m.effective_status,
        m.monitoring_gap_started_at, m.monitoring_gap_ended_at,
        outage.started_at AS outage_started_at, outage.ended_at AS outage_ended_at,
        now()::timestamptz AS observed_at,
        (sqlc.narg('viewer_user_id')::uuid IS NOT NULL
         AND m.user_id = sqlc.narg('viewer_user_id')::uuid) AS is_owner
-FROM monitors m
+FROM monitors_live m
 -- Joined as a table (not a subquery) so sqlc knows the outage columns can be
 -- NULL: the latest gap, only if it ended within the last 24 hours.
 LEFT JOIN monitoring_gaps outage
@@ -49,11 +42,8 @@ WHERE m.id = @id
 -- because CASE branches must share one type; keys for other modes evaluate to
 -- NULL for every row and so do not affect ordering. created_at DESC is the
 -- final tie-breaker for all modes.
-SELECT sqlc.embed(m), si.team_name AS slack_workspace_name, count(*) OVER() AS total_count,
-       monitor_due_at(m.last_ping_at, m.interval_sec) AS due_at,
-       monitor_deadline(m.trigger_at, m.monitoring_gap_ended_at) AS deadline_at,
-       monitor_effective_status(m.status, m.trigger_at, m.monitoring_gap_started_at, now())::text AS effective_status
-FROM monitors m
+SELECT sqlc.embed(m), si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+FROM monitors_live m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
 WHERE m.user_id = @user_id
   AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
@@ -66,7 +56,9 @@ ORDER BY
 LIMIT @page_limit OFFSET @page_offset;
 
 -- name: UpdateMonitor :one
-UPDATE monitors
+-- Through monitors_live so RETURNING carries the recomputed liveness values
+-- in the same statement.
+UPDATE monitors_live
 SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
     trigger_at = CASE
         WHEN status = 'active' AND last_ping_at IS NOT NULL
