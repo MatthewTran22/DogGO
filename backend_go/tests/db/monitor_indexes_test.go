@@ -9,10 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Every heartbeat updates monitors.last_ping_at and trigger_at, and every
-// index on monitors costs a write per heartbeat. Migration 000018 keeps only
-// the indexes queries use, and leaves trigger_at unindexed so heartbeat
-// updates can be HOT (in place). See #153.
+// Migration 000018: only the indexes queries use, none on trigger_at (#153).
 func TestMonitorsKeepOnlyTheIndexesHeartbeatsNeed(t *testing.T) {
 	_, pool := testSetup(t)
 	ctx := context.Background()

@@ -256,8 +256,7 @@ func TestUpdateUserProfile(t *testing.T) {
 	assert.ErrorIs(t, err, pgx.ErrNoRows)
 }
 
-// Lookups by user_id are served by PRIMARY KEY (user_id, provider); migration
-// 000018 dropped the separate idx_user_providers_user_id that duplicated it.
+// user_id lookups use PRIMARY KEY (user_id, provider) (#159).
 func TestUserProvidersIndexedByUserID(t *testing.T) {
 	_, pool := testSetup(t)
 	rows, err := pool.Query(context.Background(),
