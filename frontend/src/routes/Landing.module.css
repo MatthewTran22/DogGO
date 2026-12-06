@@ -1,23 +1,7 @@
-/* Landing-page palette: the app's own dark grays (index.css) plus one orange accent. */
 .page {
-  --l-bg: var(--bg);
-  --l-panel: var(--card);
-  --l-ink: var(--ink);
-  --l-line: var(--card-border);
-  --l-text: var(--text);
-  --l-muted: var(--muted);
-  /* Brand accent (buttons, step numbers). */
-  --l-accent: var(--accent);
-  --l-accent-hover: var(--accent-hover);
-  /* Alert colour: only for Down / Late states in the mockups and diagram. */
-  --l-signal: var(--accent);
-  --l-pulse: var(--pulse);
-  --l-ok: var(--ok);
-  --l-warn: var(--warn);
-
   min-height: 100svh;
-  color: var(--l-text);
-  background: var(--l-bg);
+  color: var(--text);
+  background: var(--bg);
   font-size: 17px;
   line-height: 1.6;
 }
@@ -27,7 +11,7 @@
 }
 
 .page :focus-visible {
-  outline: 2px solid var(--l-pulse);
+  outline: 2px solid var(--pulse);
   outline-offset: 3px;
   border-radius: 4px;
 }
@@ -69,7 +53,7 @@
   max-width: 1180px;
   margin: 0 auto;
   padding: 18px 24px;
-  background: color-mix(in srgb, var(--l-bg) 88%, transparent);
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(8px);
 }
 
@@ -85,12 +69,12 @@
 }
 
 .navLinks a {
-  color: var(--l-muted);
+  color: var(--muted);
   text-decoration: none;
 }
 
 .navLinks a:hover {
-  color: var(--l-text);
+  color: var(--text);
 }
 
 /* Sign in + Get started stay visible on every screen size. */
@@ -115,20 +99,20 @@
 
 .page .primary {
   color: var(--accent-ink);
-  background: var(--l-accent);
+  background: var(--accent);
 }
 
 .page .primary:hover {
-  background: var(--l-accent-hover);
+  background: var(--accent-hover);
 }
 
 .page .secondary {
-  color: var(--l-text);
-  border-color: var(--l-line);
+  color: var(--text);
+  border-color: var(--card-border);
 }
 
 .page .secondary:hover {
-  border-color: var(--l-muted);
+  border-color: var(--muted);
 }
 
 .small {
@@ -161,7 +145,7 @@
 .lede {
   max-width: 34em;
   font-size: 19px;
-  color: var(--l-muted);
+  color: var(--muted);
 }
 
 .code {
@@ -171,9 +155,9 @@
   font-family: var(--font-mono);
   font-size: 14px;
   line-height: 1.6;
-  color: var(--l-text);
-  background: var(--l-ink);
-  border: 1px solid var(--l-line);
+  color: var(--text);
+  background: var(--ink);
+  border: 1px solid var(--card-border);
   border-radius: 12px;
 }
 
@@ -202,7 +186,7 @@
   max-width: 1180px;
   margin: 0 auto;
   padding: 88px 24px;
-  border-top: 1px solid var(--l-line);
+  border-top: 1px solid var(--card-border);
 }
 
 .steps {
@@ -216,7 +200,7 @@
 .featureText p,
 .plan p,
 .closing p {
-  color: var(--l-muted);
+  color: var(--muted);
 }
 
 .stepNumber {
@@ -224,7 +208,7 @@
   margin-bottom: 14px;
   font-family: var(--font-mono);
   font-size: 15px;
-  color: var(--l-accent);
+  color: var(--accent);
 }
 
 .feature:first-of-type {
@@ -259,8 +243,8 @@
   align-content: start;
   justify-items: start;
   padding: 28px;
-  background: var(--l-panel);
-  border: 1px solid var(--l-line);
+  background: var(--card);
+  border: 1px solid var(--card-border);
   border-radius: 20px;
 }
 
@@ -270,7 +254,7 @@
 
 .plan .planLead {
   font-size: 19px;
-  color: var(--l-text);
+  color: var(--text);
 }
 
 .faq {
@@ -280,7 +264,7 @@
 
 .faqItem {
   padding: 22px 0;
-  border-bottom: 1px solid var(--l-line);
+  border-bottom: 1px solid var(--card-border);
 }
 
 .faqItem dt {
@@ -291,7 +275,7 @@
 
 .faqItem dd {
   margin-top: 6px;
-  color: var(--l-muted);
+  color: var(--muted);
 }
 
 .closing {
@@ -326,8 +310,8 @@
   margin: 0 auto;
   padding: 40px 24px 56px;
   font-size: 14px;
-  color: var(--l-muted);
-  border-top: 1px solid var(--l-line);
+  color: var(--muted);
+  border-top: 1px solid var(--card-border);
 }
 
 .footerLinks {
@@ -338,12 +322,12 @@
 }
 
 .footerLinks a {
-  color: var(--l-muted);
+  color: var(--muted);
   text-decoration: none;
 }
 
 .footerLinks a:hover {
-  color: var(--l-text);
+  color: var(--text);
 }
 
 /* License and artwork credit: full-width line under the footer links. */
@@ -353,7 +337,7 @@
 }
 
 .credit a {
-  color: var(--l-muted);
+  color: var(--muted);
   text-decoration: underline;
 }
 

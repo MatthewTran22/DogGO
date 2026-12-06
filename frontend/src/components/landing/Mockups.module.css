@@ -1,7 +1,7 @@
 /* Window-style frame shared by the dashboard and event-log illustrations. */
 .window {
-  background: var(--l-ink);
-  border: 1px solid var(--l-line);
+  background: var(--ink);
+  border: 1px solid var(--card-border);
   border-radius: 16px;
   overflow: hidden;
 }
@@ -11,21 +11,21 @@
   align-items: center;
   gap: 6px;
   padding: 10px 14px;
-  border-bottom: 1px solid var(--l-line);
+  border-bottom: 1px solid var(--card-border);
 }
 
 .windowBar > span:not(.url) {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--l-line);
+  background: var(--card-border);
 }
 
 .url {
   margin-left: 10px;
   font-family: var(--font-mono);
   font-size: 12px;
-  color: var(--l-muted);
+  color: var(--muted);
 }
 
 /* Dashboard */
@@ -33,7 +33,7 @@
   list-style: none;
   display: grid;
   gap: 1px;
-  background: var(--l-line);
+  background: var(--card-border);
 }
 
 .service {
@@ -41,19 +41,19 @@
   grid-template-columns: 1fr auto;
   gap: 4px 12px;
   padding: 14px 16px;
-  background: var(--l-ink);
+  background: var(--ink);
 }
 
 .serviceName {
   font-family: var(--font-mono);
   font-size: 14px;
-  color: var(--l-text);
+  color: var(--text);
 }
 
 .serviceDetail {
   grid-column: 1 / -1;
   font-size: 13px;
-  color: var(--l-muted);
+  color: var(--muted);
 }
 
 .badge {
@@ -66,18 +66,18 @@
 
 .active {
   color: #0d2418;
-  background: var(--l-ok);
+  background: var(--ok);
 }
 
 .down {
   color: #2a0d07;
-  background: var(--l-signal);
+  background: var(--accent);
 }
 
 .unknown,
 .pending {
-  color: var(--l-text);
-  background: var(--l-line);
+  color: var(--text);
+  background: var(--card-border);
 }
 
 /* Discord-style alert */
@@ -127,11 +127,11 @@
 }
 
 .embedDown {
-  border-color: var(--l-signal);
+  border-color: var(--accent);
 }
 
 .embedUp {
-  border-color: var(--l-ok);
+  border-color: var(--ok);
 }
 
 .embedTitle {
@@ -153,7 +153,7 @@
   padding: 10px 0;
   font-size: 14px;
   line-height: 1.45;
-  border-bottom: 1px solid var(--l-line);
+  border-bottom: 1px solid var(--card-border);
 }
 
 .event:last-child {
@@ -167,24 +167,24 @@
 }
 
 .ok {
-  background: var(--l-ok);
+  background: var(--ok);
 }
 
 .note {
-  background: var(--l-warn);
+  background: var(--warn);
 }
 
 .gap {
-  background: var(--l-pulse);
+  background: var(--pulse);
 }
 
 .eventTime {
   font-size: 13px;
-  color: var(--l-muted);
+  color: var(--muted);
 }
 
 .eventText {
-  color: var(--l-text);
+  color: var(--text);
 }
 
 @media (max-width: 560px) {
