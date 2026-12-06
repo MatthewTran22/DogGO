@@ -368,6 +368,7 @@ DELETE    /api/user/providers/{provider}   Unlink a provider (204 success, 404 n
 
 - Linking a new provider is done via the standard OAuth flow (`/auth/{provider}`). If the user has an active session, the callback links the provider instead of creating a new account.
 - If the provider is already linked to a different user, the callback redirects with `?link_error=provider_taken` (also when another user claims the same identity concurrently).
+- Reconnecting an identity the user already has linked redirects `?linked=<provider>` and stores the fresh tokens (this is how an expired Discord grant is renewed).
 - If the user already has a different account at that provider (one per provider), it redirects with `?link_error=already_linked`; the existing link and its tokens are untouched. The user must disconnect it first.
 - Unlinking the last provider is prevented at the DB level — returns 409 "cannot unlink last provider". The guarded `DELETE` runs in a transaction after `LockUser` locks the user row in a separate statement, so concurrent unlinks are serialised and the second one sees the first's deletion.
 

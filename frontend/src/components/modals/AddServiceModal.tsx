@@ -160,7 +160,6 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
     )
   }
 
-
   const submitError =
     validationError ??
     linkErrorMessage(linkError) ??

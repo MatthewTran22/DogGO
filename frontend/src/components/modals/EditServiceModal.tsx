@@ -138,7 +138,6 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
     )
   }
 
-
   const submitError =
     validationError ??
     linkErrorMessage(linkError) ??

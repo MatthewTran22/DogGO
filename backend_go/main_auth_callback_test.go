@@ -243,15 +243,18 @@ func TestCallbackLink(t *testing.T) {
 		assert.Negative(t, cleared.MaxAge)
 	})
 
-	t.Run("already linked to current user is a no-op", func(t *testing.T) {
+	t.Run("reconnecting an identity the user owns stores its fresh token", func(t *testing.T) {
 		f, mux := setup(t)
-		fakeOAuth(t, goth.User{Provider: "google", UserID: "g-me"}, nil)
+		require.NoError(t, handlers.StoreProviderTokens(context.Background(), sqlc.New(f.pool), f.current.ID, "google", "expired-tok", ""))
+		fakeOAuth(t, goth.User{Provider: "google", UserID: "g-me", AccessToken: "fresh-tok"}, nil)
 
 		w := serveCallback(mux, "google", f.cookies...)
 
 		require.Equal(t, http.StatusTemporaryRedirect, w.Code)
 		assert.Equal(t, "/?linked=google", w.Header().Get("Location"))
 		assert.Equal(t, map[string]string{"google": "g-me"}, providersOf(t, f.pool, f.current.ID))
+		access, _ := storedToken(t, f.pool, f.current.ID, "google")
+		assert.Equal(t, "fresh-tok", access, "reconnecting must replace the expired token")
 	})
 
 	t.Run("provider owned by another user is refused", func(t *testing.T) {
