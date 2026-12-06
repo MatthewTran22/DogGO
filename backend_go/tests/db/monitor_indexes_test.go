@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -14,15 +15,7 @@ func TestMonitorsKeepOnlyTheIndexesHeartbeatsNeed(t *testing.T) {
 	_, pool := testSetup(t)
 	ctx := context.Background()
 
-	rows, err := pool.Query(ctx, `SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'monitors' ORDER BY indexname`)
-	require.NoError(t, err)
-	defs := map[string]string{}
-	for rows.Next() {
-		var name, def string
-		require.NoError(t, rows.Scan(&name, &def))
-		defs[name] = def
-	}
-	require.NoError(t, rows.Err())
+	defs := indexDefs(t, pool, "monitors")
 
 	apiKeyIndexes, triggerIndexes := 0, 0
 	for _, def := range defs {
@@ -42,4 +35,19 @@ func TestMonitorsKeepOnlyTheIndexesHeartbeatsNeed(t *testing.T) {
 	var options []string
 	require.NoError(t, pool.QueryRow(ctx, `SELECT coalesce(reloptions, '{}') FROM pg_class WHERE relname = 'monitors'`).Scan(&options))
 	assert.Contains(t, options, "fillfactor=90")
+}
+
+// indexDefs returns the table's indexes, name -> definition.
+func indexDefs(t *testing.T, pool *pgxpool.Pool, table string) map[string]string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `SELECT indexname, indexdef FROM pg_indexes WHERE tablename = $1`, table)
+	require.NoError(t, err)
+	defs := map[string]string{}
+	for rows.Next() {
+		var name, def string
+		require.NoError(t, rows.Scan(&name, &def))
+		defs[name] = def
+	}
+	require.NoError(t, rows.Err())
+	return defs
 }
