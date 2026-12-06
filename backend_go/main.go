@@ -441,10 +441,8 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 		return
 	}
 
-	// LinkProvider's ON CONFLICT DO NOTHING hides two conflicts, so check who
-	// owns the identity now: another user who claimed it concurrently, or
-	// nobody because this user already has a different account at the
-	// provider (one per provider). Either way, store no tokens.
+	// LinkProvider is ON CONFLICT DO NOTHING, so confirm the link took. Nobody
+	// owning the identity means the user already has another account there.
 	owner, err := q.FindUserByProvider(ctx, sqlc.FindUserByProviderParams{
 		Provider:   gothUser.Provider,
 		ProviderID: gothUser.UserID,
