@@ -23,7 +23,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.27). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
-- **Notifications:** Multi-channel via `NotificationService` (instantiated by the `alertworker` process only) — dispatches to email (SMTP), Discord (Bot API), and Slack (Bot API). Email configured via `SMTP_HOST/PORT/USER/PASS/FROM` env vars. Discord configured via `DISCORD_BOT_TOKEN` (reuses the OAuth application as a bot). Slack configured via `SLACK_CLIENT_ID`/`SLACK_CLIENT_SECRET`/`SLACK_CALLBACK_URL` env vars — each user installs the bot to their own workspace via OAuth v2, receiving a per-workspace bot token stored encrypted in `slack_installations`. All three are nil-safe — unconfigured channels are silently skipped. Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), and `notify_slack` (default false) columns. Discord supports DMs (via user's linked Discord ID from `user_providers`) and channel messages (via `discord_channel_id`). Slack sends to a selected channel (via `slack_channel_id`). Channel messages include `@here` pings (Discord) on down/recovery alerts and `<!channel>` on Slack down alerts; custom (service-reported) alerts never ping. The main server and stale checker enqueue alerts into `alert_queue`; the alertworker dequeues and dispatches them.
+- **Notifications:** Multi-channel via `NotificationService` (instantiated by the `alertworker` process only) — dispatches to email (SMTP) and Discord (Bot API). Email configured via `SMTP_HOST/PORT/USER/PASS/FROM` env vars. Discord configured via `DISCORD_BOT_TOKEN` (reuses the OAuth application as a bot).Both are nil-safe — unconfigured channels are silently skipped. Per-monitor opt-in via `notify_email` (default true) and `notify_discord` (default false) columns; create/update requests list channels in `notify_channels`, which accepts only `email` and `discord` (anything else, including the removed `slack`, is a 400). Discord supports DMs (via user's linked Discord ID from `user_providers`) and channel messages (via `discord_channel_id`). Discord channel messages include `@here` on down/recovery alerts; custom (service-reported) alerts never ping. The main server and stale checker enqueue alerts into `alert_queue`; the alertworker dequeues and dispatches them.
 - **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. `DATABASE_URL` is constructed by Docker Compose from `POSTGRES_PASSWORD`. No replicas for now — single instance per VM.
 - **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, POST-only, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
@@ -41,7 +41,7 @@ The user-facing web server. Handles OAuth login, server CRUD, channel pickers, h
 - **Port:** `PORT` env var (default `8080`)
 - **Metrics port:** `METRICS_PORT` env var (default `9090`) — Prometheus metrics at `/metrics`
 - **Migrations:** Runs `db.RunMigrations()` on startup
-- **Key env vars:** `SESSION_SECRET` (also used by `encrypt.Init()` as fallback), `DATABASE_URL`, `ENCRYPT_KEY` (optional override), OAuth provider credentials (`GOOGLE_*`, `GH_*`, `DISCORD_*`, `SLACK_*`)
+- **Key env vars:** `SESSION_SECRET` (also used by `encrypt.Init()` as fallback), `DATABASE_URL`, `ENCRYPT_KEY` (optional override), OAuth provider credentials (`GOOGLE_*`, `GH_*`, `DISCORD_*`)
 - **Graceful shutdown:** On SIGINT/SIGTERM, shuts down the metrics server, then drains HTTP requests via `srv.Shutdown()`, then closes the DB pool.
 
 ### 2. `stalechecker` (`cmd/stalechecker/main.go`)
@@ -57,12 +57,12 @@ A headless worker that polls the database for monitors whose `trigger_at` deadli
 
 ### 3. `alertworker` (`cmd/alertworker/main.go`)
 
-A headless worker that consumes the `alert_queue` table and dispatches notifications via `NotificationService` (email, Discord, Slack). This is the **only** process that instantiates `NotificationService` and sends actual alert messages.
+A headless worker that consumes the `alert_queue` table and dispatches notifications via `NotificationService` (email, Discord). This is the **only** process that instantiates `NotificationService` and sends actual alert messages.
 
 - **Poll interval:** `POLL_INTERVAL` env var (default `5s`)
 - **Metrics port:** `METRICS_PORT` env var (default `9200`) — exposes `watchemgo_alerts_processed_total`, `watchemgo_alerts_failed_total`
 - **Batch size:** 10 alerts per tick
-- **Key env vars:** `DATABASE_URL`, `SESSION_SECRET` (for `encrypt.Init()`), `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM`, `DISCORD_BOT_TOKEN`, `SLACK_CLIENT_ID`
+- **Key env vars:** `DATABASE_URL`, `SESSION_SECRET` (for `encrypt.Init()`), `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM`, `DISCORD_BOT_TOKEN`
 - **Retry logic:** Failed alerts are retried up to `max_retries` times (default 3). Each retry increments `retry_count` and stores the error in `error_detail`. Terminal failures are moved to `alert_history` with status `failed`.
 - **Stale processing recovery:** Each tick runs `ArchiveStaleProcessingFailed` (archives exhausted-retry alerts stuck in `processing` for >5 min) and `ResetStaleProcessingToRetry` (resets retryable alerts stuck in `processing` back to `pending`).
 - **No migrations:** Waits for schema readiness via `db.WaitForReady()` (60s timeout) instead of running migrations itself
@@ -113,7 +113,7 @@ Eight active tables (plus one deprecated), defined in `backend_go/db/migrations/
 
 - **Primary key:** `(user_id, provider)` — one entry per provider per user
 - **Unique constraint:** `(provider, provider_id)` — each OAuth identity maps to exactly one user
-- **Token storage:** Discord OAuth tokens are stored encrypted at rest using the `encrypt` package. Tokens are written on OAuth callback and refreshed automatically when expired. Slack bot tokens are stored in the dedicated `slack_installations` table (see below).
+- **Token storage:** Discord OAuth tokens are stored encrypted at rest using the `encrypt` package. Tokens are written on OAuth callback and refreshed automatically when expired.
 
 Account linking is an explicit user action (while logged in). Email is NOT used for auto-linking — an attacker who creates an OAuth account with a stolen email must not gain access to another user's monitors.
 
@@ -132,9 +132,9 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `notify_email` | `BOOLEAN` (default `true`) | Send email alerts for this monitor (down + recovery) |
 | `notify_discord` | `BOOLEAN` (default `false`) | Send Discord alerts for this monitor (down + recovery) |
 | `discord_channel_id` | `TEXT` (nullable) | Discord channel ID for channel alerts. NULL = DM the user instead. |
-| `notify_slack` | `BOOLEAN` (default `false`) | Send Slack alerts for this monitor (down + recovery) |
-| `slack_channel_id` | `TEXT` (nullable) | Slack channel ID for alerts. Required when `notify_slack` is true. |
-| `slack_workspace_id` | `TEXT` (nullable) | Slack workspace (team) ID. Links to `slack_installations.team_id` for per-workspace bot token lookup. |
+| `notify_slack` | `BOOLEAN` (default `false`) | Unused since Slack alerts were removed; kept until a follow-up migration drops it. |
+| `slack_channel_id` | `TEXT` (nullable) | Unused since Slack alerts were removed; kept until a follow-up migration drops it. |
+| `slack_workspace_id` | `TEXT` (nullable) | Unused since Slack alerts were removed; kept until a follow-up migration drops it. |
 | `last_ping_at` | `TIMESTAMPTZ` | Timestamp of most recent heartbeat |
 | `trigger_at` | `TIMESTAMPTZ` (nullable) | Computed stale-check deadline: `last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. Updated on heartbeat and monitor config changes. Polled by the stale checker process. |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
@@ -204,7 +204,9 @@ Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/
 - **Backfill:** migration 000012 seeds `first_ping` for every existing monitor with `last_ping_at`. No synthetic `down` row for currently-down monitors — `trigger_at` is the stale-check deadline (not the actual transition moment) and `last_ping_at + interval` is also approximate, so seeding either would mislead the analytics page. Pre-existing down monitors get their first event row at the next real recovery or re-down.
 - **Retention:** Cleanup/retention of `monitor_events` is a future concern (tracked separately). Storage scales with state-transition incidents rather than traffic, but a flapping monitor (frequent down↔recovery cycles) will still grow the table over time.
 
-### `slack_installations` — per-workspace Slack bot installations
+### `slack_installations` — unused (Slack alerts removed)
+
+Unused since Slack alerts were removed; nothing reads or writes it. Kept until a follow-up migration drops it (together with the `monitors.slack_*` columns, rebuilding `monitors_live`).
 
 | Column | Type | Purpose |
 |---|---|---|
@@ -216,7 +218,6 @@ Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/
 | `created_at` | `TIMESTAMPTZ` | Installation timestamp |
 
 - **Unique constraint:** `(user_id, team_id)` — one installation per workspace per user
-- **Multi-workspace:** A single user can install the bot in multiple Slack workspaces. Each workspace gets its own bot token. The `GetUserNotificationInfo` query joins `slack_installations` via `monitors.slack_workspace_id` to look up the correct per-workspace token for alerts.
 - **Migration 000008:** Migrated existing Slack data from `user_providers` (provider=`slack`) into this table, then removed Slack entries from `user_providers`.
 
 ### `rate_limits` — deprecated (migration 000012)
@@ -297,11 +298,11 @@ POST  /api/heartbeat    Record a heartbeat (Authorization: Bearer <api_key>)
 ```
 
 - Both fields are optional and independent — sending **either** one is enough. Sending neither (no body, `{}`, or empty strings) is an ordinary heartbeat with no extra behaviour.
-- When either is non-empty, the heartbeat additionally writes a `custom` row to `monitor_events` and enqueues a `custom` alert, dispatched to the monitor's configured channels (email/Discord/Slack) like any other alert.
+- When either is non-empty, the heartbeat additionally writes a `custom` row to `monitor_events` and enqueues a `custom` alert, dispatched to the monitor's configured channels (email/Discord) like any other alert.
 - This is **independent of the status transition**: it fires on any heartbeat carrying a report, `active`→`active` included, since that is the case where a still-healthy monitor needs to surface a problem the dead-man's-switch cannot see.
 - **WatchEmGo never validates the content of either field.** `status` is free text in the service's own vocabulary (`error`, `warning`, `db_timeout`, anything) — it is not a fixed enum, and unrecognized values are stored and displayed as-is rather than rejected. Whitespace is not trimmed.
 - Each field is capped at 2000 bytes (Discord's message limit) and **truncated, not rejected**, on a UTF-8 rune boundary. A body over 1 MB returns 400, as does a body that was sent but is not valid JSON. A request with no body at all is never an error.
-- Content is never validated, but it cannot ping: custom alerts send Discord `allowed_mentions: {parse: []}` and escape Slack `<`, `>`, `&`. Text is otherwise shown verbatim.
+- Content is never validated, but it cannot ping: custom alerts send Discord `allowed_mentions: {parse: []}`. Text is otherwise shown verbatim.
 
 ### Server Management (Authenticated — requires OAuth session)
 
@@ -376,16 +377,6 @@ DELETE    /api/user/providers/{provider}   Unlink a provider (204 success, 404 n
 GET       /api/discord/channels      List guilds (with text channels) where both bot and user are members (cached)
 ```
 
-### Slack (Authenticated — requires OAuth session)
-
-```
-GET       /api/slack/install                     Redirect to Slack OAuth v2 to install the bot in a workspace
-GET       /api/slack/callback                    OAuth v2 callback — exchanges code for bot token, stores encrypted
-GET       /api/slack/channels?workspace_id=T...  List channels available to the installed bot for a workspace ({installed: bool, channels: [...]})
-GET       /api/slack/workspaces                  List the user's installed Slack workspaces ([{id, team_id, team_name, created_at}])
-DELETE    /api/slack/workspaces/{workspace_id}   Remove a Slack workspace installation (204 on success, 404 if not found)
-```
-
 ### Health (Unauthenticated)
 
 ```
@@ -396,7 +387,7 @@ GET       /health/ready              Readiness probe — pings DB, returns 200 w
 ### Configuration (Unauthenticated)
 
 ```
-GET       /api/config                Public config (discord_client_id, slack_client_id if set)
+GET       /api/config                Public config (discord_client_id if set)
 ```
 
 - All routes require a valid session cookie (from existing OAuth flow)
@@ -418,7 +409,7 @@ backend_go/
 │   ├── stalechecker/
 │   │   └── main.go          # DB-driven stale monitor checker — polls for expired trigger_at, marks "down", enqueues alerts. Metrics on :9100
 │   └── alertworker/
-│       └── main.go          # Alert queue consumer — dispatches notifications via NotificationService (email/Discord/Slack). Metrics on :9200
+│       └── main.go          # Alert queue consumer — dispatches notifications via NotificationService (email/Discord). Metrics on :9200
 ├── workerutil/
 │   └── workerutil.go        # Shared worker scaffolding (DB connect, schema readiness wait, ticker loop, signal handling, metrics server)
 ├── metrics/
@@ -443,7 +434,6 @@ backend_go/
 │   │   ├── alert_queue.sql  # Alert queue operations (enqueue, dequeue, complete, retry, fail, stale recovery)
 │   │   ├── users.sql        # User queries
 │   │   ├── user_providers.sql  # Provider linking queries
-│   │   └── slack_installations.sql  # Slack workspace queries
 │   └── sqlc/                # Generated query code (models, queries)
 ├── notify/
 │   ├── notify.go            # Alerter interface (SMTP: down, recovery, custom, monitoring-gap)
@@ -451,9 +441,7 @@ backend_go/
 │   ├── smtp_test.go         # SMTP alerter unit tests
 │   ├── discord.go           # DiscordAlerter (DM/channel alerts), DiscordClient (guild/channel listing with cache)
 │   ├── discord_test.go      # Discord alerter + client unit tests
-│   ├── slack.go             # SlackAlerter (channel alerts with per-workspace bot tokens), SlackClient (channel listing)
-│   ├── slack_test.go        # Slack alerter + client unit tests
-│   ├── service.go           # NotificationService — dispatches to email + Discord + Slack (instantiated by alertworker only)
+│   ├── service.go           # NotificationService — dispatches to email + Discord (instantiated by alertworker only)
 │   ├── service_test.go      # NotificationService unit tests
 │   └── testmain_test.go     # TestMain — initializes encrypt for notify tests
 ├── handlers/
@@ -465,8 +453,6 @@ backend_go/
 │   ├── providers_test.go    # Provider handler unit tests (list, unlink, last-provider guard, disambiguation)
 │   ├── discord.go           # Discord channel picker (DiscordHandler, token storage/refresh, user guild filtering, per-user cache)
 │   ├── discord_test.go      # Discord handler unit tests (token refresh, cache isolation, intersection, StoreTokens)
-│   ├── slack.go             # Slack OAuth install, callback, channel listing (SlackHandler, SlackQuerier)
-│   ├── slack_test.go        # Slack handler unit tests (install redirect, callback exchange, channel listing)
 │   └── testmain_test.go     # TestMain — initializes encrypt for handler tests
 ```
 
@@ -521,15 +507,15 @@ Replaces the in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers
 
 ### Alert Worker (`cmd/alertworker/main.go`)
 
-Consumes the `alert_queue` table and dispatches notifications via `NotificationService` (email/Discord/Slack).
+Consumes the `alert_queue` table and dispatches notifications via `NotificationService` (email/Discord).
 
 - **Polling:** Every `POLL_INTERVAL` (default 5s), `DequeueAlerts` atomically claims a batch of pending alerts using `FOR UPDATE SKIP LOCKED`, allowing multiple alertworker instances to run concurrently without contention.
-- **Dispatch:** Uses `NotificationService` to send alerts to all enabled channels per monitor (`notify_email`, `notify_discord`, `notify_slack`).
+- **Dispatch:** Uses `NotificationService` to send alerts to all enabled channels per monitor (`notify_email`, `notify_discord`).
 - **Retries:** Failed alerts are retried up to `max_retries` times via `RetryAlert`. After exhausting retries, moved to `alert_history` via `FailAlertFinal`.
 - **Archival:** Completed alerts are atomically moved from `alert_queue` to `alert_history` via CTE (`DELETE ... RETURNING` + `INSERT`). This keeps `alert_queue` small.
 - **Stale processing recovery:** Each tick runs two cleanup queries before dequeuing new work: `ArchiveStaleProcessingFailed` archives alerts stuck in `processing` for >5 minutes that have exhausted retries to `alert_history` as `failed`. `ResetStaleProcessingToRetry` resets alerts stuck in `processing` for >5 minutes that still have retries left back to `pending` for another attempt. Both use `FOR UPDATE SKIP LOCKED`.
 - **Metrics:** Exposes `watchemgo_alerts_processed_total` and `watchemgo_alerts_failed_total` on `METRICS_PORT` (default 9200).
-- **Env vars:** SMTP, Discord, and Slack configuration env vars are consumed by the alert worker (moved from main.go).
+- **Env vars:** SMTP and Discord configuration env vars are consumed by the alert worker (moved from main.go).
 
 **Graceful shutdown:** On SIGINT/SIGTERM, the HTTP server calls `srv.Shutdown()` to drain requests, then `pool.Close()` releases DB connections. The stale checker and alert worker processes handle their own graceful shutdown independently.
 
@@ -555,7 +541,7 @@ Implemented via `DiscordAlerter` using the Discord Bot API v10. Configured via `
 - **DM mode (default):** If `discord_channel_id` is NULL, opens a DM channel with the user's linked Discord ID (from `user_providers`).
 - **Channel mode:** If `discord_channel_id` is set, sends to that channel with an `@here` ping prefix (down/recovery only; custom alerts carry no ping).
 - Only sent if the monitor's `notify_discord` column is `true` (default false).
-- `GetUserNotificationInfo` (replaces `GetUserEmailByMonitorID`) joins users + monitors + user_providers + slack_installations to fetch all notification context in one query.
+- `GetUserNotificationInfo` (replaces `GetUserEmailByMonitorID`) joins users + monitors + user_providers to fetch all notification context in one query.
 
 ### Discord Channel Picker
 
@@ -568,19 +554,6 @@ Implemented via `DiscordAlerter` using the Discord Bot API v10. Configured via `
 - **User guild filtering:** The channel picker only shows guilds where both the bot AND the authenticated user are members. The user's guild list is fetched via their stored Discord OAuth token (Bearer auth) and cached per-user with a 30s TTL. If the user's token is expired, `DiscordHandler` attempts an automatic refresh via Discord's OAuth2 token endpoint. If refresh fails (e.g., revoked token), returns 403 `discord_reauth_required` so the frontend can prompt re-authentication. Discord OAuth scope `guilds` is required.
 - **Token lifecycle:** Discord OAuth tokens are encrypted (AES-256-GCM) and stored in `user_providers.access_token`/`refresh_token` on OAuth callback. Refreshed tokens are persisted back to the DB. Token persistence failure during refresh is non-fatal — the request continues with the in-memory tokens.
 - **Snowflake validation:** Guild and channel IDs are validated as numeric-only strings before being interpolated into Discord API URL paths, preventing path traversal.
-
-### Slack (Bot API via OAuth v2)
-
-Implemented via `SlackAlerter` using the Slack Bot API. Unlike Discord (single global bot token), Slack provides a **per-workspace bot token** during OAuth v2 installation. Each user can install the bot to **multiple** Slack workspaces.
-
-- **Multi-workspace support:** Bot tokens are stored in the dedicated `slack_installations` table (one row per user per workspace). Monitors reference a specific workspace via `slack_workspace_id`. The frontend renders cascading workspace→channel `<select>` dropdowns (mirroring the Discord server→channel pattern).
-- **Installation flow:** `GET /api/slack/install` redirects to Slack's OAuth v2 authorize page with scopes `chat:write,channels:read,groups:read`. On callback, the authorization code is exchanged for a bot token, encrypted (AES-256-GCM), and stored in `slack_installations` via `UpsertSlackInstallation`. If the user reinstalls the same workspace, the existing entry is upserted. Users can install multiple workspaces.
-- **Workspace listing:** `GET /api/slack/workspaces` returns all installed workspaces for the user. `DELETE /api/slack/workspaces/{workspace_id}` removes a workspace installation.
-- **Channel picker:** `GET /api/slack/channels?workspace_id=T...` loads the encrypted bot token from `slack_installations` for the specified workspace, decrypts it, and calls `conversations.list` to return available channels. Returns 400 if `workspace_id` is missing, 404 if the workspace is not found.
-- **Alert delivery:** `SlackAlerter.SendDownAlert`/`SendRecoveryAlert` receive the encrypted bot token per-call (looked up via `slack_installations` using `monitors.slack_workspace_id`), decrypt it via `encrypt.DecryptNoTTL`, and POST to `chat.postMessage`. Messages use Slack mrkdwn formatting. Slack always returns HTTP 200, so the response body is parsed for `{"ok": false, "error": "..."}`.
-- **Validation:** Slack channel IDs are validated with regex `^[A-Z0-9]{9,15}$`. Workspace IDs are validated with regex `^[A-Z0-9]{1,20}$`.
-- Only sent if the monitor's `notify_slack` column is `true` (default false).
-- Configured via `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_CALLBACK_URL` env vars. If `SLACK_CLIENT_ID` is not set, the `SlackAlerter`, `SlackClient`, and `SlackHandler` are all nil/not created.
 
 ### Alert Dispatch
 
@@ -595,12 +568,12 @@ Implemented via `SlackAlerter` using the Slack Bot API. Unlike Discord (single g
 ```
 1. User logs in via Google/GitHub/Discord OAuth
 2. User navigates to dashboard, clicks "Add Server"
-3. User enters: name="prod-api", interval=60s, grace=3, notification channels (Email checked by default, optionally Discord with server/channel picker, optionally Slack with channel picker after workspace installation)
+3. User enters: name="prod-api", interval=60s, grace=3, notification channels (Email checked by default, optionally Discord with server/channel picker)
 4. System creates monitor, shows API key once in modal (one-time view)
 5. User copies the API key and configures their server's crontab:
    * * * * * curl -fsS --retry 3 --retry-max-time 30 --max-time 10 -X POST -H "Authorization: Bearer <api_key>" https://doggo.ink/api/heartbeat
 6. First heartbeat arrives → status becomes "active"
-7. Server goes down → no heartbeat for 4 minutes (60s × (3+1)) → alerts sent (email, Discord, and/or Slack based on config)
+7. Server goes down → no heartbeat for 4 minutes (60s × (3+1)) → alerts sent (email and/or Discord based on config)
 8. Server comes back → heartbeat resumes → recovery alerts sent
 ```
 
@@ -613,7 +586,7 @@ Notes:
 
 Each server card has a kebab menu (three-dot icon) with three actions:
 
-- **Edit:** Opens a modal to update the server name, interval, grace period, and notification channels. Calls `PUT /api/servers/{id}` and refreshes the server list on success. Email checkbox maps to `notify_email`, Discord checkbox maps to `notify_discord` + `discord_channel_id` (with server/channel dropdown picker), Slack checkbox maps to `notify_slack` + `slack_channel_id` (with channel dropdown picker after OAuth installation).
+- **Edit:** Opens a modal to update the server name, interval, grace period, and notification channels. Calls `PUT /api/servers/{id}` and refreshes the server list on success. Email checkbox maps to `notify_email`, Discord checkbox maps to `notify_discord` + `discord_channel_id` (with server/channel dropdown picker).
 - **Rotate Key:** Opens a warning that the current key will be invalidated, with `Cancel` and `Rotate` actions. Rotation calls `POST /api/servers/{id}/rotate` and shows the new API key in a one-time-view modal with a copy button.
 - **Delete:** Opens a GitHub-style verification modal — the user must type the exact server name to enable the `Delete` action. The other action is `Cancel`. Deletion calls `DELETE /api/servers/{id}` and refreshes the server list on success.
 

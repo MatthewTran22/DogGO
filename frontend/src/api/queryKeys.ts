@@ -28,9 +28,4 @@ export const queryKeys = {
   discord: {
     channels: ['discord', 'channels'] as const,
   },
-  slack: {
-    workspaces: ['slack', 'workspaces'] as const,
-    channels: (workspaceId: string) =>
-      ['slack', 'channels', workspaceId] as const,
-  },
 }

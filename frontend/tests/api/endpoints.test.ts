@@ -50,19 +50,6 @@ describe('endpoints', () => {
       'GET',
     ],
     ['getDiscordChannels', () => endpoints.getDiscordChannels(), '/api/discord/channels', 'GET'],
-    ['getSlackWorkspaces', () => endpoints.getSlackWorkspaces(), '/api/slack/workspaces', 'GET'],
-    [
-      'getSlackChannels',
-      () => endpoints.getSlackChannels('T 1&x'),
-      '/api/slack/channels?workspace_id=T%201%26x',
-      'GET',
-    ],
-    [
-      'uninstallSlackWorkspace',
-      () => endpoints.uninstallSlackWorkspace('T/1'),
-      '/api/slack/workspaces/T%2F1',
-      'DELETE',
-    ],
   ] as const)('%s sends %s %s without a body', async (_name, call, url, method) => {
     await call()
     expect(lastCall()).toEqual({ url, method, body: undefined })
@@ -81,9 +68,8 @@ describe('endpoints', () => {
     name: 'web',
     interval_sec: 60,
     grace_period: 2,
-    notify_channels: ['email', 'slack'],
-    slack_channel_id: 'C123456789',
-    slack_workspace_id: 'T1',
+    notify_channels: ['email', 'discord'],
+    discord_channel_id: '123456789012345678',
   }
 
   it('createServer POSTs the server request', async () => {

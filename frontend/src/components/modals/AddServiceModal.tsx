@@ -7,7 +7,6 @@ import ProviderIcon from '../ProviderIcon'
 import { Field, FormError, TextInput } from '../Field'
 import ChannelCheckboxes from './ChannelCheckboxes'
 import DiscordPicker from './DiscordPicker'
-import SlackPicker from './SlackPicker'
 import { useCreateServer } from '../../api/hooks/useServers'
 import { useMe } from '../../api/hooks/useSession'
 import { useProviders } from '../../api/hooks/useProviders'
@@ -30,25 +29,25 @@ type Props = {
 
 type Phase = 'form' | 'result'
 
-type Channels = { email: boolean; discord: boolean; slack: boolean }
+type Channels = { email: boolean; discord: boolean }
 
 type PendingStash = {
   add?: boolean
   editId?: string | null
   name?: string
-  channel?: 'email' | 'discord' | 'slack' | 'google'
+  channel?: 'email' | 'discord' | 'google'
 }
 
 // Maps the user's signup provider to the channel that should be checked by
-// default. Slack is never default-checked because it's not a sign-in method.
+// default.
 function defaultChannelsForProvider(provider: string | undefined): Channels {
   switch (provider) {
     case 'google':
-      return { email: true, discord: false, slack: false }
+      return { email: true, discord: false }
     case 'discord':
-      return { email: false, discord: true, slack: false }
+      return { email: false, discord: true }
     default:
-      return { email: false, discord: false, slack: false }
+      return { email: false, discord: false }
   }
 }
 
@@ -59,11 +58,10 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   const qc = useQueryClient()
 
   // Mirror legacy `discordGuilds = null` reset on modal open: drop any cached
-  // 403 / empty workspace list so a freshly opened modal reflects the latest
+  // 403 / empty channel list so a freshly opened modal reflects the latest
   // OAuth/install state, not a snapshot from before the user linked.
   useEffect(() => {
     qc.invalidateQueries({ queryKey: queryKeys.discord.channels })
-    qc.invalidateQueries({ queryKey: queryKeys.slack.workspaces })
   }, [qc])
 
   // Hydrate from a pending OAuth-flow stash, if any. Read-and-clear runs
@@ -82,15 +80,12 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   const [channels, setChannels] = useState<Channels>(() => {
     const base = defaultChannelsForProvider(me.data?.provider)
     if (initialStash?.channel === 'discord') base.discord = true
-    if (initialStash?.channel === 'slack') base.slack = true
     if (initialStash?.channel === 'email' || initialStash?.channel === 'google') {
       base.email = true
     }
     return base
   })
   const [discordChannelId, setDiscordChannelId] = useState<string | null>(null)
-  const [slackWorkspaceId, setSlackWorkspaceId] = useState<string | null>(null)
-  const [slackChannelId, setSlackChannelId] = useState<string | null>(null)
   const [validationError, setValidationError] = useState<string | undefined>()
   const [apiKey, setApiKey] = useState('')
 
@@ -106,8 +101,6 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
     setGrace('3')
     setChannels(defaultChannelsForProvider(me.data?.provider))
     setDiscordChannelId(null)
-    setSlackWorkspaceId(null)
-    setSlackChannelId(null)
     setValidationError(undefined)
     setApiKey('')
     create.reset()
@@ -141,7 +134,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
     setValidationError(undefined)
 
     const notifyChannels = (
-      ['email', 'discord', 'slack'] as const
+      ['email', 'discord'] as const
     ).filter((c) => channels[c])
 
     create.mutate(
@@ -151,8 +144,6 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
         grace_period: gracePeriod,
         notify_channels: notifyChannels,
         discord_channel_id: channels.discord ? discordChannelId : null,
-        slack_workspace_id: channels.slack ? slackWorkspaceId : null,
-        slack_channel_id: channels.slack ? slackChannelId : null,
       },
       {
         onSuccess: (data) => {
@@ -250,17 +241,6 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
               <DiscordPicker
                 channelId={discordChannelId}
                 onChange={setDiscordChannelId}
-                pendingMonitorName={name}
-              />
-            ) : null}
-            {channels.slack ? (
-              <SlackPicker
-                workspaceId={slackWorkspaceId}
-                channelId={slackChannelId}
-                onChange={({ workspaceId, channelId }) => {
-                  setSlackWorkspaceId(workspaceId)
-                  setSlackChannelId(channelId)
-                }}
                 pendingMonitorName={name}
               />
             ) : null}

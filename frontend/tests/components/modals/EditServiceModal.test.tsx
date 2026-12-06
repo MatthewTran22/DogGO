@@ -23,10 +23,6 @@ const monitor: Monitor = {
   notify_email: true,
   notify_discord: false,
   discord_channel_id: null,
-  notify_slack: false,
-  slack_channel_id: null,
-  slack_workspace_id: null,
-  slack_workspace_name: null,
 }
 
 function renderModal({
@@ -106,7 +102,6 @@ describe('EditServiceModal', () => {
     expect(graceInput.value).toBe('4')
     expect(getByRole('checkbox', { name: 'Email' })).toBeChecked()
     expect(getByRole('checkbox', { name: 'Discord' })).not.toBeChecked()
-    expect(getByRole('checkbox', { name: 'Slack' })).not.toBeChecked()
   })
 
   it('saves the unchanged service with the same values', async () => {
@@ -121,8 +116,6 @@ describe('EditServiceModal', () => {
       grace_period: 4,
       notify_channels: ['email'],
       discord_channel_id: null,
-      slack_workspace_id: null,
-      slack_channel_id: null,
     })
   })
 
@@ -143,16 +136,13 @@ describe('EditServiceModal', () => {
         grace_period: 7,
         notify_channels: [],
         discord_channel_id: null,
-        slack_workspace_id: null,
-        slack_channel_id: null,
       },
     ])
   })
 
-  it('keeps existing Discord and Slack targets when those channels stay on', async () => {
+  it('keeps the existing Discord target when Discord stays on', async () => {
     vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
-    vi.spyOn(endpoints, 'getSlackWorkspaces').mockResolvedValue([])
     const spy = vi.spyOn(endpoints, 'updateServer').mockResolvedValue(monitor)
     const { getByRole } = renderModal({
       service: {
@@ -160,77 +150,34 @@ describe('EditServiceModal', () => {
         notify_email: false,
         notify_discord: true,
         discord_channel_id: '111',
-        notify_slack: true,
-        slack_workspace_id: 'T1',
-        slack_channel_id: 'C0123456789',
       },
     })
     expect(getByRole('checkbox', { name: 'Email' })).not.toBeChecked()
     fireEvent.click(getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(spy).toHaveBeenCalled())
     expect(spy.mock.calls[0][1]).toMatchObject({
-      notify_channels: ['discord', 'slack'],
+      notify_channels: ['discord'],
       discord_channel_id: '111',
-      slack_workspace_id: 'T1',
-      slack_channel_id: 'C0123456789',
     })
   })
 
-  it('clears Discord and Slack targets when those channels are unchecked', async () => {
+  it('clears the Discord target when Discord is unchecked', async () => {
     vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
-    vi.spyOn(endpoints, 'getSlackWorkspaces').mockResolvedValue([])
     const spy = vi.spyOn(endpoints, 'updateServer').mockResolvedValue(monitor)
     const { getByRole } = renderModal({
       service: {
         ...monitor,
         notify_discord: true,
         discord_channel_id: '111',
-        notify_slack: true,
-        slack_workspace_id: 'T1',
-        slack_channel_id: 'C0123456789',
       },
     })
     fireEvent.click(getByRole('checkbox', { name: 'Discord' }))
-    fireEvent.click(getByRole('checkbox', { name: 'Slack' }))
     fireEvent.click(getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(spy).toHaveBeenCalled())
     expect(spy.mock.calls[0][1]).toMatchObject({
       notify_channels: ['email'],
       discord_channel_id: null,
-      slack_workspace_id: null,
-      slack_channel_id: null,
-    })
-  })
-
-  it('sends a newly picked Slack channel', async () => {
-    vi.spyOn(endpoints, 'getSlackWorkspaces').mockResolvedValue([
-      {
-        id: 'w',
-        team_id: 'T9',
-        team_name: 'Acme',
-        created_at: '2026-01-01T00:00:00Z',
-      },
-    ])
-    vi.spyOn(endpoints, 'getSlackChannels').mockResolvedValue({
-      installed: true,
-      channels: [{ id: 'C9999999999', name: 'pager' }],
-    })
-    const spy = vi.spyOn(endpoints, 'updateServer').mockResolvedValue(monitor)
-    const { getByRole, findByRole, getAllByRole } = renderModal()
-    fireEvent.click(getByRole('checkbox', { name: 'Slack' }))
-    await findByRole('option', { name: 'Acme' })
-    fireEvent.change(getAllByRole('combobox')[0], { target: { value: 'T9' } })
-    await findByRole('option', { name: '# pager' })
-    fireEvent.change(getAllByRole('combobox')[1], {
-      target: { value: 'C9999999999' },
-    })
-    fireEvent.click(getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(spy).toHaveBeenCalled())
-    expect(spy.mock.calls[0][1]).toMatchObject({
-      notify_channels: ['email', 'slack'],
-      slack_workspace_id: 'T9',
-      slack_channel_id: 'C9999999999',
     })
   })
 
@@ -391,12 +338,10 @@ describe('EditServiceModal', () => {
       ...monitor,
       notify_email: false,
       notify_discord: false,
-      notify_slack: false,
     }
 
     it.each([
       ['discord', 'Discord'],
-      ['slack', 'Slack'],
       ['email', 'Email'],
       ['google', 'Email'],
     ] as const)(
@@ -404,8 +349,7 @@ describe('EditServiceModal', () => {
       (channel, label) => {
         vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
         vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
-        vi.spyOn(endpoints, 'getSlackWorkspaces').mockResolvedValue([])
-        sessionStorage.setItem(
+            sessionStorage.setItem(
           PENDING_KEY,
           JSON.stringify({ add: false, editId: 'm1', name: 'web', channel }),
         )
@@ -431,10 +375,10 @@ describe('EditServiceModal', () => {
     it('ignores an add-flow stash', () => {
       sessionStorage.setItem(
         PENDING_KEY,
-        JSON.stringify({ add: true, editId: null, channel: 'slack' }),
+        JSON.stringify({ add: true, editId: null, channel: 'discord' }),
       )
       const { getByRole } = renderModal({ service: offService })
-      expect(getByRole('checkbox', { name: 'Slack' })).not.toBeChecked()
+      expect(getByRole('checkbox', { name: 'Discord' })).not.toBeChecked()
       expect(sessionStorage.getItem(PENDING_KEY)).not.toBeNull()
     })
   })

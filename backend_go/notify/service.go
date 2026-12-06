@@ -21,9 +21,6 @@ type AlertContext struct {
 	DiscordUserID    string // from user_providers (empty if user hasn't linked Discord)
 	DiscordChannelID string // from monitors (empty = DM mode)
 	NotifyDiscord    bool
-	NotifySlack      bool
-	SlackChannelID   string // from monitors
-	SlackBotToken    string // encrypted bot token from user_providers (per-workspace)
 
 	// ServiceMessage and ServiceStatus carry text the monitored service reported
 	// on its own heartbeat. Set only for custom alerts, and only one of the two
@@ -93,25 +90,6 @@ func (d discordChannel) Send(ctx context.Context, kind string, ac AlertContext) 
 func (d discordChannel) Enabled(ac AlertContext) bool { return ac.NotifyDiscord }
 func (d discordChannel) Name() string                 { return "discord" }
 
-// slackChannel adapts *SlackAlerter to channelAlerter.
-type slackChannel struct{ a *SlackAlerter }
-
-func (s slackChannel) Send(ctx context.Context, kind string, ac AlertContext) error {
-	switch kind {
-	case sqlc.AlertTypeDown:
-		return s.a.SendDownAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken)
-	case sqlc.AlertTypeRecovery:
-		return s.a.SendRecoveryAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken)
-	case sqlc.AlertTypeCustom:
-		return s.a.SendCustomAlert(ctx, ac.MonitorName, ac.SlackChannelID, ac.SlackBotToken, ac.ServiceStatus, ac.ServiceMessage)
-	case sqlc.AlertTypeMonitoringGap:
-		return s.a.send(ctx, ac.SlackChannelID, ac.SlackBotToken, gapMessage(ac.MonitorName))
-	}
-	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
-}
-func (s slackChannel) Enabled(ac AlertContext) bool { return ac.NotifySlack }
-func (s slackChannel) Name() string                 { return "slack" }
-
 // NotificationService dispatches alerts to all configured channels.
 type NotificationService struct {
 	alerters []channelAlerter
@@ -119,16 +97,13 @@ type NotificationService struct {
 
 // NewNotificationService creates a NotificationService with the given alerters.
 // Nil arguments are silently skipped.
-func NewNotificationService(smtp Alerter, discord *DiscordAlerter, slack *SlackAlerter) *NotificationService {
+func NewNotificationService(smtp Alerter, discord *DiscordAlerter) *NotificationService {
 	svc := &NotificationService{}
 	if smtp != nil {
 		svc.alerters = append(svc.alerters, smtpChannel{smtp})
 	}
 	if discord != nil {
 		svc.alerters = append(svc.alerters, discordChannel{discord})
-	}
-	if slack != nil {
-		svc.alerters = append(svc.alerters, slackChannel{slack})
 	}
 	return svc
 }
@@ -145,7 +120,7 @@ func (s *NotificationService) Send(ctx context.Context, kind string, ac AlertCon
 		for _, channel := range []struct {
 			name    string
 			enabled bool
-		}{{"email", ac.NotifyEmail}, {"discord", ac.NotifyDiscord}, {"slack", ac.NotifySlack}} {
+		}{{"email", ac.NotifyEmail}, {"discord", ac.NotifyDiscord}} {
 			if channel.enabled && !completed[channel.name] {
 				log.Printf("MOCK ALERT channel=%s type=%s monitor=%q status=%q message=%q (no external delivery)", channel.name, kind, ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage)
 				succeeded = append(succeeded, channel.name)

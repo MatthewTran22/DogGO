@@ -181,7 +181,7 @@ func (d *DiscordAlerter) SendRecoveryAlert(ctx context.Context, monitorName, dis
 // It deliberately does not claim the monitor is down — heartbeats are still
 // arriving; the service is reporting a problem the dead-man's-switch cannot
 // see. No @here: the text is service-reported, so nothing in the message may
-// ping. The header (bold markdown) is Discord-specific; the body underneath is shared with Slack/SMTP via customAlertBody.
+// ping. The header (bold markdown) is Discord-specific; the body underneath is shared with SMTP via customAlertBody.
 func (d *DiscordAlerter) SendCustomAlert(ctx context.Context, monitorName, discordUserID, channelID, status, message string) error {
 	header := fmt.Sprintf("**dogGO Notice: %s reported an issue**\n\n", monitorName)
 	content := header + customAlertBody(monitorName, status, message, "\n\n")

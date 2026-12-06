@@ -18,8 +18,6 @@
   /* Destructive actions (Delete). Not --accent: orange means Down. */
   --danger: #f44;
   --accent-discord: #5865f2;
-  --accent-slack: #4a154b;
-  --accent-slack-hover: #611f69;
 
   --space-xs: 4px;
   --space-sm: 8px;

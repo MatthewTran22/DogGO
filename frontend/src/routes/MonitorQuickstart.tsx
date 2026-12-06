@@ -53,8 +53,7 @@ function MonitorQuickstart() {
             <tr>
               <th scope="row">Notification Channels</th>
               <td>
-                Where alerts go: Email, Discord (a channel you pick) or Slack (a workspace channel).
-                Choose one or more.
+                Where alerts go: Email, Discord (a channel you pick) or both.
               </td>
             </tr>
           </tbody>

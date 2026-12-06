@@ -249,7 +249,7 @@ func TestDispatchAlert_PartialFailure_MergesExistingChannels(t *testing.T) {
 	q := newMockAlertQuerier()
 	n := newMockNotifier()
 	n.sendFn[sqlc.AlertTypeDown] = func(_ context.Context, _ notify.AlertContext, _ map[string]bool) ([]string, error) {
-		return []string{"discord"}, errors.New("slack: API error")
+		return []string{"discord"}, errors.New("send failed")
 	}
 	alert := makeAlert("down", 1, 3)
 	alert.ChannelsCompleted = "email" // email already succeeded on first attempt
@@ -418,8 +418,8 @@ func TestParseChannelsCompleted(t *testing.T) {
 		},
 		{
 			name:     "multiple channels",
-			input:    "email,discord,slack",
-			expected: map[string]bool{"email": true, "discord": true, "slack": true},
+			input:    "email,discord",
+			expected: map[string]bool{"email": true, "discord": true},
 		},
 		{
 			name:     "trailing comma ignored",
@@ -471,10 +471,10 @@ func TestMergeChannelsCompleted(t *testing.T) {
 			expected:  "email,discord",
 		},
 		{
-			name:      "non-empty existing multiple succeeded",
-			existing:  "email",
-			succeeded: []string{"discord", "slack"},
-			expected:  "email,discord,slack",
+			name:      "empty existing, multiple succeeded",
+			existing:  "",
+			succeeded: []string{"email", "discord"},
+			expected:  "email,discord",
 		},
 	}
 
@@ -642,7 +642,6 @@ func TestDispatchAlert_AlertContextFromNotificationInfo(t *testing.T) {
 			NotifyDiscord:    true,
 			DiscordChannelID: pgtype.Text{String: "123456789", Valid: true},
 			DiscordUserID:    pgtype.Text{String: "987654321", Valid: true},
-			NotifySlack:      false,
 		}, nil
 	}
 
@@ -662,7 +661,6 @@ func TestDispatchAlert_AlertContextFromNotificationInfo(t *testing.T) {
 	assert.True(t, capturedAC.NotifyDiscord)
 	assert.Equal(t, "123456789", capturedAC.DiscordChannelID)
 	assert.Equal(t, "987654321", capturedAC.DiscordUserID)
-	assert.False(t, capturedAC.NotifySlack)
 }
 
 func TestAlertContext(t *testing.T) {
@@ -674,9 +672,6 @@ func TestAlertContext(t *testing.T) {
 			NotifyDiscord:    true,
 			DiscordChannelID: pgtype.Text{String: "123456789012345678", Valid: true},
 			DiscordUserID:    pgtype.Text{String: "987654321098765432", Valid: true},
-			NotifySlack:      true,
-			SlackChannelID:   pgtype.Text{String: "C01234ABCDE", Valid: true},
-			SlackBotToken:    pgtype.Text{String: "encrypted-token", Valid: true},
 		}
 		alert := makeCustomAlert("pool exhausted", "degraded")
 
@@ -687,9 +682,6 @@ func TestAlertContext(t *testing.T) {
 			NotifyDiscord:    true,
 			DiscordChannelID: "123456789012345678",
 			DiscordUserID:    "987654321098765432",
-			NotifySlack:      true,
-			SlackChannelID:   "C01234ABCDE",
-			SlackBotToken:    "encrypted-token",
 			ServiceMessage:   "pool exhausted",
 			ServiceStatus:    "degraded",
 		}, alertContext(info, alert))

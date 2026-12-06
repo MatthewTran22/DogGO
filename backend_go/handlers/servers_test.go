@@ -234,12 +234,8 @@ func TestCreate_ValidationErrors(t *testing.T) {
 		{"invalid discord channel id (letters)", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, DiscordChannelID: ptr("abc")}, "discord_channel_id must be a valid snowflake ID"},
 		{"invalid discord channel id (too short)", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, DiscordChannelID: ptr("12345")}, "discord_channel_id must be a valid snowflake ID"},
 		{"invalid discord channel id (path traversal)", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, DiscordChannelID: ptr("../users/@me")}, "discord_channel_id must be a valid snowflake ID"},
-		{"invalid slack channel id (lowercase)", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, SlackChannelID: ptr("c01234abcde")}, "slack_channel_id must be a valid Slack channel ID"},
-		{"invalid slack channel id (too short)", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, SlackChannelID: ptr("C0123")}, "slack_channel_id must be a valid Slack channel ID"},
-		{"invalid slack workspace id (lowercase)", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, SlackWorkspaceID: ptr("t12345")}, "slack_workspace_id must be a valid Slack workspace ID"},
-		{"invalid slack workspace id (too long)", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, SlackWorkspaceID: ptr("T123456789012345678901")}, "slack_workspace_id must be a valid Slack workspace ID"},
-		{"slack enabled without workspace", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, NotifyChannels: []string{"slack"}, SlackChannelID: ptr("C012345ABCD")}, "slack_workspace_id is required when Slack notifications are enabled"},
-		{"slack enabled without channel", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, NotifyChannels: []string{"slack"}, SlackWorkspaceID: ptr("T12345")}, "slack_channel_id is required when Slack notifications are enabled"},
+		{"slack is no longer a channel", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, NotifyChannels: []string{"email", "slack"}}, `unknown notification channel "slack" (use email or discord)`},
+		{"unknown channel", serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, NotifyChannels: []string{"sms"}}, `unknown notification channel "sms"`},
 	}
 
 	h := &ServerHandler{Queries: &mockQuerier{checkMonitorLimitFn: unlimitedUser(0)}}
@@ -1007,31 +1003,28 @@ func TestUpdate_HugeBody_Rejected(t *testing.T) {
 
 func TestCreate_NotifyEmail_FromChannels(t *testing.T) {
 	tests := []struct {
-		name      string
-		channels  []string
-		wantEmail bool
-		wantSlack bool
+		name        string
+		channels    []string
+		wantEmail   bool
+		wantDiscord bool
 	}{
 		{"email in channels", []string{"email"}, true, false},
-		{"email and discord", []string{"email", "discord"}, true, false},
-		{"discord only", []string{"discord"}, false, false},
+		{"email and discord", []string{"email", "discord"}, true, true},
+		{"discord only", []string{"discord"}, false, true},
 		{"nil channels defaults to email", nil, true, false},
-		{"slack only", []string{"slack"}, false, true},
-		{"email and slack", []string{"email", "slack"}, true, true},
-		{"all three", []string{"email", "discord", "slack"}, true, true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			want := sampleMonitor(testUserID)
 			want.NotifyEmail = tt.wantEmail
-			want.NotifySlack = tt.wantSlack
+			want.NotifyDiscord = tt.wantDiscord
 
 			mock := &mockQuerier{
 				checkMonitorLimitFn: unlimitedUser(0),
 				createMonitorFn: func(_ context.Context, arg sqlc.CreateMonitorParams) (sqlc.MonitorsLive, error) {
 					assert.Equal(t, tt.wantEmail, arg.NotifyEmail)
-					assert.Equal(t, tt.wantSlack, arg.NotifySlack)
+					assert.Equal(t, tt.wantDiscord, arg.NotifyDiscord)
 					return want, nil
 				},
 			}
@@ -1042,11 +1035,6 @@ func TestCreate_NotifyEmail_FromChannels(t *testing.T) {
 				IntervalSec:    60,
 				GracePeriod:    3,
 				NotifyChannels: tt.channels,
-			}
-			// Slack validation requires workspace + channel when enabled.
-			if tt.wantSlack {
-				body.SlackWorkspaceID = ptr("T12345")
-				body.SlackChannelID = ptr("C012345ABCD")
 			}
 			req := authReq(http.MethodPost, "/api/servers", body)
 			rec := serve(h.Create, req)
@@ -1214,14 +1202,13 @@ func TestList_ReturnsNotifyEmail(t *testing.T) {
 	assert.True(t, got.Servers[0].NotifyEmail)
 }
 
-// --- Workspace name in list response ---
+// --- Removed Slack fields ---
 
-func TestList_ReturnsSlackWorkspaceName(t *testing.T) {
+func TestList_OmitsSlackFields(t *testing.T) {
 	row := sampleListRow(testUserID, 1)
+	// A monitor saved while Slack existed still has the columns set.
 	row.MonitorsLive.NotifySlack = true
 	row.MonitorsLive.SlackChannelID = pgtype.Text{String: "C0123456789", Valid: true}
-	row.MonitorsLive.SlackWorkspaceID = pgtype.Text{String: "T12345", Valid: true}
-	row.SlackWorkspaceName = pgtype.Text{String: "My Workspace", Valid: true}
 
 	mock := &mockQuerier{
 		listFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
@@ -1230,40 +1217,10 @@ func TestList_ReturnsSlackWorkspaceName(t *testing.T) {
 	}
 	h := &ServerHandler{Queries: mock}
 
-	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := serve(h.List, req)
+	rec := serve(h.List, authReq(http.MethodGet, "/api/servers", nil))
 
 	assert.Equal(t, http.StatusOK, rec.Code)
-
-	var got listResponse
-	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
-	require.Len(t, got.Servers, 1)
-	require.NotNil(t, got.Servers[0].SlackWorkspaceName)
-	assert.Equal(t, "My Workspace", *got.Servers[0].SlackWorkspaceName)
-	require.NotNil(t, got.Servers[0].SlackWorkspaceID)
-	assert.Equal(t, "T12345", *got.Servers[0].SlackWorkspaceID)
-}
-
-func TestList_OmitsEmptyWorkspaceName(t *testing.T) {
-	row := sampleListRow(testUserID, 1)
-	// No workspace set — SlackWorkspaceName should be nil/omitted.
-
-	mock := &mockQuerier{
-		listFn: func(_ context.Context, _ sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error) {
-			return []sqlc.ListMonitorsByUserIDRow{row}, nil
-		},
-	}
-	h := &ServerHandler{Queries: mock}
-
-	req := authReq(http.MethodGet, "/api/servers", nil)
-	rec := serve(h.List, req)
-
-	assert.Equal(t, http.StatusOK, rec.Code)
-
-	var got listResponse
-	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
-	require.Len(t, got.Servers, 1)
-	assert.Nil(t, got.Servers[0].SlackWorkspaceName)
+	assert.NotContains(t, rec.Body.String(), "slack")
 }
 
 // --- ILIKE escaping tests ---

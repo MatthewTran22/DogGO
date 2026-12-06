@@ -55,18 +55,6 @@ describe('useOAuthReturn', () => {
     })
   })
 
-  it('invalidates providers + me + slack.workspaces on ?linked=slack', async () => {
-    const { invalidate } = setup('/auth/return?linked=slack')
-
-    await waitFor(() => {
-      expect(invalidate).toHaveBeenCalledWith({
-        queryKey: queryKeys.slack.workspaces,
-      })
-    })
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.providers })
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.me })
-  })
-
   it('does not invalidate channel caches for non-channel providers', async () => {
     const { invalidate } = setup('/auth/return?linked=google')
 
@@ -77,9 +65,6 @@ describe('useOAuthReturn', () => {
     })
     expect(invalidate).not.toHaveBeenCalledWith({
       queryKey: queryKeys.discord.channels,
-    })
-    expect(invalidate).not.toHaveBeenCalledWith({
-      queryKey: queryKeys.slack.workspaces,
     })
   })
 

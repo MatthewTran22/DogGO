@@ -51,7 +51,7 @@ notes: |-
   and open http://localhost, then choose Open local demo. Only Docker Compose v2
   is required; Go, Node, and OAuth credentials are not needed.
   In mock mode, OAuth sign-in/account linking and third-party messages
-  (email, Slack, and Discord) are disabled. Sign-in uses a local demo account,
+  (email and Discord) are disabled. Sign-in uses a local demo account,
   and alerts are written only to alertworker logs. To test OAuth and third-party
   messages, create an account at https://doggo.ink and use the hosted service.
   Monitoring, PostgreSQL, Redis, heartbeats, event history and workers are real,
@@ -77,7 +77,7 @@ notes: |-
   Editing, deletion, key rotation, public visibility and /docs use the normal UI
   and APIs. Keys are shown only on creation or rotation. Google is the demo
   account's internal provider label; no Google sign-in occurs. External account
-  linking and Slack/Discord discovery are disabled. Use Email for the demo.
+  linking and Discord discovery are disabled. Use Email for the demo.
   Alerts pass through the real queue and worker; the existing dispatch loop
   writes logs and records completion without contacting providers.
 
@@ -102,7 +102,7 @@ notes: |-
   local connection differs, export DATABASE_URL pointing to a disposable test
   database before running the command; never use app or production data.
   The command also supplies the dummy SESSION_SECRET=test value.
-  Automated tests need no real OAuth, Slack, Discord, or SMTP credentials,
+  Automated tests need no real OAuth, Discord, or SMTP credentials,
   and no Redis service. Frontend tests need no credentials or running backend.
   Run the opt-in mock API suite from backend_go/ with:
   MOCK_MODE=true go test -race -run TestMock .

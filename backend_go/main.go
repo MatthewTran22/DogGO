@@ -76,13 +76,6 @@ func main() {
 		log.Println("Discord client configured")
 	}
 
-	var slackClient *notify.SlackClient
-	if slackID := os.Getenv("SLACK_CLIENT_ID"); slackID != "" && !mockmode.Enabled() {
-		slackHTTP := notify.NewSlackHTTP()
-		slackClient = notify.NewSlackClient(slackHTTP)
-		log.Println("Slack client configured")
-	}
-
 	hb := &handlers.HeartbeatHandler{
 		Queries: queries,
 		Pool:    pool,
@@ -142,19 +135,6 @@ func main() {
 	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))
 	mux.HandleFunc("GET /api/user/providers", auth.RequireUser(providers.List))
 	mux.HandleFunc("DELETE /api/user/providers/{provider}", auth.RequireUser(providers.Unlink))
-
-	slack := &handlers.SlackHandler{
-		Client:       slackClient,
-		Queries:      queries,
-		ClientID:     os.Getenv("SLACK_CLIENT_ID"),
-		ClientSecret: os.Getenv("SLACK_CLIENT_SECRET"),
-		CallbackURL:  os.Getenv("SLACK_CALLBACK_URL"),
-	}
-	mux.HandleFunc("GET /api/slack/install", auth.RequireUser(slack.Install))
-	mux.HandleFunc("GET /api/slack/callback", auth.RequireUser(slack.Callback))
-	mux.HandleFunc("GET /api/slack/channels", auth.RequireUser(slack.ListChannels))
-	mux.HandleFunc("GET /api/slack/workspaces", auth.RequireUser(slack.ListWorkspaces))
-	mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", auth.RequireUser(slack.Uninstall))
 
 	// Auth routes
 	login := callbackHandler(pool, discord, &pgUserStore{pool: pool})
@@ -500,7 +480,7 @@ func registerMockRoutes(mux *http.ServeMux, login http.HandlerFunc) {
 
 func mockExternalAuthDisabled(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (strings.HasPrefix(r.URL.Path, "/auth/") && !strings.HasSuffix(r.URL.Path, "/logout")) || strings.HasPrefix(r.URL.Path, "/api/slack/") || strings.HasPrefix(r.URL.Path, "/api/discord/") || (r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/user/providers/")) {
+		if (strings.HasPrefix(r.URL.Path, "/auth/") && !strings.HasSuffix(r.URL.Path, "/logout")) || strings.HasPrefix(r.URL.Path, "/api/discord/") || (r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/user/providers/")) {
 			http.Error(w, "External account connections are disabled in mock mode; use email alerts to see delivery in the local alertworker logs.", http.StatusServiceUnavailable)
 			return
 		}
@@ -515,9 +495,6 @@ func configHandler(w http.ResponseWriter, _ *http.Request) {
 	}
 	if id := os.Getenv("DISCORD_CLIENT_ID"); id != "" {
 		cfg["discord_client_id"] = id
-	}
-	if id := os.Getenv("SLACK_CLIENT_ID"); id != "" {
-		cfg["slack_client_id"] = id
 	}
 	handlers.WriteJSON(w, http.StatusOK, cfg)
 }

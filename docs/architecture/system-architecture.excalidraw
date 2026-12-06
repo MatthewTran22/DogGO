@@ -2524,11 +2524,11 @@
       "locked": false,
       "fontSize": 21,
       "fontFamily": 2,
-      "text": "Email · Discord · Slack\nDown · recovery · custom alerts",
+      "text": "Email · Discord\nDown · recovery · custom alerts",
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Email · Discord · Slack\nDown · recovery · custom alerts",
+      "originalText": "Email · Discord\nDown · recovery · custom alerts",
       "autoResize": false,
       "lineHeight": 1.35
     },

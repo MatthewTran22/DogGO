@@ -65,7 +65,7 @@ func main() {
 func buildNotifier() *notify.NotificationService {
 	if mockmode.Enabled() {
 		log.Println("MOCK MODE: alerts are logged locally; no external notifications will be sent")
-		return notify.NewNotificationService(nil, nil, nil)
+		return notify.NewNotificationService(nil, nil)
 	}
 	var smtpAlerter notify.Alerter
 	if host := os.Getenv("SMTP_HOST"); host != "" {
@@ -100,14 +100,7 @@ func buildNotifier() *notify.NotificationService {
 		log.Println("alertworker: Discord alerter configured")
 	}
 
-	var slackAlerter *notify.SlackAlerter
-	if os.Getenv("SLACK_CLIENT_ID") != "" {
-		slackHTTP := notify.NewSlackHTTP()
-		slackAlerter = notify.NewSlackAlerter(slackHTTP)
-		log.Println("alertworker: Slack alerter configured")
-	}
-
-	return notify.NewNotificationService(smtpAlerter, discordAlerter, slackAlerter)
+	return notify.NewNotificationService(smtpAlerter, discordAlerter)
 }
 
 func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier, batchSize int32) {
@@ -150,9 +143,6 @@ func alertContext(info sqlc.GetUserNotificationInfoRow, alert sqlc.AlertQueue) n
 		DiscordUserID:    info.DiscordUserID.String,
 		DiscordChannelID: info.DiscordChannelID.String,
 		NotifyDiscord:    info.NotifyDiscord,
-		NotifySlack:      info.NotifySlack,
-		SlackChannelID:   info.SlackChannelID.String,
-		SlackBotToken:    info.SlackBotToken.String,
 		ServiceMessage:   alert.ServiceMessage.String,
 		ServiceStatus:    alert.ServiceStatus.String,
 	}
@@ -233,7 +223,7 @@ func mergeChannelsCompleted(existing string, succeeded []string) string {
 }
 
 // sanitizeErrorDetail returns a truncated error string safe for DB storage.
-// External API errors (Discord, Slack, SMTP) may contain response bodies
+// External API errors (Discord, SMTP) may contain response bodies
 // with internal URLs or tokens — cap to 256 chars to limit exposure.
 func sanitizeErrorDetail(err error) string {
 	s := err.Error()

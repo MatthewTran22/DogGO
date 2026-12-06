@@ -72,7 +72,7 @@ func (s *SMTPAlerter) SendRecoveryAlert(ctx context.Context, monitorName, toEmai
 // endings are normalised by textproto's dot-writer inside net/smtp.
 //
 // The Subject is SMTP-specific (no shared header across channels here); the
-// body underneath is shared with Discord/Slack via customAlertBody, with a
+// body underneath is shared with Discord via customAlertBody, with a
 // trailing CRLF appended to match this alerter's other bodies.
 func (s *SMTPAlerter) SendCustomAlert(ctx context.Context, monitorName, toEmail, status, message string) error {
 	return s.send(ctx, toEmail,

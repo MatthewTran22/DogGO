@@ -4,7 +4,6 @@ import styles from './ChannelCheckboxes.module.css'
 type Channels = {
   email: boolean
   discord: boolean
-  slack: boolean
 }
 
 type Props = {
@@ -40,15 +39,6 @@ function ChannelCheckboxes({ value, onChange, idPrefix }: Props) {
             onChange={toggle('discord')}
           />
           Discord
-        </label>
-        <label className={styles.option}>
-          <input
-            id={`${idPrefix}-ch-slack`}
-            type="checkbox"
-            checked={value.slack}
-            onChange={toggle('slack')}
-          />
-          Slack
         </label>
       </div>
     </>

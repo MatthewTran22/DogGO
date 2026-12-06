@@ -21,7 +21,6 @@ var notifierEnvVars = []string{
 	"MOCK_MODE",
 	"SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM",
 	"DISCORD_BOT_TOKEN",
-	"SLACK_CLIENT_ID",
 }
 
 // clearNotifierEnv blanks every env var buildNotifier reads.
@@ -60,8 +59,8 @@ func configuredChannels(t *testing.T, svc *notify.NotificationService) []string 
 	t.Helper()
 	require.NotNil(t, svc)
 	buf := captureLogOutput(t)
-	all := map[string]bool{"email": true, "discord": true, "slack": true}
-	ac := notify.AlertContext{MonitorName: "m", NotifyEmail: true, NotifyDiscord: true, NotifySlack: true}
+	all := map[string]bool{"email": true, "discord": true}
+	ac := notify.AlertContext{MonitorName: "m", NotifyEmail: true, NotifyDiscord: true}
 	succeeded, err := svc.Send(context.Background(), sqlc.AlertTypeDown, ac, all)
 	require.NoError(t, err)
 	require.Empty(t, succeeded)
@@ -98,20 +97,13 @@ func TestBuildNotifier_Channels(t *testing.T) {
 			wantLog: []string{"Discord alerter configured"},
 		},
 		{
-			name:    "slack only",
-			env:     func(t *testing.T) { t.Setenv("SLACK_CLIENT_ID", "client-id") },
-			want:    []string{"slack"},
-			wantLog: []string{"Slack alerter configured"},
-		},
-		{
 			name: "all channels",
 			env: func(t *testing.T) {
 				setFullSMTP(t)
 				t.Setenv("DISCORD_BOT_TOKEN", "bot-token")
-				t.Setenv("SLACK_CLIENT_ID", "client-id")
 			},
-			want:    []string{"email", "discord", "slack"},
-			wantLog: []string{"SMTP alerter configured", "Discord alerter configured", "Slack alerter configured"},
+			want:    []string{"email", "discord"},
+			wantLog: []string{"SMTP alerter configured", "Discord alerter configured"},
 		},
 		{
 			name: "smtp vars without SMTP_HOST are ignored",
@@ -151,7 +143,6 @@ func TestBuildNotifier_MockModeConfiguresNoRealChannels(t *testing.T) {
 	clearNotifierEnv(t)
 	setFullSMTP(t)
 	t.Setenv("DISCORD_BOT_TOKEN", "bot-token")
-	t.Setenv("SLACK_CLIENT_ID", "client-id")
 	t.Setenv("MOCK_MODE", "true")
 
 	buf := captureLogOutput(t)
@@ -162,10 +153,10 @@ func TestBuildNotifier_MockModeConfiguresNoRealChannels(t *testing.T) {
 
 	// In mock mode dispatch logs and reports every enabled channel as sent.
 	succeeded, err := svc.Send(context.Background(), sqlc.AlertTypeDown, notify.AlertContext{
-		MonitorName: "m", NotifyEmail: true, NotifySlack: true,
+		MonitorName: "m", NotifyEmail: true, NotifyDiscord: true,
 	}, nil)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"email", "slack"}, succeeded)
+	assert.Equal(t, []string{"email", "discord"}, succeeded)
 
 	// With mock mode turned off, the service built in mock mode holds no
 	// real alerters, despite every provider being configured.

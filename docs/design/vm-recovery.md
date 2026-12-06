@@ -26,7 +26,7 @@ Heartbeats used to take the gate as well, until load tests showed it was most of
 
 ## Notifications and unresolved policy
 
-Send one `monitoring_gap` notice per affected monitor per detected gap using existing configured email, Discord, and Slack channels. Its wording reports missing coverage and does not claim service failure. Existing real down/recovery jobs survive; dequeue waits until reconciliation commits. No synthetic down/recovery jobs are created for uncertain monitors, so none need to be discarded during restart.
+Send one `monitoring_gap` notice per affected monitor per detected gap using existing configured email and Discord channels. Its wording reports missing coverage and does not claim service failure. Existing real down/recovery jobs survive; dequeue waits until reconciliation commits. No synthetic down/recovery jobs are created for uncertain monitors, so none need to be discarded during restart.
 
 After the bounded exponential backoff budget is exhausted, heartbeat clients are expected to send one fresh request every 10 minutes until a request succeeds, then resume their normal schedule. Honor a longer `Retry-After` delay and do not replay old heartbeats.
 

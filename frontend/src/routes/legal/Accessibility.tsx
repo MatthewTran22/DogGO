@@ -49,7 +49,7 @@ function Accessibility() {
           with Tab, but don’t support arrow-key navigation between items.
         </li>
         <li>
-          Sign-in pages from Google, GitHub and Discord, and alerts delivered in Discord, Slack or
+          Sign-in pages from Google, GitHub and Discord, and alerts delivered in Discord or
           email, are run by those services and outside our control.
         </li>
       </ul>

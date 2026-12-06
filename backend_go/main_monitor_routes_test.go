@@ -105,7 +105,7 @@ func TestMockMode(t *testing.T) {
 	}
 	t.Run("BlocksExternalConnections", func(t *testing.T) {
 		h := mockExternalAuthDisabled(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
-		for _, path := range []string{"/auth/google", "/auth/google/callback", "/api/slack/install", "/api/slack/channels", "/api/discord/channels", "/api/user/providers/google"} {
+		for _, path := range []string{"/auth/google", "/auth/google/callback", "/api/discord/channels", "/api/user/providers/google"} {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest("DELETE", path, nil))
 			if w.Code != 503 {

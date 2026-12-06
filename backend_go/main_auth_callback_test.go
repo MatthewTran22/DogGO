@@ -313,7 +313,7 @@ func TestStoreOAuthTokens(t *testing.T) {
 	setupAuthEnv(t, false)
 	ctx := context.Background()
 	user := createUser(t, pool, "tokens@example.test", "")
-	for _, p := range []string{"github", "google", "discord", "slack"} {
+	for _, p := range []string{"github", "google", "discord", "gitlab"} {
 		linkProvider(t, pool, user.ID, p, p+"-id")
 	}
 	discord := &handlers.DiscordHandler{Queries: sqlc.New(pool)}
@@ -321,13 +321,13 @@ func TestStoreOAuthTokens(t *testing.T) {
 	storeOAuthTokens(ctx, pool, discord, user.ID, goth.User{Provider: "github", AccessToken: "gh-tok"})
 	storeOAuthTokens(ctx, pool, discord, user.ID, goth.User{Provider: "google", AccessToken: "g-tok"})
 	storeOAuthTokens(ctx, pool, discord, user.ID, goth.User{Provider: "discord", AccessToken: "d-tok", RefreshToken: "d-ref"})
-	storeOAuthTokens(ctx, pool, discord, user.ID, goth.User{Provider: "slack", AccessToken: "s-tok"})
+	storeOAuthTokens(ctx, pool, discord, user.ID, goth.User{Provider: "gitlab", AccessToken: "gl-tok"})
 
 	for provider, want := range map[string][2]string{
 		"github":  {"gh-tok", ""},
 		"google":  {"g-tok", ""},
 		"discord": {"d-tok", "d-ref"},
-		"slack":   {"", ""}, // providers without a token use are ignored
+		"gitlab":  {"", ""}, // providers without a token use are ignored
 	} {
 		access, refresh := storedToken(t, pool, user.ID, provider)
 		assert.Equal(t, want[0], access, provider)

@@ -28,7 +28,7 @@ type PendingStash = {
   add?: boolean
   editId?: string | null
   name?: string
-  channel?: 'email' | 'discord' | 'slack' | 'google'
+  channel?: 'email' | 'discord' | 'google'
 }
 
 type SortValue = 'created' | 'name' | 'status'

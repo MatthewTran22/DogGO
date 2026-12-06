@@ -55,10 +55,6 @@ export type Monitor = {
   notify_email: boolean
   notify_discord: boolean
   discord_channel_id: string | null
-  notify_slack: boolean
-  slack_channel_id: string | null
-  slack_workspace_id: string | null
-  slack_workspace_name?: string | null
 }
 
 // POST /api/servers returns the explicit monitor response plus api_key.
@@ -81,8 +77,6 @@ export type ServerRequest = {
   grace_period: number
   notify_channels: string[]
   discord_channel_id?: string | null
-  slack_channel_id?: string | null
-  slack_workspace_id?: string | null
 }
 
 // POST /api/servers/{id}/rotate
@@ -137,7 +131,6 @@ export type SessionUser = {
 export type AppConfig = {
   mock_mode?: 'true'
   discord_client_id?: string
-  slack_client_id?: string
 }
 
 // GET /api/user, PUT /api/user
@@ -170,23 +163,4 @@ export type DiscordChannel = {
 export type DiscordGuildChannels = {
   guild: DiscordGuild
   channels: DiscordChannel[]
-}
-
-// GET /api/slack/workspaces
-export type SlackWorkspace = {
-  id: string
-  team_id: string
-  team_name: string
-  created_at: string
-}
-
-// GET /api/slack/channels?workspace_id=...
-export type SlackChannel = {
-  id: string
-  name: string
-}
-
-export type SlackChannelsResponse = {
-  installed: boolean
-  channels: SlackChannel[]
 }

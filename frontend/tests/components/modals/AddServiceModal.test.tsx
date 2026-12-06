@@ -27,10 +27,6 @@ const created: MonitorWithKey = {
   notify_email: true,
   notify_discord: false,
   discord_channel_id: null,
-  notify_slack: false,
-  slack_channel_id: null,
-  slack_workspace_id: null,
-  slack_workspace_name: null,
   api_key: 'secret-key-abc',
 }
 
@@ -122,9 +118,9 @@ describe('AddServiceModal', () => {
   })
 
   it.each([
-    ['google', { email: true, discord: false, slack: false }],
-    ['discord', { email: false, discord: true, slack: false }],
-    ['github', { email: false, discord: false, slack: false }],
+    ['google', { email: true, discord: false }],
+    ['discord', { email: false, discord: true }],
+    ['github', { email: false, discord: false }],
   ] as const)(
     'pre-checks the channel matching the %s sign-in provider',
     (provider, expected) => {
@@ -136,7 +132,6 @@ describe('AddServiceModal', () => {
       expect({
         email: check('Email'),
         discord: check('Discord'),
-        slack: check('Slack'),
       }).toEqual(expected)
     },
   )
@@ -233,8 +228,6 @@ describe('AddServiceModal', () => {
       grace_period: 2,
       notify_channels: ['email'],
       discord_channel_id: null,
-      slack_workspace_id: null,
-      slack_channel_id: null,
     })
 
     expect(await findByText('secret-key-abc')).toBeInTheDocument()
@@ -378,14 +371,12 @@ describe('AddServiceModal', () => {
   describe('resuming after an OAuth redirect', () => {
     it.each([
       ['discord', 'Discord'],
-      ['slack', 'Slack'],
       ['email', 'Email'],
       ['google', 'Email'],
     ] as const)(
       'restores the name and checks %s from the stash',
       (channel, label) => {
         vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
-        vi.spyOn(endpoints, 'getSlackWorkspaces').mockResolvedValue([])
         vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
         sessionStorage.setItem(
           PENDING_KEY,
@@ -434,8 +425,6 @@ describe('AddServiceModal', () => {
       expect(spy.mock.calls[0][0]).toMatchObject({
         notify_channels: ['discord'],
         discord_channel_id: 'c1',
-        slack_workspace_id: null,
-        slack_channel_id: null,
       })
     })
 
@@ -465,71 +454,22 @@ describe('AddServiceModal', () => {
     })
   })
 
-  describe('slack channel', () => {
-    beforeEach(() => {
-      vi.spyOn(endpoints, 'getSlackWorkspaces').mockResolvedValue([
-        {
-          id: 'w-row',
-          team_id: 'T123',
-          team_name: 'Acme',
-          created_at: '2026-01-01T00:00:00Z',
-        },
-      ])
-      vi.spyOn(endpoints, 'getSlackChannels').mockResolvedValue({
-        installed: true,
-        channels: [{ id: 'C0123456789', name: 'ops' }],
-      })
+  it('sends every checked channel in a stable order', async () => {
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
+    const spy = vi
+      .spyOn(endpoints, 'createServer')
+      .mockResolvedValue(created)
+    const { getByRole, nameInput } = renderModal({
+      provider: 'google',
+      linked: ['google'],
     })
+    fireEvent.change(nameInput, { target: { value: 'api' } })
+    fireEvent.click(getByRole('checkbox', { name: 'Discord' }))
+    fireEvent.click(getByRole('button', { name: 'Create' }))
 
-    it('sends the picked Slack workspace and channel', async () => {
-      const spy = vi
-        .spyOn(endpoints, 'createServer')
-        .mockResolvedValue(created)
-      const { getByRole, findByRole, getAllByRole, nameInput } = renderModal()
-      fireEvent.change(nameInput, { target: { value: 'api' } })
-      fireEvent.click(getByRole('checkbox', { name: 'Slack' }))
-
-      await findByRole('option', { name: 'Acme' })
-      fireEvent.change(getAllByRole('combobox')[0], {
-        target: { value: 'T123' },
-      })
-      await findByRole('option', { name: '# ops' })
-      fireEvent.change(getAllByRole('combobox')[1], {
-        target: { value: 'C0123456789' },
-      })
-      fireEvent.click(getByRole('button', { name: 'Create' }))
-
-      await waitFor(() => expect(spy).toHaveBeenCalled())
-      expect(spy.mock.calls[0][0]).toMatchObject({
-        notify_channels: ['slack'],
-        discord_channel_id: null,
-        slack_workspace_id: 'T123',
-        slack_channel_id: 'C0123456789',
-      })
-    })
-
-    it('sends every checked channel in a stable order', async () => {
-      vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
-      vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
-      const spy = vi
-        .spyOn(endpoints, 'createServer')
-        .mockResolvedValue(created)
-      const { getByRole, nameInput } = renderModal({
-        provider: 'google',
-        linked: ['google'],
-      })
-      fireEvent.change(nameInput, { target: { value: 'api' } })
-      fireEvent.click(getByRole('checkbox', { name: 'Slack' }))
-      fireEvent.click(getByRole('checkbox', { name: 'Discord' }))
-      fireEvent.click(getByRole('button', { name: 'Create' }))
-
-      await waitFor(() => expect(spy).toHaveBeenCalled())
-      expect(spy.mock.calls[0][0].notify_channels).toEqual([
-        'email',
-        'discord',
-        'slack',
-      ])
-    })
+    await waitFor(() => expect(spy).toHaveBeenCalled())
+    expect(spy.mock.calls[0][0].notify_channels).toEqual(['email', 'discord'])
   })
 
   it('keeps the result phase inside the same dialog', async () => {

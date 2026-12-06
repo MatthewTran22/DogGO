@@ -17,8 +17,6 @@ import type {
   RotateKeyResponse,
   ServerRequest,
   SessionUser,
-  SlackChannelsResponse,
-  SlackWorkspace,
   UserProfile,
   MonitorUptime,
 } from '../types'
@@ -125,18 +123,3 @@ export const listMonitorEvents = (
 
 export const getDiscordChannels = () =>
   apiFetch<DiscordGuildChannels[]>('/api/discord/channels')
-
-// ── Slack ───────────────────────────────────────────────────────────────────
-
-export const getSlackWorkspaces = () =>
-  apiFetch<SlackWorkspace[]>('/api/slack/workspaces')
-
-export const getSlackChannels = (workspaceId: string) =>
-  apiFetch<SlackChannelsResponse>(
-    `/api/slack/channels?workspace_id=${encodeURIComponent(workspaceId)}`,
-  )
-
-export const uninstallSlackWorkspace = (workspaceId: string) =>
-  apiFetch<void>(`/api/slack/workspaces/${encodeURIComponent(workspaceId)}`, {
-    method: 'DELETE',
-  })

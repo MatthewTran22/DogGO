@@ -27,9 +27,6 @@ export function useOAuthReturn() {
       if (linked === 'discord') {
         qc.invalidateQueries({ queryKey: queryKeys.discord.channels })
       }
-      if (linked === 'slack') {
-        qc.invalidateQueries({ queryKey: queryKeys.slack.workspaces })
-      }
     }
 
     // Strip the OAuth params so a refresh doesn't re-trigger this effect.

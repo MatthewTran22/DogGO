@@ -62,8 +62,8 @@ function Terms() {
       <p>
         DogGO watches for missed check-ins and sends alerts, but the Service is provided “as is”,
         without warranties of any kind, and with no uptime or delivery guarantee. Alerts can be
-        delayed or missed, for example during our own outages, problems with email, Discord or
-        Slack, or network issues. Don’t rely on DogGO as your only safeguard for anything critical.
+        delayed or missed, for example during our own outages, problems with email or Discord,
+        or network issues. Don’t rely on DogGO as your only safeguard for anything critical.
       </p>
 
       <h2>Your content</h2>
@@ -75,7 +75,7 @@ function Terms() {
 
       <h2>Third-party services</h2>
       <p>
-        Sign-in uses Google, GitHub or Discord, and alerts can go through email, Discord or Slack.
+        Sign-in uses Google, GitHub or Discord, and alerts can go through email or Discord.
         Those services have their own terms, which also apply when you use them.
       </p>
 

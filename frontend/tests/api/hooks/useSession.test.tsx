@@ -51,7 +51,7 @@ describe('useMe', () => {
 
 describe('useConfig', () => {
   it('returns the app config on success', async () => {
-    const cfg: AppConfig = { discord_client_id: 'abc', slack_client_id: 'xyz' }
+    const cfg: AppConfig = { discord_client_id: 'abc' }
     vi.spyOn(endpoints, 'getConfig').mockResolvedValue(cfg)
 
     const { wrapper } = createQueryWrapper()

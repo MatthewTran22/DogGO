@@ -32,15 +32,14 @@ function Privacy() {
 
       <h3>Sign-in and integration tokens</h3>
       <p>
-        We store the access tokens from your sign-in providers, and the bot token of any Slack
-        workspace you connect, <strong>encrypted</strong>. We use them only to list your Discord
-        servers and channels, deliver your Slack alerts, and revoke access when you disconnect a
-        provider.
+        We store the access tokens from your sign-in providers <strong>encrypted</strong>. We use
+        them only to list your Discord servers and channels and to revoke access when you
+        disconnect a provider.
       </p>
 
       <h3>Your monitors</h3>
       <p>
-        Monitor names, intervals, alert settings and the Discord or Slack channels you choose; each
+        Monitor names, intervals, alert settings and the Discord channels you choose; each
         monitor’s API key (used to accept its heartbeats); the time of each heartbeat; the history
         of status changes; and any status or message your jobs send with a heartbeat. We use this to
         detect missed check-ins, show your dashboard and send your alerts.
@@ -66,7 +65,7 @@ function Privacy() {
         <li><strong>Oracle Cloud Infrastructure</strong>: hosts our servers and database.</li>
         <li><strong>Google (Gmail)</strong>: sends alert emails.</li>
         <li><strong>Google, GitHub and Discord</strong>: sign-in, when you choose that provider.</li>
-        <li><strong>Discord and Slack</strong>: deliver alerts to the channels you set up.</li>
+        <li><strong>Discord</strong>: delivers alerts to the channels you set up.</li>
       </ul>
       <p>
         We disclose information to others only when required by law, for example a valid court
@@ -94,8 +93,7 @@ function Privacy() {
       <h2>What happens when you delete your account</h2>
       <p>
         Deleting your account removes your profile, linked sign-in providers and their tokens, your
-        monitors with their heartbeat and status history, pending alerts, and connected Slack
-        workspaces. Records of alerts already delivered (which monitor, the alert type, when, whether
+        monitors with their heartbeat and status history, and pending alerts. Records of alerts already delivered (which monitor, the alert type, when, whether
         delivery succeeded and any message your job reported) are kept separately for operational
         troubleshooting and are not linked to your account. Email {email} if you want them deleted
         too.

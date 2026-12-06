@@ -2,13 +2,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render } from '@testing-library/react'
 import ChannelCheckboxes from '@/components/modals/ChannelCheckboxes'
 
-const none = { email: false, discord: false, slack: false }
+const none = { email: false, discord: false }
 
 describe('ChannelCheckboxes', () => {
-  it('renders a checkbox per channel reflecting the value', () => {
-    const { getByRole, getByText } = render(
+  it('renders email and Discord checkboxes reflecting the value', () => {
+    const { getAllByRole, getByRole, getByText } = render(
       <ChannelCheckboxes
-        value={{ email: true, discord: false, slack: true }}
+        value={{ email: true, discord: false }}
         onChange={() => {}}
         idPrefix="x"
       />,
@@ -16,7 +16,7 @@ describe('ChannelCheckboxes', () => {
     expect(getByText('Notification Channels')).toBeInTheDocument()
     expect(getByRole('checkbox', { name: 'Email' })).toBeChecked()
     expect(getByRole('checkbox', { name: 'Discord' })).not.toBeChecked()
-    expect(getByRole('checkbox', { name: 'Slack' })).toBeChecked()
+    expect(getAllByRole('checkbox')).toHaveLength(2)
   })
 
   it('prefixes input ids so two forms on a page do not collide', () => {
@@ -31,16 +31,11 @@ describe('ChannelCheckboxes', () => {
       'id',
       'edit-ch-discord',
     )
-    expect(getByRole('checkbox', { name: 'Slack' })).toHaveAttribute(
-      'id',
-      'edit-ch-slack',
-    )
   })
 
   it.each([
-    ['Email', { email: true, discord: false, slack: false }],
-    ['Discord', { email: false, discord: true, slack: false }],
-    ['Slack', { email: false, discord: false, slack: true }],
+    ['Email', { email: true, discord: false }],
+    ['Discord', { email: false, discord: true }],
   ] as const)('checking %s reports only that channel changed', (label, expected) => {
     const onChange = vi.fn()
     const { getByRole } = render(
@@ -55,7 +50,7 @@ describe('ChannelCheckboxes', () => {
     const onChange = vi.fn()
     const { getByRole } = render(
       <ChannelCheckboxes
-        value={{ email: true, discord: true, slack: true }}
+        value={{ email: true, discord: true }}
         onChange={onChange}
         idPrefix="srv"
       />,
@@ -64,7 +59,6 @@ describe('ChannelCheckboxes', () => {
     expect(onChange).toHaveBeenCalledWith({
       email: true,
       discord: false,
-      slack: true,
     })
   })
 })

@@ -139,18 +139,17 @@ func TestMeHandler(t *testing.T) {
 
 func TestConfigHandler(t *testing.T) {
 	for _, tc := range []struct {
-		name                     string
-		mock, discordID, slackID string
-		want                     map[string]string
+		name            string
+		mock, discordID string
+		want            map[string]string
 	}{
-		{"empty", "false", "", "", map[string]string{}},
-		{"mock mode", "true", "", "", map[string]string{"mock_mode": "true"}},
-		{"client ids", "false", "d-123", "s-456", map[string]string{"discord_client_id": "d-123", "slack_client_id": "s-456"}},
+		{"empty", "false", "", map[string]string{}},
+		{"mock mode", "true", "", map[string]string{"mock_mode": "true"}},
+		{"client id", "false", "d-123", map[string]string{"discord_client_id": "d-123"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("MOCK_MODE", tc.mock)
 			t.Setenv("DISCORD_CLIENT_ID", tc.discordID)
-			t.Setenv("SLACK_CLIENT_ID", tc.slackID)
 			w := httptest.NewRecorder()
 			configHandler(w, newRequest(http.MethodGet, "/api/config"))
 			assert.Equal(t, http.StatusOK, w.Code)
@@ -229,8 +228,6 @@ func TestMockExternalAuthDisabled(t *testing.T) {
 	}{
 		{http.MethodGet, "/auth/google", http.StatusServiceUnavailable},
 		{http.MethodGet, "/auth/github/callback", http.StatusServiceUnavailable},
-		{http.MethodGet, "/api/slack/install", http.StatusServiceUnavailable},
-		{http.MethodGet, "/api/slack/channels", http.StatusServiceUnavailable},
 		{http.MethodGet, "/api/discord/channels", http.StatusServiceUnavailable},
 		{http.MethodDelete, "/api/user/providers/google", http.StatusServiceUnavailable},
 		{http.MethodGet, "/auth/google/logout", http.StatusNoContent},

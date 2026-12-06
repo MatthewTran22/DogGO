@@ -61,7 +61,7 @@
 - **Content is never validated.** `status` is free text in the service's own vocabulary, deliberately not an enum — only the `event_type`/`alert_type` columns are CHECK-constrained, to the single canonical value `custom`. This keeps arbitrary user strings out of the constrained columns while still displaying them.
 - **Size:** each field truncated (never rejected) at 2000 bytes on a rune boundary via `truncateUTF8`; the body reader is capped at the shared `maxBodySize` (1 MB), which does reject. An absent body is not an error — `io.EOF` from the decoder means "nothing reported", so the decoder must not treat it as malformed.
 - **Discord's 2000-char message cap** is enforced separately in `notify.sendMessage` (`truncateRunes`), since the ingest cap plus template overhead can exceed it. This also protects the pre-existing down/recovery templates.
-- **Service-reported text cannot ping (custom alerts only).** Down/recovery alerts are unchanged: Discord channel alerts keep their `@here` prefix and Slack down alerts keep `<!channel>`. The custom alert has no ping prefix on either channel, and its monitor name, status and message are untrusted. Discord: `allowed_mentions` parses `everyone` only for down/recovery to a channel (our own `@here`); custom alerts and DMs send `parse: []`, so `@everyone`, `@here`, `<@user>`, `<@&role>` render as text and the text is unmodified. Slack: `slackEscaper` escapes `& < >` in custom alerts so `<!channel>`, `<@U…>` and `<url|label>` render as plain text (Slack has no `allowed_mentions` equivalent). **Known gap:** the monitor name in down/recovery alerts is still unescaped, as before. SMTP already strips CR/LF from header values and sends `text/plain`.
+- **Service-reported text cannot ping (custom alerts only).** Down/recovery alerts are unchanged: Discord channel alerts keep their `@here` prefix. The custom alert has no ping prefix, and its monitor name, status and message are untrusted. Discord: `allowed_mentions` parses `everyone` only for down/recovery to a channel (our own `@here`); custom alerts and DMs send `parse: []`, so `@everyone`, `@here`, `<@user>`, `<@&role>` render as text and the text is unmodified. **Known gap:** the monitor name in down/recovery alerts is still unescaped, as before. SMTP already strips CR/LF from header values and sends `text/plain`.
 - **Column naming:** `service_message` / `service_status` on all three tables. A bare `status` would collide with `alert_queue.status` (dispatch state), and the prefix separates user-reported text from `error_detail` (watchemgo's own dispatch-failure text). The heartbeat *request* body still uses bare `message`/`status`; only the stored/response shape is prefixed.
 - **Archival:** `CompleteAlert` / `FailAlertFinal` / `ArchiveStaleProcessingFailed` enumerate columns rather than `SELECT *`, so both service columns are listed explicitly — omitting them silently drops the reported text on the move to `alert_history`.
 - **`AlertContext.ServiceMessage`/`.ServiceStatus`** are the only fields not built from `GetUserNotificationInfo`; `alertContext` in the alertworker takes them from the alert row, since they are per-alert data rather than monitor config.
@@ -103,11 +103,12 @@
 - Stale processing recovery runs every poll tick (every POLL_INTERVAL, default 5s) as the first step of `processAlerts`. Two queries: `ArchiveStaleProcessingFailed` moves exhausted-retry alerts to history, then `ResetStaleProcessingToRetry` resets retryable alerts to pending. Both use `FOR UPDATE SKIP LOCKED` and are no-ops when nothing is stale.
 
 ## Multi-Channel Notifications
-- `NotificationService.Send(ctx, kind, ac, completed)` is the single entry point; `kind` is a `sqlc.AlertType*` value and `notify.KnownAlertType` gates it (the alertworker routes an unknown type through the normal retry/archive path without dispatching it). Each channel is a `channelAlerter` adapter (smtpChannel, discordChannel, slackChannel) whose `Send` switches on `kind` to that channel's own renderer, so mention/escaping rules stay per channel.
-- `NewNotificationService(smtp, discord, slack)` is nil-safe — nil args skipped.
-- Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), `notify_slack` (default false).
-- `GetUserNotificationInfo` joins users + monitors + user_providers + slack_installations in one query. Also returns `monitor_name` — alertworker uses this single query instead of separate `GetMonitorByID` + notification info calls.
-- Adding a new channel: (1) implement alerter, (2) add a `channelAlerter` adapter, (3) add parameter to NewNotificationService. Adding a new alert type: add it to `KnownAlertType` and a case to each adapter's `Send`. Each alerter implements `SendDownAlert` / `SendRecoveryAlert` / `SendCustomAlert` (SMTP also `SendMonitoringGapAlert`); `notify.serviceDetail` renders the reported status/message for all three channels, omitting whichever field is empty.
+- `NotificationService.Send(ctx, kind, ac, completed)` is the single entry point; `kind` is a `sqlc.AlertType*` value and `notify.KnownAlertType` gates it (the alertworker routes an unknown type through the normal retry/archive path without dispatching it). Each channel is a `channelAlerter` adapter (smtpChannel, discordChannel) whose `Send` switches on `kind` to that channel's own renderer, so mention/escaping rules stay per channel.
+- `NewNotificationService(smtp, discord)` is nil-safe — nil args skipped.
+- Per-monitor opt-in via `notify_email` (default true) and `notify_discord` (default false). Requests name channels in `notify_channels`, which accepts only `email` and `discord`; any other value (including the removed `slack`) is a 400.
+- **Slack alerts were removed.** The `slack_installations` table and the `monitors.notify_slack` / `slack_channel_id` / `slack_workspace_id` columns are unused and kept until a follow-up migration drops them (that migration must rebuild `monitors_live`).
+- `GetUserNotificationInfo` joins users + monitors + user_providers in one query. Also returns `monitor_name` — alertworker uses this single query instead of separate `GetMonitorByID` + notification info calls.
+- Adding a new channel: (1) implement alerter, (2) add a `channelAlerter` adapter, (3) add parameter to NewNotificationService. Adding a new alert type: add it to `KnownAlertType` and a case to each adapter's `Send`. Each alerter implements `SendDownAlert` / `SendRecoveryAlert` / `SendCustomAlert` (SMTP also `SendMonitoringGapAlert`); `notify.serviceDetail` renders the reported status/message for every channel, omitting whichever field is empty.
 
 ## Discord Integration
 - Reuses OAuth application as bot. `DiscordHTTP` embedded struct shared by alerter and client (DRY).
@@ -115,12 +116,6 @@
 - Token refresh: automatic on 401, persisted to DB (non-fatal on failure). If refresh fails → 403 `discord_reauth_required`.
 - Snowflake IDs validated as numeric-only before URL interpolation.
 - Channel picker filtered to guilds where both bot AND user are members.
-
-## Slack Integration
-- Per-workspace bot token (unlike Discord's single global token). Stored in `slack_installations` table.
-- Monitors reference specific workspace via `slack_workspace_id`.
-- Slack always returns HTTP 200 — must parse response body for `{"ok": false, "error": "..."}`.
-- Channel IDs validated: `^[A-Z0-9]{9,15}$`. Workspace IDs: `^[A-Z0-9]{1,20}$`.
 
 ## Query-Level Ownership
 - User-facing mutating queries include `AND user_id = $N` — defense in depth at data layer.
@@ -162,7 +157,7 @@
 - **watchemgo** — main HTTP server (port 8080 internal, 9090 Prometheus metrics)
 - **nginx** — OpenResty: SSL termination + reverse proxy + rate limiting via Lua/Redis +  + serves the React SPA. The Vite SPA is built by `frontend/Dockerfile` as its own image; `nginx/Dockerfile` accepts a `FRONTEND_IMAGE` build arg and pulls the built `dist/` via `COPY --from=${FRONTEND_IMAGE}`. CI builds frontend + app in parallel, then nginx sequentially after (so the frontend image exists in the registry to be referenced). SPA fallback (`try_files ... /index.html`) handles client-side deep links. The app upstream re-resolves `watchemgo` through Docker DNS every 5 s (`resolve`; see gotchas.md), so nginx follows the app to a new IP after a restart and can start before the app. (Ports 80, 443, 9300 Prometheus metrics) — *skipped on VMs deployed with `deploy_nginx: false`*
 - **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
-- **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
+- **alertworker** — consumes alert queue, dispatches email/Discord notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
 - **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume) — *lifecycle tied to nginx; skipped when `deploy_nginx: false`*
 - **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
 - **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)

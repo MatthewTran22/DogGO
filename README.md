@@ -20,7 +20,7 @@
 
 Backups, syncs and scheduled jobs rarely fail loudly. They just stop. DogGO
 is a dead man's switch for them: each job pings DogGO when it runs, and if a
-ping doesn't arrive in time, DogGO alerts you by email, Discord or Slack.
+ping doesn't arrive in time, DogGO alerts you by email or Discord.
 
 ## How it works
 
@@ -40,8 +40,8 @@ ping doesn't arrive in time, DogGO alerts you by email, Discord or Slack.
 - **Heartbeat monitoring.** Each monitor has an interval (10 seconds to 30
   days) and a grace period; the grace portion is capped at one hour, so even a
   daily job is flagged within an hour of its missed deadline.
-- **Alerts where you already are.** Email, a Discord channel or DM, or a Slack
-  channel, chosen per monitor. One alert when a job goes down, one when it
+- **Alerts where you already are.** Email, or a Discord channel or DM, chosen
+  per monitor. One alert when a job goes down, one when it
   comes back; no repeats every minute.
 - **Service-reported status.** A heartbeat can carry an optional `status` and
   `message` (e.g. `degraded`, `2 files skipped`) to report a problem without
@@ -96,7 +96,7 @@ Open <http://localhost>.
   demo account. Monitoring is real; alerts are written to the `alertworker`
   logs instead of being sent.
 - **For real use:** fill in the OAuth credentials for at least one sign-in
-  provider (Google, GitHub or Discord), and the SMTP, Discord bot or Slack app
+  provider (Google, GitHub or Discord), and the SMTP or Discord bot
   settings for the alert channels you want. `.env.example` lists every
   variable.
 
@@ -106,7 +106,7 @@ Open <http://localhost>.
 |---|---|
 | `watchemgo` (Go) | API, heartbeat intake, sign-in, monitor management |
 | `stalechecker` (Go) | Finds monitors whose deadline passed and marks them down |
-| `alertworker` (Go) | Delivers alerts by email, Discord and Slack, with retries |
+| `alertworker` (Go) | Delivers alerts by email and Discord, with retries |
 | PostgreSQL 17 | All state; the workers coordinate through it |
 | nginx (OpenResty) + Redis | TLS, the React app, and per-key heartbeat rate limiting |
 | React SPA | Landing page, dashboard, monitor pages and docs |
@@ -122,7 +122,7 @@ and [how DogGO recovers from its own outages](docs/design/vm-recovery.md).
 | Frontend | React 19, TypeScript, Vite, TanStack Query |
 | Database | PostgreSQL 17 |
 | Auth | OAuth 2.0 via goth (Google, GitHub, Discord) |
-| Alerts | SMTP, Discord Bot API, Slack API |
+| Alerts | SMTP, Discord Bot API |
 | Infrastructure | Docker, OpenResty (nginx + Lua), Redis, GitHub Actions |
 | Observability | Prometheus, Grafana |
 

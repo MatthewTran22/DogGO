@@ -38,7 +38,6 @@ Local configuration lives in the repository-root `.env`, copied from `.env.examp
 | `GH_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x | | |
 | `DISCORD_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x | | |
 | `DISCORD_BOT_TOKEN` | x (channel picker) | | x (alerts) |
-| `SLACK_CLIENT_ID`/`SECRET`/`CALLBACK_URL` | x (OAuth install) | | x (alerts) |
 | `SMTP_HOST`/`PORT`/`USER`/`PASS`/`FROM` | | | x |
 | `POLL_INTERVAL` | | x (default 10s) | x (default 5s) |
 | `METRICS_PORT` | 9090 | 9100 | 9200 |

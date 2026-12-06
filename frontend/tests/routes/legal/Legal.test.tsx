@@ -70,7 +70,7 @@ describe('policy pages', () => {
     const links = screen.getAllByRole('link', { name: PRIVACY_EMAIL })
     expect(links.length).toBeGreaterThan(0)
     for (const l of links) expect(l).toHaveAttribute('href', `mailto:${PRIVACY_EMAIL}`)
-    for (const processor of ['Oracle Cloud Infrastructure', 'Google (Gmail)', 'Discord and Slack']) {
+    for (const processor of ['Oracle Cloud Infrastructure', 'Google (Gmail)', 'Discord']) {
       expect(screen.getByText(processor)).toBeInTheDocument()
     }
     expect(screen.getByText(/don’t sell or share personal information/)).toBeInTheDocument()

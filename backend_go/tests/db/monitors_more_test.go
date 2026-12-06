@@ -113,13 +113,10 @@ func TestGetUserNotificationInfo_JoinsAllChannels(t *testing.T) {
 	alice := createTestUser(t, q, "notify-alice@example.com")
 	linkProvider(t, q, sqlc.LinkProviderParams{UserID: alice.ID, Provider: "google", ProviderID: "g-alice"})
 	linkProvider(t, q, sqlc.LinkProviderParams{UserID: alice.ID, Provider: "discord", ProviderID: "123456789"})
-	upsertSlack(t, q, sqlc.UpsertSlackInstallationParams{UserID: alice.ID, TeamID: "T0001", TeamName: "WS", BotToken: "enc-bot"})
-	upsertSlack(t, q, sqlc.UpsertSlackInstallationParams{UserID: alice.ID, TeamID: "T0002", TeamName: "Other", BotToken: "other-bot"})
 
 	m, err := q.CreateMonitor(ctx, sqlc.CreateMonitorParams{
 		UserID: alice.ID, Name: "full", IntervalSec: 60, GracePeriod: 1,
 		NotifyEmail: true, NotifyDiscord: true, DiscordChannelID: text("123456789012345678"),
-		NotifySlack: true, SlackChannelID: text("C01234567"), SlackWorkspaceID: text("T0001"),
 	})
 	require.NoError(t, err)
 
@@ -131,9 +128,6 @@ func TestGetUserNotificationInfo_JoinsAllChannels(t *testing.T) {
 	assert.True(t, info.NotifyDiscord)
 	assert.Equal(t, "123456789012345678", info.DiscordChannelID.String)
 	assert.Equal(t, "123456789", info.DiscordUserID.String)
-	assert.True(t, info.NotifySlack)
-	assert.Equal(t, "C01234567", info.SlackChannelID.String)
-	assert.Equal(t, "enc-bot", info.SlackBotToken.String, "token of the monitor's workspace, not another one")
 }
 
 func TestGetUserNotificationInfo_MissingOptionalJoins(t *testing.T) {
@@ -146,61 +140,12 @@ func TestGetUserNotificationInfo_MissingOptionalJoins(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "minimal", info.MonitorName)
 	assert.False(t, info.DiscordUserID.Valid)
-	assert.False(t, info.SlackBotToken.Valid)
 	assert.False(t, info.DiscordChannelID.Valid)
 	assert.Equal(t, "", info.DiscordUserID.String)
-	assert.Equal(t, "", info.SlackBotToken.String)
-	assert.Equal(t, "", info.SlackChannelID.String)
 	assert.Equal(t, "", info.DiscordChannelID.String)
 
 	_, err = q.GetUserNotificationInfo(ctx, uuid.New())
 	assert.ErrorIs(t, err, pgx.ErrNoRows)
-}
-
-func TestSlackWorkspaceJoin_DoesNotLeakAcrossUsers(t *testing.T) {
-	q, _ := testSetup(t)
-	ctx := context.Background()
-	alice := createTestUser(t, q, "leak-alice@example.com")
-	bob := createTestUser(t, q, "leak-bob@example.com")
-
-	// Bob installed TSHARED; Alice's monitor references TSHARED without
-	// Alice having her own installation of it.
-	upsertSlack(t, q, sqlc.UpsertSlackInstallationParams{UserID: bob.ID, TeamID: "TSHARED", TeamName: "Bob WS", BotToken: "bob-bot"})
-	m, err := q.CreateMonitor(ctx, sqlc.CreateMonitorParams{
-		UserID: alice.ID, Name: "alice-slack", IntervalSec: 60, GracePeriod: 1,
-		NotifySlack: true, SlackChannelID: text("C01234567"), SlackWorkspaceID: text("TSHARED"),
-	})
-	require.NoError(t, err)
-
-	info, err := q.GetUserNotificationInfo(ctx, m.ID)
-	require.NoError(t, err)
-	assert.False(t, info.SlackBotToken.Valid, "must not use another user's bot token")
-
-	created, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "created", UserID: alice.ID, PageLimit: 10})
-	require.NoError(t, err)
-	require.Len(t, created, 1)
-	assert.False(t, created[0].SlackWorkspaceName.Valid)
-
-	// Once Alice installs it herself, her own name/token are used.
-	upsertSlack(t, q, sqlc.UpsertSlackInstallationParams{UserID: alice.ID, TeamID: "TSHARED", TeamName: "Alice WS", BotToken: "alice-bot"})
-	info, err = q.GetUserNotificationInfo(ctx, m.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "alice-bot", info.SlackBotToken.String)
-
-	byName, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "name", UserID: alice.ID, PageLimit: 10})
-	require.NoError(t, err)
-	require.Len(t, byName, 1)
-	assert.Equal(t, "Alice WS", byName[0].SlackWorkspaceName.String)
-
-	byStatus, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "status", UserID: alice.ID, PageLimit: 10})
-	require.NoError(t, err)
-	require.Len(t, byStatus, 1)
-	assert.Equal(t, "Alice WS", byStatus[0].SlackWorkspaceName.String)
-
-	// Bob's list is unaffected and doesn't include Alice's monitor.
-	bobList, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{Sort: "created", UserID: bob.ID, PageLimit: 10})
-	require.NoError(t, err)
-	assert.Empty(t, bobList)
 }
 
 func TestListMonitors_PaginationTotalCount(t *testing.T) {
@@ -246,7 +191,6 @@ func TestQueriesPropagateConnectionErrors(t *testing.T) {
 	_, checks["ListMonitorsByUserID"] = q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{UserID: id, Sort: "created", PageLimit: 1})
 	_, checks["ListMonitorEvents"] = q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{MonitorID: id, LimitCount: 1})
 	_, checks["GetProvidersByUserID"] = q.GetProvidersByUserID(ctx, id)
-	_, checks["ListSlackInstallations"] = q.ListSlackInstallations(ctx, id)
 	for name, err := range checks {
 		assert.Error(t, err, name)
 	}

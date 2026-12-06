@@ -12,7 +12,7 @@ import styles from './Landing.module.css'
 const STEPS = [
   { title: 'Add a monitor', text: 'Name the job and say how often it runs, plus how long to wait before calling it late.' },
   { title: 'Ping it when the job finishes', text: 'Add one HTTP request to the end of the script. Any language, any scheduler.' },
-  { title: 'Hear when a ping is late', text: 'DogGO alerts you by email, Discord or Slack, and again when the job recovers.' },
+  { title: 'Hear when a ping is late', text: 'DogGO alerts you by email or Discord, and again when the job recovers.' },
   { title: 'Share its status', text: 'Turn on a public page for any monitor and send the link to your team.' },
 ]
 
@@ -154,7 +154,7 @@ function Landing() {
             <div className={styles.featureText}>
               <h3>Alerts where you already are</h3>
               <p>
-                Pick email, a Discord channel or a Slack channel per monitor. You hear once when a
+                Pick email, a Discord channel or both per monitor. You hear once when a
                 job goes down and once when it comes back, not a message every minute.
               </p>
             </div>

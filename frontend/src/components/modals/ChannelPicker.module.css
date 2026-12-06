@@ -56,27 +56,6 @@
   border-color: var(--muted);
 }
 
-.slackConnect {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  background: var(--accent-slack);
-  color: var(--white);
-  border: none;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none;
-  cursor: pointer;
-  align-self: flex-start;
-  transition: background 0.2s ease;
-}
-
-.slackConnect:hover {
-  background: var(--accent-slack-hover);
-}
-
 .connectIcon {
   width: 16px;
   height: 16px;
@@ -108,43 +87,4 @@
   width: 14px;
   height: 14px;
   flex-shrink: 0;
-}
-
-.workspaceDetails {
-  margin-top: 6px;
-  font-size: 12px;
-}
-
-.workspaceDetails summary {
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.workspaceInputRow {
-  display: flex;
-  gap: 6px;
-  margin-top: 6px;
-  align-items: center;
-}
-
-.workspaceInput {
-  flex: 1;
-  padding: 6px 8px;
-  font-size: 13px;
-  background: var(--bg);
-  color: var(--text);
-  border: 1px solid var(--card-border);
-  border-radius: var(--radius-sm);
-  font-family: inherit;
-}
-
-.workspaceInput:focus {
-  outline: none;
-  border-color: var(--muted);
-}
-
-.workspaceInputRow .slackConnect {
-  white-space: nowrap;
-  font-size: 12px;
-  padding: 5px 10px;
 }

@@ -35,7 +35,7 @@ func serviceDetail(status, message, sep string) string {
 // customAlertBody renders the body shared by every channel's custom alert:
 // the "still sending heartbeats" line, the reported status/message, and a
 // timestamp. sep is the line-joining separator — SMTP needs CRLF (\r\n\r\n),
-// Discord/Slack use a bare \n\n. Each channel prepends its own header (which
+// Discord uses a bare \n\n. Each channel prepends its own header (which
 // differs enough per platform — markdown, mentions, a separate email
 // Subject — that it isn't worth folding in here) before sending.
 func customAlertBody(monitorName, status, message, sep string) string {

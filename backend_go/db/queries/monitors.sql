@@ -1,6 +1,6 @@
 -- name: CreateMonitor :one
-INSERT INTO monitors_live (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+INSERT INTO monitors_live (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
 RETURNING *;
 
 -- name: GetMonitorByID :one
@@ -42,9 +42,8 @@ WHERE m.id = @id
 -- because CASE branches must share one type; keys for other modes evaluate to
 -- NULL for every row and so do not affect ordering. created_at DESC is the
 -- final tie-breaker for all modes.
-SELECT sqlc.embed(m), si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+SELECT sqlc.embed(m), count(*) OVER() AS total_count
 FROM monitors_live m
-LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
 WHERE m.user_id = @user_id
   AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
 ORDER BY
@@ -59,13 +58,13 @@ LIMIT @page_limit OFFSET @page_offset;
 -- Through monitors_live so RETURNING carries the recomputed liveness values
 -- in the same statement.
 UPDATE monitors_live
-SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
+SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7,
     trigger_at = CASE
         WHEN status = 'active' AND last_ping_at IS NOT NULL
         THEN monitor_grace_end(last_ping_at, $3::int, $4::int)
         ELSE trigger_at
     END
-WHERE id = $1 AND user_id = $11
+WHERE id = $1 AND user_id = $8
 RETURNING *;
 
 -- name: DeleteMonitor :execresult
@@ -119,8 +118,7 @@ updated AS (
     WHERE m.id = previous.id
     RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period,
               m.status, m.last_ping_at, m.created_at, m.notify_email,
-              m.notify_discord, m.discord_channel_id, m.notify_slack,
-              m.slack_channel_id, m.slack_workspace_id, m.trigger_at,
+              m.notify_discord, m.discord_channel_id, m.trigger_at,
               previous.previous_status, previous.previous_gap_end
 ),
 enqueued AS (
@@ -144,8 +142,7 @@ enqueued AS (
 SELECT updated.id, updated.api_key, updated.user_id, updated.name,
        updated.interval_sec, updated.grace_period, updated.status,
        updated.last_ping_at, updated.created_at, updated.notify_email,
-       updated.notify_discord, updated.discord_channel_id, updated.notify_slack,
-       updated.slack_channel_id, updated.slack_workspace_id, updated.trigger_at,
+       updated.notify_discord, updated.discord_channel_id, updated.trigger_at,
        updated.previous_status
 FROM updated
 LEFT JOIN enqueued ON enqueued.monitor_id = updated.id;
@@ -159,14 +156,10 @@ SELECT m.name AS monitor_name,
        m.notify_email,
        m.notify_discord,
        m.discord_channel_id,
-       up.provider_id AS discord_user_id,
-       m.notify_slack,
-       m.slack_channel_id,
-       si.bot_token AS slack_bot_token
+       up.provider_id AS discord_user_id
 FROM users u
 JOIN monitors m ON m.user_id = u.id
 LEFT JOIN user_providers up ON up.user_id = u.id AND up.provider = 'discord'
-LEFT JOIN slack_installations si ON si.user_id = u.id AND si.team_id = m.slack_workspace_id
 WHERE m.id = $1;
 
 -- name: CheckMonitorLimit :one

@@ -19,10 +19,6 @@ const baseMonitor: Monitor = {
   notify_email: true,
   notify_discord: false,
   discord_channel_id: null,
-  notify_slack: false,
-  slack_channel_id: null,
-  slack_workspace_id: null,
-  slack_workspace_name: null,
 }
 
 beforeEach(() => {

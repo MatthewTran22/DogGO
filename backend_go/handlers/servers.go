@@ -19,7 +19,6 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
-	"watchemgo/notify"
 )
 
 // discordSnowflakeRe matches a valid Discord snowflake ID (17-21 digits).
@@ -83,10 +82,6 @@ type monitorResponse struct {
 	NotifyEmail            bool       `json:"notify_email"`
 	NotifyDiscord          bool       `json:"notify_discord"`
 	DiscordChannelID       *string    `json:"discord_channel_id"`
-	NotifySlack            bool       `json:"notify_slack"`
-	SlackChannelID         *string    `json:"slack_channel_id"`
-	SlackWorkspaceID       *string    `json:"slack_workspace_id"`
-	SlackWorkspaceName     *string    `json:"slack_workspace_name,omitempty"`
 }
 
 // monitorWithKeyResponse is returned only when a monitor is created, when the
@@ -145,20 +140,7 @@ func toMonitorResponse(m sqlc.MonitorsLive) monitorResponse {
 		NotifyEmail:            m.NotifyEmail,
 		NotifyDiscord:          m.NotifyDiscord,
 		DiscordChannelID:       pgtextPtr(m.DiscordChannelID),
-		NotifySlack:            m.NotifySlack,
-		SlackChannelID:         pgtextPtr(m.SlackChannelID),
-		SlackWorkspaceID:       pgtextPtr(m.SlackWorkspaceID),
 	}
-}
-
-// toListResponse converts a dashboard list row to its API shape. An empty
-// Slack team name is treated as absent.
-func toListResponse(r sqlc.ListMonitorsByUserIDRow) monitorResponse {
-	resp := toMonitorResponse(r.MonitorsLive)
-	if r.SlackWorkspaceName.Valid && r.SlackWorkspaceName.String != "" {
-		resp.SlackWorkspaceName = &r.SlackWorkspaceName.String
-	}
-	return resp
 }
 
 // validSorts defines the allowed ?sort= values. Invalid values default to "created".
@@ -183,8 +165,6 @@ type serverRequest struct {
 	GracePeriod      int32    `json:"grace_period"`
 	NotifyChannels   []string `json:"notify_channels"`
 	DiscordChannelID *string  `json:"discord_channel_id"`
-	SlackChannelID   *string  `json:"slack_channel_id"`
-	SlackWorkspaceID *string  `json:"slack_workspace_id"`
 }
 
 // hasChannel returns true if the given channel name is in NotifyChannels.
@@ -210,6 +190,9 @@ const (
 	maxGracePeriod = 100
 )
 
+// notifyChannels are the alert channels a monitor can enable.
+var notifyChannels = map[string]bool{"email": true, "discord": true}
+
 // validate returns an error message if the request is invalid, or "" if valid.
 func (req *serverRequest) validate() string {
 	if req.NotifyChannels == nil {
@@ -217,6 +200,11 @@ func (req *serverRequest) validate() string {
 	}
 	if len(req.NotifyChannels) == 0 {
 		return "at least one notification channel must be enabled"
+	}
+	for _, ch := range req.NotifyChannels {
+		if !notifyChannels[ch] {
+			return fmt.Sprintf("unknown notification channel %q (use email or discord)", ch)
+		}
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
@@ -236,20 +224,6 @@ func (req *serverRequest) validate() string {
 	}
 	if nonEmpty(req.DiscordChannelID) && !discordSnowflakeRe.MatchString(*req.DiscordChannelID) {
 		return "discord_channel_id must be a valid snowflake ID (17-21 digits)"
-	}
-	if nonEmpty(req.SlackChannelID) && !notify.ValidSlackChannelID(*req.SlackChannelID) {
-		return "slack_channel_id must be a valid Slack channel ID"
-	}
-	if nonEmpty(req.SlackWorkspaceID) && !slackWorkspaceIDRe.MatchString(*req.SlackWorkspaceID) {
-		return "slack_workspace_id must be a valid Slack workspace ID"
-	}
-	if req.hasChannel("slack") {
-		if !nonEmpty(req.SlackWorkspaceID) {
-			return "slack_workspace_id is required when Slack notifications are enabled"
-		}
-		if !nonEmpty(req.SlackChannelID) {
-			return "slack_channel_id is required when Slack notifications are enabled"
-		}
 	}
 	return ""
 }
@@ -407,9 +381,6 @@ func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.U
 		NotifyEmail:      req.hasChannel("email"),
 		NotifyDiscord:    req.hasChannel("discord"),
 		DiscordChannelID: optText(req.DiscordChannelID),
-		NotifySlack:      req.hasChannel("slack"),
-		SlackChannelID:   optText(req.SlackChannelID),
-		SlackWorkspaceID: optText(req.SlackWorkspaceID),
 	})
 	if err != nil {
 		return sqlc.MonitorsLive{}, false, err
@@ -475,7 +446,7 @@ func (h *ServerHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	servers := make([]monitorResponse, len(rows))
 	for i, row := range rows {
-		servers[i] = toListResponse(row)
+		servers[i] = toMonitorResponse(row.MonitorsLive)
 	}
 
 	WriteJSON(w, http.StatusOK, listResponse{
@@ -539,9 +510,6 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		NotifyEmail:      req.hasChannel("email"),
 		NotifyDiscord:    req.hasChannel("discord"),
 		DiscordChannelID: optText(req.DiscordChannelID),
-		NotifySlack:      req.hasChannel("slack"),
-		SlackChannelID:   optText(req.SlackChannelID),
-		SlackWorkspaceID: optText(req.SlackWorkspaceID),
 		UserID:           uid,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {

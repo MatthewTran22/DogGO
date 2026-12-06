@@ -6,7 +6,6 @@ import ProviderIcon from '../ProviderIcon'
 import { Field, FormError, TextInput } from '../Field'
 import ChannelCheckboxes from './ChannelCheckboxes'
 import DiscordPicker from './DiscordPicker'
-import SlackPicker from './SlackPicker'
 import { useUpdateServer } from '../../api/hooks/useServers'
 import { useProviders } from '../../api/hooks/useProviders'
 import { queryKeys } from '../../api/queryKeys'
@@ -31,7 +30,7 @@ type PendingStash = {
   add?: boolean
   editId?: string | null
   name?: string
-  channel?: 'email' | 'discord' | 'slack' | 'google'
+  channel?: 'email' | 'discord' | 'google'
 }
 
 function EditServiceModal({ open, onClose, service, linkError }: Props) {
@@ -39,11 +38,10 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
   const qc = useQueryClient()
 
   // Mirror legacy `discordGuilds = null` reset on modal open: drop any cached
-  // 403 / empty workspace list so a freshly opened modal reflects the latest
+  // 403 / empty channel list so a freshly opened modal reflects the latest
   // OAuth/install state, not a snapshot from before the user linked.
   useEffect(() => {
     qc.invalidateQueries({ queryKey: queryKeys.discord.channels })
-    qc.invalidateQueries({ queryKey: queryKeys.slack.workspaces })
   }, [qc])
 
   // If we're returning from an OAuth flow that targeted this monitor, the
@@ -73,19 +71,9 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
       initialStash?.channel === 'discord'
         ? true
         : (service?.notify_discord ?? false),
-    slack:
-      initialStash?.channel === 'slack'
-        ? true
-        : (service?.notify_slack ?? false),
   }))
   const [discordChannelId, setDiscordChannelId] = useState<string | null>(
     () => service?.discord_channel_id ?? null,
-  )
-  const [slackWorkspaceId, setSlackWorkspaceId] = useState<string | null>(
-    () => service?.slack_workspace_id ?? null,
-  )
-  const [slackChannelId, setSlackChannelId] = useState<string | null>(
-    () => service?.slack_channel_id ?? null,
   )
   const [validationError, setValidationError] = useState<string | undefined>()
 
@@ -121,7 +109,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
     setValidationError(undefined)
 
     const notifyChannels = (
-      ['email', 'discord', 'slack'] as const
+      ['email', 'discord'] as const
     ).filter((c) => channels[c])
 
     update.mutate(
@@ -131,8 +119,6 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
         grace_period: gracePeriod,
         notify_channels: notifyChannels,
         discord_channel_id: channels.discord ? discordChannelId : null,
-        slack_workspace_id: channels.slack ? slackWorkspaceId : null,
-        slack_channel_id: channels.slack ? slackChannelId : null,
       },
       { onSuccess: () => onClose() },
     )
@@ -218,18 +204,6 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
           <DiscordPicker
             channelId={discordChannelId}
             onChange={setDiscordChannelId}
-            pendingMonitorName={name}
-            pendingMonitorEditId={service?.id}
-          />
-        ) : null}
-        {channels.slack ? (
-          <SlackPicker
-            workspaceId={slackWorkspaceId}
-            channelId={slackChannelId}
-            onChange={({ workspaceId, channelId }) => {
-              setSlackWorkspaceId(workspaceId)
-              setSlackChannelId(channelId)
-            }}
             pendingMonitorName={name}
             pendingMonitorEditId={service?.id}
           />
