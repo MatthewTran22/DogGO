@@ -29,7 +29,7 @@ function WorkflowDiagram() {
           </li>
           <li className={`${styles.outcome} ${styles.late}`}>
             <span className={styles.state}>Late</span>
-            <span>Marked Down. You get an alert by email, Discord or Slack.</span>
+            <span>Marked Down. You get an alert by email or Discord.</span>
           </li>
           <li className={`${styles.outcome} ${styles.back}`}>
             <span className={styles.state}>Pings again</span>

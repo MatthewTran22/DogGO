@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchemgo/db/sqlc"
+	"watchemgo/features"
 	"watchemgo/notify"
 )
 
@@ -136,7 +137,7 @@ func TestBuildNotifier_Channels(t *testing.T) {
 			clearNotifierEnv(t)
 			tc.env(t)
 			buf := captureLogOutput(t)
-			svc := buildNotifier()
+			svc := buildNotifier(allOn)
 			built := buf.String()
 			for _, s := range tc.wantLog {
 				assert.Contains(t, built, s)
@@ -155,7 +156,7 @@ func TestBuildNotifier_MockModeConfiguresNoRealChannels(t *testing.T) {
 	t.Setenv("MOCK_MODE", "true")
 
 	buf := captureLogOutput(t)
-	svc := buildNotifier()
+	svc := buildNotifier(allOn)
 	built := buf.String()
 	assert.Contains(t, built, "MOCK MODE: alerts are logged locally")
 	assert.NotContains(t, built, "alerter configured")
@@ -181,7 +182,7 @@ func TestBuildNotifierSubprocess(t *testing.T) {
 	if os.Getenv(buildNotifierSubprocessEnv) != "1" {
 		t.Skip("helper process only")
 	}
-	buildNotifier()
+	buildNotifier(allOn)
 	t.Fatal("buildNotifier returned; expected log.Fatalf")
 }
 
@@ -236,6 +237,20 @@ func TestBuildNotifier_MockModeSkipsSMTPValidation(t *testing.T) {
 	t.Setenv("MOCK_MODE", "true")
 	t.Setenv("SMTP_HOST", "smtp.example.test") // incomplete, but mock mode returns first
 	buf := captureLogOutput(t)
-	require.NotNil(t, buildNotifier())
+	require.NotNil(t, buildNotifier(allOn))
 	assert.NotContains(t, buf.String(), "SMTP")
+}
+
+// A turned-off channel gets no sender even when its credentials are set.
+func TestBuildNotifier_FeaturesOff(t *testing.T) {
+	clearNotifierEnv(t)
+	setFullSMTP(t)
+	t.Setenv("DISCORD_BOT_TOKEN", "bot-token")
+	t.Setenv("SLACK_CLIENT_ID", "client-id")
+
+	svc := buildNotifier(features.Set{features.Discord: true})
+	assert.Equal(t, []string{"email", "discord"}, configuredChannels(t, svc))
+
+	svc = buildNotifier(features.Set{})
+	assert.Equal(t, []string{"email"}, configuredChannels(t, svc))
 }

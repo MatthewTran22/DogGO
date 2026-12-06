@@ -49,11 +49,14 @@ function renderModal({
   linked = [] as LinkedProvider['provider'][],
   onClose = vi.fn(),
   linkError,
+  features = ['discord', 'slack'] as string[] | null,
 }: {
   provider?: string
   linked?: LinkedProvider['provider'][]
   onClose?: () => void
   linkError?: string | null
+  // null leaves the config unloaded, so it arrives from getConfig later.
+  features?: string[] | null
 } = {}) {
   const me = meFor(provider)
   vi.spyOn(endpoints, 'getMe').mockResolvedValue(me)
@@ -62,6 +65,7 @@ function renderModal({
   const { wrapper: Wrapper, qc } = createQueryWrapper()
   qc.setQueryData(queryKeys.me, me)
   qc.setQueryData(queryKeys.providers, providers)
+  if (features) qc.setQueryData(queryKeys.config, { features })
   const utils = render(
     <Wrapper>
       <AddServiceModal open onClose={onClose} linkError={linkError} />
@@ -129,7 +133,7 @@ describe('AddServiceModal', () => {
     'pre-checks the channel matching the %s sign-in provider',
     (provider, expected) => {
       vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
-      vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+      vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
       const { getByRole } = renderModal({ provider })
       const check = (name: string) =>
         (getByRole('checkbox', { name }) as HTMLInputElement).checked
@@ -147,6 +151,50 @@ describe('AddServiceModal', () => {
     fireEvent.click(getByRole('button', { name: 'Create' }))
     expect(getByText('Service name is required')).toBeInTheDocument()
     expect(spy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [[], ['Email']],
+    [['discord'], ['Email', 'Discord']],
+    [['discord', 'slack'], ['Email', 'Discord', 'Slack']],
+  ])('offers email plus the turned-on channels (features %j)', (features, labels) => {
+    const { getAllByRole } = renderModal({ features })
+    expect(getAllByRole('checkbox').map((c) => c.closest('label')?.textContent)).toEqual(labels)
+  })
+
+  it('checks Email instead of a default channel that is turned off', async () => {
+    const spy = vi.spyOn(endpoints, 'createServer').mockResolvedValue(created)
+    const { getByRole, nameInput } = renderModal({ provider: 'discord', features: [] })
+    expect(getByRole('checkbox', { name: 'Email' })).toBeChecked()
+    fireEvent.change(nameInput, { target: { value: 'api' } })
+    fireEvent.click(getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1))
+    expect(spy.mock.calls[0][0]).toMatchObject({
+      notify_channels: ['email'],
+      discord_channel_id: null,
+    })
+  })
+
+  it('pre-checks Discord for a Discord sign-up when Discord is on', () => {
+    const { getByRole } = renderModal({ provider: 'discord', features: ['discord'] })
+    expect(getByRole('checkbox', { name: 'Discord' })).toBeChecked()
+    expect(getByRole('checkbox', { name: 'Email' })).not.toBeChecked()
+  })
+
+  it('applies the features when the config arrives after the form opens', async () => {
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['discord'] })
+    const { getByRole, findByRole } = renderModal({ provider: 'discord', features: null })
+    expect(getByRole('checkbox', { name: 'Email' })).toBeChecked()
+    expect(await findByRole('checkbox', { name: 'Discord' })).toBeChecked()
+    expect(getByRole('checkbox', { name: 'Email' })).not.toBeChecked()
+  })
+
+  it('keeps the user choice when the config arrives later', async () => {
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['discord'] })
+    const { getByRole, findByRole } = renderModal({ provider: 'discord', features: null })
+    fireEvent.click(getByRole('checkbox', { name: 'Email' }))
+    expect(await findByRole('checkbox', { name: 'Discord' })).not.toBeChecked()
+    expect(getByRole('checkbox', { name: 'Email' })).not.toBeChecked()
   })
 
   it('treats a whitespace-only name as empty', () => {
@@ -379,14 +427,13 @@ describe('AddServiceModal', () => {
     it.each([
       ['discord', 'Discord'],
       ['slack', 'Slack'],
-      ['email', 'Email'],
       ['google', 'Email'],
     ] as const)(
       'restores the name and checks %s from the stash',
       (channel, label) => {
         vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
         vi.spyOn(endpoints, 'getSlackWorkspaces').mockResolvedValue([])
-        vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+        vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
         sessionStorage.setItem(
           PENDING_KEY,
           JSON.stringify({ add: true, name: 'from-oauth', channel }),
@@ -401,7 +448,7 @@ describe('AddServiceModal', () => {
 
   describe('discord channel', () => {
     beforeEach(() => {
-      vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+      vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
       vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([
         {
           guild: { id: 'g1', name: 'Ops Guild', icon: '' },
@@ -509,7 +556,7 @@ describe('AddServiceModal', () => {
     })
 
     it('sends every checked channel in a stable order', async () => {
-      vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+      vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
       vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
       const spy = vi
         .spyOn(endpoints, 'createServer')

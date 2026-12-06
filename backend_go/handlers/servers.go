@@ -19,6 +19,7 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
+	"watchemgo/features"
 	"watchemgo/notify"
 )
 
@@ -61,8 +62,9 @@ type Querier interface {
 
 // ServerHandler holds dependencies for server management endpoints.
 type ServerHandler struct {
-	Queries Querier
-	Pool    TxBeginner // nil-safe: if nil, Create runs without a transaction (tests).
+	Queries  Querier
+	Pool     TxBeginner   // nil-safe: if nil, Create runs without a transaction (tests).
+	Features features.Set // optional alert channels a monitor may enable
 }
 
 // monitorResponse is the public representation of a monitor.
@@ -185,16 +187,9 @@ type serverRequest struct {
 	DiscordChannelID *string  `json:"discord_channel_id"`
 	SlackChannelID   *string  `json:"slack_channel_id"`
 	SlackWorkspaceID *string  `json:"slack_workspace_id"`
-}
 
-// hasChannel returns true if the given channel name is in NotifyChannels.
-func (req *serverRequest) hasChannel(name string) bool {
-	for _, ch := range req.NotifyChannels {
-		if ch == name {
-			return true
-		}
-	}
-	return false
+	// notify is NotifyChannels parsed by validate.
+	notify struct{ email, discord, slack bool }
 }
 
 // maxNameLen is the maximum allowed length for a server name.
@@ -211,12 +206,27 @@ const (
 )
 
 // validate returns an error message if the request is invalid, or "" if valid.
-func (req *serverRequest) validate() string {
+// feats are the optional alert channels that are turned on.
+func (req *serverRequest) validate(feats features.Set) string {
 	if req.NotifyChannels == nil {
-		req.NotifyChannels = []string{"email"}
+		req.NotifyChannels = []string{notify.ChannelEmail}
 	}
 	if len(req.NotifyChannels) == 0 {
 		return "at least one notification channel must be enabled"
+	}
+	for _, ch := range req.NotifyChannels {
+		switch {
+		case ch == notify.ChannelEmail:
+			req.notify.email = true
+		case ch != notify.ChannelDiscord && ch != notify.ChannelSlack:
+			return fmt.Sprintf("unknown notification channel %q", ch)
+		case !feats.On(ch):
+			return fmt.Sprintf("notification channel %q is turned off", ch)
+		case ch == notify.ChannelDiscord:
+			req.notify.discord = true
+		default:
+			req.notify.slack = true
+		}
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
@@ -243,7 +253,7 @@ func (req *serverRequest) validate() string {
 	if nonEmpty(req.SlackWorkspaceID) && !slackWorkspaceIDRe.MatchString(*req.SlackWorkspaceID) {
 		return "slack_workspace_id must be a valid Slack workspace ID"
 	}
-	if req.hasChannel("slack") {
+	if req.notify.slack {
 		if !nonEmpty(req.SlackWorkspaceID) {
 			return "slack_workspace_id is required when Slack notifications are enabled"
 		}
@@ -293,14 +303,14 @@ const maxBodySize = 1 << 20
 
 // decodeAndValidate reads a JSON request body (with size limit) into a
 // serverRequest and validates it. Returns false if it wrote an error response.
-func decodeAndValidate(w http.ResponseWriter, r *http.Request) (serverRequest, bool) {
+func decodeAndValidate(w http.ResponseWriter, r *http.Request, feats features.Set) (serverRequest, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodySize)
 	var req serverRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return req, false
 	}
-	if msg := req.validate(); msg != "" {
+	if msg := req.validate(feats); msg != "" {
 		http.Error(w, msg, http.StatusBadRequest)
 		return req, false
 	}
@@ -326,7 +336,7 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, ok := decodeAndValidate(w, r)
+	req, ok := decodeAndValidate(w, r, h.Features)
 	if !ok {
 		return
 	}
@@ -404,10 +414,10 @@ func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.U
 		Name:             req.Name,
 		IntervalSec:      req.IntervalSec,
 		GracePeriod:      req.GracePeriod,
-		NotifyEmail:      req.hasChannel("email"),
-		NotifyDiscord:    req.hasChannel("discord"),
+		NotifyEmail:      req.notify.email,
+		NotifyDiscord:    req.notify.discord,
 		DiscordChannelID: optText(req.DiscordChannelID),
-		NotifySlack:      req.hasChannel("slack"),
+		NotifySlack:      req.notify.slack,
 		SlackChannelID:   optText(req.SlackChannelID),
 		SlackWorkspaceID: optText(req.SlackWorkspaceID),
 	})
@@ -525,7 +535,7 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	req, ok := decodeAndValidate(w, r)
+	req, ok := decodeAndValidate(w, r, h.Features)
 	if !ok {
 		return
 	}
@@ -536,10 +546,10 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Name:             req.Name,
 		IntervalSec:      req.IntervalSec,
 		GracePeriod:      req.GracePeriod,
-		NotifyEmail:      req.hasChannel("email"),
-		NotifyDiscord:    req.hasChannel("discord"),
+		NotifyEmail:      req.notify.email,
+		NotifyDiscord:    req.notify.discord,
 		DiscordChannelID: optText(req.DiscordChannelID),
-		NotifySlack:      req.hasChannel("slack"),
+		NotifySlack:      req.notify.slack,
 		SlackChannelID:   optText(req.SlackChannelID),
 		SlackWorkspaceID: optText(req.SlackWorkspaceID),
 		UserID:           uid,

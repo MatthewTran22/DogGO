@@ -179,6 +179,7 @@ jobs:
                 -e "DISCORD_CALLBACK_URL=${{ secrets.DISCORD_CALLBACK_URL }}" \
                 -e "SESSION_SECRET=${{ secrets.SESSION_SECRET }}" \
                 -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
+                -e "FEATURES=${{ vars.FEATURES }}" \
                 -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
                 -e "SLACK_CLIENT_SECRET=${{ secrets.SLACK_CLIENT_SECRET }}" \
                 -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
@@ -204,6 +205,7 @@ jobs:
                 -e "SMTP_PASS=${{ secrets.SMTP_PASS }}" \
                 -e "SMTP_FROM=${{ secrets.SMTP_FROM }}" \
                 -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
+                -e "FEATURES=${{ vars.FEATURES }}" \
                 -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
                 -e "POLL_INTERVAL=5s" \
                 ${{ env.APP_IMAGE }} ./alertworker
@@ -439,6 +441,7 @@ jobs:
                 -e "DISCORD_CALLBACK_URL=${{ secrets.DISCORD_CALLBACK_URL }}" \
                 -e "SESSION_SECRET=${{ secrets.SESSION_SECRET }}" \
                 -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
+                -e "FEATURES=${{ vars.FEATURES }}" \
                 -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
                 -e "SLACK_CLIENT_SECRET=${{ secrets.SLACK_CLIENT_SECRET }}" \
                 -e "SLACK_CALLBACK_URL=${{ secrets.SLACK_CALLBACK_URL }}" \
@@ -464,6 +467,7 @@ jobs:
                 -e "SMTP_PASS=${{ secrets.SMTP_PASS }}" \
                 -e "SMTP_FROM=${{ secrets.SMTP_FROM }}" \
                 -e "DISCORD_BOT_TOKEN=${{ secrets.DISCORD_BOT_TOKEN }}" \
+                -e "FEATURES=${{ vars.FEATURES }}" \
                 -e "SLACK_CLIENT_ID=${{ secrets.SLACK_CLIENT_ID }}" \
                 "$PREV_APP" ./alertworker
             fi

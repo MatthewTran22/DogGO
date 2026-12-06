@@ -133,11 +133,14 @@ export type SessionUser = {
   provider: string
 }
 
-// GET /api/config — keys are only present if the corresponding env var is set.
+// GET /api/config — the optional keys are only present if the corresponding
+// env var is set. `features` lists the optional alert channels turned on
+// (e.g. ["discord"]); email is always available and never listed.
 export type AppConfig = {
   mock_mode?: 'true'
   discord_client_id?: string
   slack_client_id?: string
+  features: string[]
 }
 
 // GET /api/user, PUT /api/user

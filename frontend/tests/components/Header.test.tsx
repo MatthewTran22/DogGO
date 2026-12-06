@@ -24,7 +24,7 @@ function renderHeader(props: Parameters<typeof Header>[0] = {}) {
 
 describe('Header', () => {
   it('renders brand and docs links without an account pill when signed out', () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
     const { getByRole, queryByRole } = renderHeader()
     expect(getByRole('link', { name: 'Docs' })).toHaveAttribute('href', '/docs')
     expect(
@@ -34,20 +34,20 @@ describe('Header', () => {
   })
 
   it('shows the local demo label when /api/config reports mock mode', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ mock_mode: 'true' })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ mock_mode: 'true', features: [] })
     const { findByText } = renderHeader()
     expect(await findByText('Local demo: alerts go to the logs')).toBeInTheDocument()
   })
 
   it('hides the demo label when mock mode is off', async () => {
-    const spy = vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    const spy = vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
     const { queryByText } = renderHeader({ user })
     await vi.waitFor(() => expect(spy).toHaveBeenCalled())
     expect(queryByText(/Local demo/)).toBeNull()
   })
 
   it('toggles the account menu from the pill button', () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
     const { getByRole, queryByRole } = renderHeader({ user })
     const pill = getByRole('button', { name: 'Ada Lovelace' })
     expect(pill).toHaveAttribute('aria-expanded', 'false')
@@ -71,7 +71,7 @@ describe('Header', () => {
   })
 
   it('omits the avatar image when the user has none', () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
     const { getByRole } = renderHeader({ user: { ...user, avatar_url: '' } })
     expect(
       getByRole('button', { name: 'Ada Lovelace' }).querySelector('img'),
@@ -79,7 +79,7 @@ describe('Header', () => {
   })
 
   it('Settings item calls onOpenSettings and closes the menu', () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
     const onOpenSettings = vi.fn()
     const onSignOut = vi.fn()
     const { getByRole, queryByRole } = renderHeader({
@@ -99,7 +99,7 @@ describe('Header', () => {
   })
 
   it('Sign out item calls onSignOut and closes the menu', () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
     const onOpenSettings = vi.fn()
     const onSignOut = vi.fn()
     const { getByRole, queryByRole } = renderHeader({
@@ -115,7 +115,7 @@ describe('Header', () => {
   })
 
   it('menu items are safe without callbacks', () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
     const { getByRole, queryByRole } = renderHeader({ user })
     fireEvent.click(getByRole('button', { name: 'Ada Lovelace' }))
     fireEvent.click(getByRole('button', { name: 'Settings' }))
@@ -125,7 +125,7 @@ describe('Header', () => {
   })
 
   it('closes the menu on an outside mousedown', () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
     const { getByRole, queryByRole } = renderHeader({ user })
     fireEvent.click(getByRole('button', { name: 'Ada Lovelace' }))
     fireEvent.mouseDown(document.body)

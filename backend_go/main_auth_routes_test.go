@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchemgo/auth"
+	"watchemgo/features"
 	"watchemgo/handlers"
 	"watchemgo/recovery"
 )
@@ -138,23 +139,29 @@ func TestMeHandler(t *testing.T) {
 }
 
 func TestConfigHandler(t *testing.T) {
+	discordOnly := features.Set{features.Discord: true}
+	both := features.Set{features.Discord: true, features.Slack: true}
 	for _, tc := range []struct {
 		name                     string
+		feats                    features.Set
 		mock, discordID, slackID string
-		want                     map[string]string
+		want                     map[string]any
 	}{
-		{"empty", "false", "", "", map[string]string{}},
-		{"mock mode", "true", "", "", map[string]string{"mock_mode": "true"}},
-		{"client ids", "false", "d-123", "s-456", map[string]string{"discord_client_id": "d-123", "slack_client_id": "s-456"}},
+		{"empty", features.Set{}, "false", "", "", map[string]any{"features": []any{}}},
+		{"mock mode", features.Set{}, "true", "", "", map[string]any{"features": []any{}, "mock_mode": "true"}},
+		{"client ids", both, "false", "d-123", "s-456", map[string]any{"features": []any{"discord", "slack"}, "discord_client_id": "d-123", "slack_client_id": "s-456"}},
+		{"slack off hides its client id", discordOnly, "false", "d-123", "s-456", map[string]any{"features": []any{"discord"}, "discord_client_id": "d-123"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("MOCK_MODE", tc.mock)
 			t.Setenv("DISCORD_CLIENT_ID", tc.discordID)
 			t.Setenv("SLACK_CLIENT_ID", tc.slackID)
 			w := httptest.NewRecorder()
-			configHandler(w, newRequest(http.MethodGet, "/api/config"))
+			configHandler(tc.feats)(w, newRequest(http.MethodGet, "/api/config"))
 			assert.Equal(t, http.StatusOK, w.Code)
-			assert.Equal(t, tc.want, decodeJSON(t, w))
+			var got map[string]any
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&got))
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }

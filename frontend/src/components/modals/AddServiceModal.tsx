@@ -6,6 +6,7 @@ import CodeBlock from '../CodeBlock'
 import ProviderIcon from '../ProviderIcon'
 import { Field, FormError, TextInput } from '../Field'
 import ChannelCheckboxes from './ChannelCheckboxes'
+import { restrictChannels, toNotifyChannels, useAvailableChannels, type Channels } from './channels'
 import DiscordPicker from './DiscordPicker'
 import SlackPicker from './SlackPicker'
 import { useCreateServer } from '../../api/hooks/useServers'
@@ -30,15 +31,6 @@ type Props = {
 
 type Phase = 'form' | 'result'
 
-type Channels = { email: boolean; discord: boolean; slack: boolean }
-
-type PendingStash = {
-  add?: boolean
-  editId?: string | null
-  name?: string
-  channel?: 'email' | 'discord' | 'slack' | 'google'
-}
-
 // Maps the user's signup provider to the channel that should be checked by
 // default. Slack is never default-checked because it's not a sign-in method.
 function defaultChannelsForProvider(provider: string | undefined): Channels {
@@ -57,6 +49,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   const providersQuery = useProviders()
   const create = useCreateServer()
   const qc = useQueryClient()
+  const available = useAvailableChannels()
 
   // Mirror legacy `discordGuilds = null` reset on modal open: drop any cached
   // 403 / empty workspace list so a freshly opened modal reflects the latest
@@ -69,8 +62,8 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   // Hydrate from a pending OAuth-flow stash, if any. Read-and-clear runs
   // once at mount; Dashboard remounts this modal via a key prop on every
   // open, so consuming the stash here is safe.
-  const [initialStash] = useState<PendingStash | null>(() => {
-    const stash = getPendingMonitor<PendingStash>()
+  const [initialStash] = useState(() => {
+    const stash = getPendingMonitor()
     if (stash) clearPendingMonitor()
     return stash
   })
@@ -79,15 +72,19 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   const [interval, setInterval] = useState('00:05:00')
   const intervalMask = useIntervalMask(interval, setInterval)
   const [grace, setGrace] = useState('3')
-  const [channels, setChannels] = useState<Channels>(() => {
+  // The defaults (sign-up provider, or the channel the user was enabling
+  // before an OAuth redirect) are shown restricted to the channels turned on,
+  // until the user edits them. Config that loads later updates them only if
+  // the user hasn't touched the checkboxes.
+  const [defaults, setDefaults] = useState<Channels>(() => {
     const base = defaultChannelsForProvider(me.data?.provider)
     if (initialStash?.channel === 'discord') base.discord = true
     if (initialStash?.channel === 'slack') base.slack = true
-    if (initialStash?.channel === 'email' || initialStash?.channel === 'google') {
-      base.email = true
-    }
+    if (initialStash?.channel === 'google') base.email = true
     return base
   })
+  const [edited, setEdited] = useState<Channels | null>(null)
+  const channels = edited ?? restrictChannels(defaults, available)
   const [discordChannelId, setDiscordChannelId] = useState<string | null>(null)
   const [slackWorkspaceId, setSlackWorkspaceId] = useState<string | null>(null)
   const [slackChannelId, setSlackChannelId] = useState<string | null>(null)
@@ -104,7 +101,8 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
     setName('')
     setInterval('00:05:00')
     setGrace('3')
-    setChannels(defaultChannelsForProvider(me.data?.provider))
+    setDefaults(defaultChannelsForProvider(me.data?.provider))
+    setEdited(null)
     setDiscordChannelId(null)
     setSlackWorkspaceId(null)
     setSlackChannelId(null)
@@ -140,9 +138,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
     const { intervalSec, gracePeriod } = schedule
     setValidationError(undefined)
 
-    const notifyChannels = (
-      ['email', 'discord', 'slack'] as const
-    ).filter((c) => channels[c])
+    const notifyChannels = toNotifyChannels(channels, available)
 
     create.mutate(
       {
@@ -150,9 +146,9 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
         interval_sec: intervalSec,
         grace_period: gracePeriod,
         notify_channels: notifyChannels,
-        discord_channel_id: channels.discord ? discordChannelId : null,
-        slack_workspace_id: channels.slack ? slackWorkspaceId : null,
-        slack_channel_id: channels.slack ? slackChannelId : null,
+        discord_channel_id: notifyChannels.includes('discord') ? discordChannelId : null,
+        slack_workspace_id: notifyChannels.includes('slack') ? slackWorkspaceId : null,
+        slack_channel_id: notifyChannels.includes('slack') ? slackChannelId : null,
       },
       {
         onSuccess: (data) => {
@@ -225,8 +221,9 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
           <Field label=" ">
             <ChannelCheckboxes
               value={channels}
-              onChange={setChannels}
+              onChange={setEdited}
               idPrefix="srv"
+              available={available}
             />
             {channels.email && !googleLinked ? (
               <div className={pickerStyles.picker}>
@@ -246,14 +243,14 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
                 </a>
               </div>
             ) : null}
-            {channels.discord ? (
+            {channels.discord && available.includes('discord') ? (
               <DiscordPicker
                 channelId={discordChannelId}
                 onChange={setDiscordChannelId}
                 pendingMonitorName={name}
               />
             ) : null}
-            {channels.slack ? (
+            {channels.slack && available.includes('slack') ? (
               <SlackPicker
                 workspaceId={slackWorkspaceId}
                 channelId={slackChannelId}
