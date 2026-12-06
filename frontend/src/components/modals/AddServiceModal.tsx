@@ -243,14 +243,14 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
                 </a>
               </div>
             ) : null}
-            {channels.discord && available.includes('discord') ? (
+            {channels.discord ? (
               <DiscordPicker
                 channelId={discordChannelId}
                 onChange={setDiscordChannelId}
                 pendingMonitorName={name}
               />
             ) : null}
-            {channels.slack && available.includes('slack') ? (
+            {channels.slack ? (
               <SlackPicker
                 workspaceId={slackWorkspaceId}
                 channelId={slackChannelId}

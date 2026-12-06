@@ -214,7 +214,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
             </a>
           </div>
         ) : null}
-        {channels.discord && available.includes('discord') ? (
+        {channels.discord ? (
           <DiscordPicker
             channelId={discordChannelId}
             onChange={setDiscordChannelId}
@@ -222,7 +222,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
             pendingMonitorEditId={service?.id}
           />
         ) : null}
-        {channels.slack && available.includes('slack') ? (
+        {channels.slack ? (
           <SlackPicker
             workspaceId={slackWorkspaceId}
             channelId={slackChannelId}

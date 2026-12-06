@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -57,7 +58,7 @@ func Parse(data []byte) (Set, error) {
 	}
 	set := Set{}
 	for name, on := range cfg.AlertChannels {
-		if !known(name) {
+		if !slices.Contains(All, name) {
 			return nil, fmt.Errorf("features.json: unknown alert channel %q (known: %s)", name, strings.Join(All, ", "))
 		}
 		if on == nil {
@@ -71,13 +72,4 @@ func Parse(data []byte) (Set, error) {
 		}
 	}
 	return set, nil
-}
-
-func known(name string) bool {
-	for _, f := range All {
-		if f == name {
-			return true
-		}
-	}
-	return false
 }
