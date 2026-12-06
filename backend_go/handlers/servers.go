@@ -51,10 +51,10 @@ type Querier interface {
 	LockUser(ctx context.Context, id uuid.UUID) error
 	CheckMonitorLimit(ctx context.Context, userID uuid.UUID) (sqlc.CheckMonitorLimitRow, error)
 	GetMonitorUsage(ctx context.Context, userID uuid.UUID) (sqlc.GetMonitorUsageRow, error)
-	CreateMonitor(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
+	CreateMonitor(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.MonitorsLive, error)
 	ListMonitorsByUserID(ctx context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error)
-	GetMonitor(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error)
-	UpdateMonitor(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
+	GetMonitor(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.MonitorsLive, error)
+	UpdateMonitor(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.MonitorsLive, error)
 	DeleteMonitor(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
 	RotateAPIKey(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
 }
@@ -77,6 +77,8 @@ type monitorResponse struct {
 	GracePeriod            int32      `json:"grace_period"`
 	Status                 string     `json:"status"`
 	LastPingAt             *time.Time `json:"last_ping_at"`
+	DueAt                  *time.Time `json:"due_at"`
+	DeadlineAt             *time.Time `json:"deadline_at"`
 	CreatedAt              time.Time  `json:"created_at"`
 	NotifyEmail            bool       `json:"notify_email"`
 	NotifyDiscord          bool       `json:"notify_discord"`
@@ -117,13 +119,6 @@ func optText(p *string) pgtype.Text {
 	return nullableText(*p)
 }
 
-func gapStatus(status string, deadline, gap pgtype.Timestamptz) string {
-	if status == sqlc.MonitorStatusActive && gap.Valid && deadline.Valid && !deadline.Time.After(time.Now()) {
-		return "unknown"
-	}
-	return status
-}
-
 func timestampPtr(t pgtype.Timestamptz) *time.Time {
 	if t.Valid {
 		return &t.Time
@@ -131,17 +126,21 @@ func timestampPtr(t pgtype.Timestamptz) *time.Time {
 	return nil
 }
 
-func toMonitorResponse(m sqlc.Monitor) monitorResponse {
+// toMonitorResponse reads the monitors_live view, so status, due time and
+// deadline are the values computed in SQL.
+func toMonitorResponse(m sqlc.MonitorsLive) monitorResponse {
 	return monitorResponse{
 		ID:                     m.ID,
 		UserID:                 m.UserID,
 		Name:                   m.Name,
 		IntervalSec:            m.IntervalSec,
 		GracePeriod:            m.GracePeriod,
-		Status:                 gapStatus(m.Status, m.TriggerAt, m.MonitoringGapStartedAt),
+		Status:                 m.EffectiveStatus,
 		MonitoringGapStartedAt: timestampPtr(m.MonitoringGapStartedAt),
 		MonitoringGapEndedAt:   timestampPtr(m.MonitoringGapEndedAt),
 		LastPingAt:             timestampPtr(m.LastPingAt),
+		DueAt:                  timestampPtr(m.DueAt),
+		DeadlineAt:             timestampPtr(m.DeadlineAt),
 		CreatedAt:              m.CreatedAt,
 		NotifyEmail:            m.NotifyEmail,
 		NotifyDiscord:          m.NotifyDiscord,
@@ -155,7 +154,7 @@ func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 // toListResponse converts a dashboard list row to its API shape. An empty
 // Slack team name is treated as absent.
 func toListResponse(r sqlc.ListMonitorsByUserIDRow) monitorResponse {
-	resp := toMonitorResponse(r.Monitor)
+	resp := toMonitorResponse(r.MonitorsLive)
 	if r.SlackWorkspaceName.Valid && r.SlackWorkspaceName.String != "" {
 		resp.SlackWorkspaceName = &r.SlackWorkspaceName.String
 	}
@@ -333,7 +332,7 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		monitor  sqlc.Monitor
+		monitor  sqlc.MonitorsLive
 		limitHit bool
 		err      error
 	)
@@ -361,8 +360,8 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 // createInTx wraps the limit check and monitor insert in a single transaction.
 // The FOR UPDATE on the user row serializes concurrent creates for the same user.
-func (h *ServerHandler) createInTx(ctx context.Context, uid uuid.UUID, req serverRequest) (sqlc.Monitor, bool, error) {
-	var monitor sqlc.Monitor
+func (h *ServerHandler) createInTx(ctx context.Context, uid uuid.UUID, req serverRequest) (sqlc.MonitorsLive, bool, error) {
+	var monitor sqlc.MonitorsLive
 	var limitHit bool
 	err := WithTx(ctx, h.Pool, func(q *sqlc.Queries) error {
 		var err error
@@ -373,10 +372,10 @@ func (h *ServerHandler) createInTx(ctx context.Context, uid uuid.UUID, req serve
 		return err
 	})
 	if errors.Is(err, errLimitHit) {
-		return sqlc.Monitor{}, true, nil
+		return sqlc.MonitorsLive{}, true, nil
 	}
 	if err != nil {
-		return sqlc.Monitor{}, false, err
+		return sqlc.MonitorsLive{}, false, err
 	}
 	return monitor, false, nil
 }
@@ -386,18 +385,18 @@ var errLimitHit = errors.New("monitor limit reached")
 
 // createMonitor checks the monitor limit and inserts a new monitor.
 // It works with any Querier (real *sqlc.Queries or a mock).
-func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.UUID, req serverRequest) (sqlc.Monitor, bool, error) {
+func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.UUID, req serverRequest) (sqlc.MonitorsLive, bool, error) {
 	// Lock the user row in its own statement first, so the count below sees any
 	// monitor a concurrent create committed while we waited (see LockUser).
 	if err := q.LockUser(ctx, uid); err != nil {
-		return sqlc.Monitor{}, false, err
+		return sqlc.MonitorsLive{}, false, err
 	}
 	limit, err := q.CheckMonitorLimit(ctx, uid)
 	if err != nil {
-		return sqlc.Monitor{}, false, err
+		return sqlc.MonitorsLive{}, false, err
 	}
 	if limit.MonitorLimit.Valid && limit.MonitorCount >= limit.MonitorLimit.Int32 {
-		return sqlc.Monitor{}, true, nil
+		return sqlc.MonitorsLive{}, true, nil
 	}
 
 	monitor, err := q.CreateMonitor(ctx, sqlc.CreateMonitorParams{
@@ -413,7 +412,7 @@ func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.U
 		SlackWorkspaceID: optText(req.SlackWorkspaceID),
 	})
 	if err != nil {
-		return sqlc.Monitor{}, false, err
+		return sqlc.MonitorsLive{}, false, err
 	}
 	return monitor, false, nil
 }
@@ -500,7 +499,7 @@ func (h *ServerHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// GetMonitor has AND user_id = $2 — ownership enforced at query level.
-	monitor, err := h.Queries.GetMonitor(r.Context(), sqlc.GetMonitorParams{
+	row, err := h.Queries.GetMonitor(r.Context(), sqlc.GetMonitorParams{
 		ID:     mid,
 		UserID: uid,
 	})
@@ -513,7 +512,7 @@ func (h *ServerHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, toMonitorResponse(monitor))
+	WriteJSON(w, http.StatusOK, toMonitorResponse(row))
 }
 
 func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {

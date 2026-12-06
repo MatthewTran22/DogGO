@@ -1,5 +1,5 @@
 -- name: CreateMonitor :one
-INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
+INSERT INTO monitors_live (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING *;
 
@@ -8,7 +8,7 @@ SELECT * FROM monitors
 WHERE id = $1;
 
 -- name: GetMonitor :one
-SELECT * FROM monitors
+SELECT * FROM monitors_live
 WHERE id = $1 AND user_id = $2;
 
 -- name: GetMonitorPage :one
@@ -16,16 +16,15 @@ WHERE id = $1 AND user_id = $2;
 -- read their monitor; anonymous and non-owner viewers can read it only when
 -- public access is enabled. The same no-row result is used for private and
 -- nonexistent UUIDs so callers do not leak monitor existence.
--- interval_sec and grace_period let the page show the countdown to the next
+-- due_at and deadline_at let the page show the countdown to the next
 -- expected ping; they are schedule, not credentials or notification config.
-SELECT m.id, m.name, m.status, m.last_ping_at, m.trigger_at,
-       m.interval_sec, m.grace_period,
+SELECT m.id, m.name, m.last_ping_at, m.due_at, m.deadline_at, m.effective_status,
        m.monitoring_gap_started_at, m.monitoring_gap_ended_at,
        outage.started_at AS outage_started_at, outage.ended_at AS outage_ended_at,
        now()::timestamptz AS observed_at,
        (sqlc.narg('viewer_user_id')::uuid IS NOT NULL
         AND m.user_id = sqlc.narg('viewer_user_id')::uuid) AS is_owner
-FROM monitors m
+FROM monitors_live m
 -- Joined as a table (not a subquery) so sqlc knows the outage columns can be
 -- NULL: the latest gap, only if it ended within the last 24 hours.
 LEFT JOIN monitoring_gaps outage
@@ -44,7 +43,7 @@ WHERE m.id = @id
 -- NULL for every row and so do not affect ordering. created_at DESC is the
 -- final tie-breaker for all modes.
 SELECT sqlc.embed(m), si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
-FROM monitors m
+FROM monitors_live m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
 WHERE m.user_id = @user_id
   AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
@@ -57,13 +56,13 @@ ORDER BY
 LIMIT @page_limit OFFSET @page_offset;
 
 -- name: UpdateMonitor :one
--- Deadline math is done in bigint: interval_sec * grace_period can exceed the
--- 32-bit INTEGER range before LEAST applies the 1-hour cap.
-UPDATE monitors
+-- Through monitors_live so RETURNING carries the recomputed liveness values
+-- in the same statement.
+UPDATE monitors_live
 SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
     trigger_at = CASE
         WHEN status = 'active' AND last_ping_at IS NOT NULL
-        THEN last_ping_at + make_interval(secs => $3::int::bigint + LEAST($3::int::bigint * $4::int::bigint, 3600))
+        THEN monitor_grace_end(last_ping_at, $3::int, $4::int)
         ELSE trigger_at
     END
 WHERE id = $1 AND user_id = $11
@@ -115,7 +114,7 @@ updated AS (
         monitoring_gap_ended_at = CASE WHEN sqlc.arg(heartbeat_at)::timestamptz >= m.monitoring_gap_ended_at THEN NULL ELSE m.monitoring_gap_ended_at END,
         status = CASE WHEN m.status IN ('pending', 'down') AND (m.last_ping_at IS NULL OR sqlc.arg(heartbeat_at)::timestamptz > m.last_ping_at)
             AND (m.monitoring_gap_ended_at IS NULL OR sqlc.arg(heartbeat_at)::timestamptz >= m.monitoring_gap_ended_at) THEN 'active' ELSE m.status END,
-        trigger_at = GREATEST(m.last_ping_at, sqlc.arg(heartbeat_at)::timestamptz) + make_interval(secs => m.interval_sec::bigint + LEAST(m.interval_sec::bigint * m.grace_period, 3600))
+        trigger_at = monitor_grace_end(GREATEST(m.last_ping_at, sqlc.arg(heartbeat_at)::timestamptz), m.interval_sec, m.grace_period)
     FROM previous
     WHERE m.id = previous.id
     RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period,
@@ -186,18 +185,12 @@ WITH marked AS (
         SELECT id FROM monitors
         WHERE status = 'active'
           AND monitoring_is_ready()
-          -- Unknown starts once both recovery and the original deadline have passed.
-          -- Allow 24 minutes for a fresh ping without changing heartbeat evidence.
-          AND CASE WHEN monitoring_gap_ended_at IS NOT NULL
-              THEN GREATEST(trigger_at, monitoring_gap_ended_at) + interval '24 minutes'
-              ELSE trigger_at END <= now()
+          AND monitor_deadline(trigger_at, monitoring_gap_ended_at) <= now()
         FOR UPDATE SKIP LOCKED
         LIMIT @batch_size
     ) stale
     WHERE m.id = stale.id AND m.status = 'active'
-      AND CASE WHEN m.monitoring_gap_ended_at IS NOT NULL
-          THEN GREATEST(m.trigger_at, m.monitoring_gap_ended_at) + interval '24 minutes'
-          ELSE m.trigger_at END <= now()
+      AND monitor_deadline(m.trigger_at, m.monitoring_gap_ended_at) <= now()
     RETURNING m.id, m.name
 ),
 enqueued AS (

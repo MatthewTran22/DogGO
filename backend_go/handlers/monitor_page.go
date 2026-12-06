@@ -48,11 +48,10 @@ type monitorPageResponse struct {
 	Name                   string     `json:"name"`
 	Status                 string     `json:"status"`
 	LastHeartbeatAt        *time.Time `json:"last_heartbeat_at"`
-	// Schedule only, for the page's deadline countdown.
-	IntervalSec int32     `json:"interval_sec"`
-	GracePeriod int32     `json:"grace_period"`
-	ObservedAt  time.Time `json:"observed_at"`
-	IsOwner     bool      `json:"is_owner"`
+	DueAt                  *time.Time `json:"due_at"`
+	DeadlineAt             *time.Time `json:"deadline_at"`
+	ObservedAt             time.Time  `json:"observed_at"`
+	IsOwner                bool       `json:"is_owner"`
 }
 
 type publicAccessResponse struct {
@@ -133,14 +132,14 @@ func (h *MonitorPageHandler) Show(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, monitorPageResponse{
 		ID:                     monitor.ID,
 		Name:                   monitor.Name,
-		Status:                 gapStatus(monitor.Status, monitor.TriggerAt, monitor.MonitoringGapStartedAt),
+		Status:                 monitor.EffectiveStatus,
 		MonitoringGapStartedAt: timestampPtr(monitor.MonitoringGapStartedAt),
 		MonitoringGapEndedAt:   timestampPtr(monitor.MonitoringGapEndedAt),
 		OutageStartedAt:        timestampPtr(monitor.OutageStartedAt),
 		OutageEndedAt:          timestampPtr(monitor.OutageEndedAt),
 		LastHeartbeatAt:        timestampPtr(monitor.LastPingAt),
-		IntervalSec:            monitor.IntervalSec,
-		GracePeriod:            monitor.GracePeriod,
+		DueAt:                  timestampPtr(monitor.DueAt),
+		DeadlineAt:             timestampPtr(monitor.DeadlineAt),
 		ObservedAt:             monitor.ObservedAt,
 		IsOwner:                monitor.IsOwner.Valid && monitor.IsOwner.Bool,
 	})

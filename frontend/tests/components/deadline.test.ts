@@ -13,6 +13,9 @@ const monitor = (over: Partial<Monitor> = {}): Monitor => ({
   grace_period: 2,
   status: 'active',
   last_ping_at: ago(30),
+  // As the API computes them: due 300 s after the ping, deadline after 900 s.
+  due_at: ago(30 - 300),
+  deadline_at: ago(30 - 900),
   created_at: ago(86400),
   notify_email: true,
   notify_discord: false,
@@ -24,38 +27,41 @@ const monitor = (over: Partial<Monitor> = {}): Monitor => ({
   ...over,
 })
 
+// Due time and deadline come from the API; the frontend only measures now
+// against them. (The rules themselves are tested in SQL: TestLivenessFunctions.)
+const timed = (lastAgo: number, dueIn: number, deadlineIn: number, over: Partial<Monitor> = {}) =>
+  monitor({ last_ping_at: ago(lastAgo), due_at: ago(-dueIn), deadline_at: ago(-deadlineIn), ...over })
+
 describe('deadlineFor', () => {
-  it('counts down the interval while on time', () => {
-    // 300 s interval + min(600, 3600) s grace = 900 s window.
-    expect(deadlineFor(monitor(), NOW)).toEqual({ state: 'on-time', fraction: 30 / 900, dueAt: 300 / 900, secondsLeft: 270 })
+  it('counts down to the due time while on time', () => {
+    expect(deadlineFor(timed(30, 270, 870), NOW)).toEqual({ state: 'on-time', fraction: 30 / 900, dueAt: 300 / 900, secondsLeft: 270 })
   })
 
-  it('counts down to being marked down during grace', () => {
-    expect(deadlineFor(monitor({ last_ping_at: ago(400) }), NOW)).toMatchObject({ state: 'grace', secondsLeft: 500 })
+  it('counts down to the deadline during grace', () => {
+    expect(deadlineFor(timed(400, -100, 500), NOW)).toMatchObject({ state: 'grace', secondsLeft: 500 })
   })
 
-  it('caps grace at one hour, like the backend', () => {
-    // 24 h interval × grace 3 would be 72 h; capped to 1 h.
-    const d = deadlineFor(monitor({ interval_sec: 86400, grace_period: 3, last_ping_at: ago(86400 + 60) }), NOW)
-    expect(d).toMatchObject({ state: 'grace', secondsLeft: 3540 })
+  it("uses the API's deadline as is, e.g. extended after a monitoring gap", () => {
+    // Grace ended an hour ago, but the API's deadline is 24 minutes away.
+    expect(deadlineFor(timed(3 * 3600, -2 * 3600, 24 * 60), NOW)).toMatchObject({ state: 'grace', secondsLeft: 24 * 60 })
   })
 
-  it('is overdue past the window until the checker marks it down', () => {
-    expect(deadlineFor(monitor({ last_ping_at: ago(1000) }), NOW)).toMatchObject({ state: 'overdue', fraction: 1, secondsLeft: 0 })
+  it('is overdue past the deadline until the checker marks it down', () => {
+    expect(deadlineFor(timed(1000, -700, -100), NOW)).toMatchObject({ state: 'overdue', fraction: 1, secondsLeft: 0 })
   })
 
   it.each([
-    ['pending, no ping yet', { status: 'pending' as const, last_ping_at: null }],
+    ['pending, no heartbeat yet', { status: 'pending' as const, last_ping_at: null, due_at: null, deadline_at: null }],
     ['down', { status: 'down' as const }],
     ['unknown', { status: 'unknown' as const }],
     ['paused', { status: 'paused' as const }],
-    ['coverage gap still open', { monitoring_gap_started_at: ago(60), monitoring_gap_ended_at: null }],
+    ['the API sent no deadline', { deadline_at: null }],
   ])('has no countdown when %s', (_, over) => {
     expect(deadlineFor(monitor(over), NOW)).toBeNull()
   })
 
   it('treats a future ping time (clock skew) as just pinged', () => {
-    expect(deadlineFor(monitor({ last_ping_at: ago(-30) }), NOW)).toMatchObject({ state: 'on-time', fraction: 0, secondsLeft: 300 })
+    expect(deadlineFor(timed(-30, 330, 930), NOW)).toMatchObject({ state: 'on-time', fraction: 0, secondsLeft: 330 })
   })
 })
 

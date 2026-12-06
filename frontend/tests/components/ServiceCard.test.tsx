@@ -13,6 +13,8 @@ const baseMonitor: Monitor = {
   grace_period: 2,
   status: 'active',
   last_ping_at: '2026-05-10T11:59:30Z', // 30s ago
+  due_at: '2026-05-10T12:04:30Z', // + 300 s interval
+  deadline_at: '2026-05-10T12:14:30Z', // + 600 s grace
   created_at: '2026-04-01T00:00:00Z',
   notify_email: true,
   notify_discord: false,
@@ -61,7 +63,12 @@ describe('ServiceCard', () => {
   })
 
   it('counts down live between dashboard refreshes', () => {
-    const { getByText } = renderCard({ ...baseMonitor, interval_sec: 60 })
+    const { getByText } = renderCard({
+      ...baseMonitor,
+      interval_sec: 60,
+      due_at: '2026-05-10T12:00:30Z',
+      deadline_at: '2026-05-10T12:02:30Z',
+    })
     expect(getByText('Next ping due in 30 s')).toBeInTheDocument()
     act(() => {
       vi.advanceTimersByTime(10_000)
@@ -82,7 +89,7 @@ describe('ServiceCard', () => {
   })
 
   it('tells a new monitor apart from a silent one', () => {
-    const { getByText, queryByText } = renderCard({ ...baseMonitor, status: 'pending', last_ping_at: null })
+    const { getByText, queryByText } = renderCard({ ...baseMonitor, status: 'pending', last_ping_at: null, due_at: null, deadline_at: null })
     expect(getByText('Waiting for its first ping')).toBeInTheDocument()
     expect(queryByText(/Next ping due/)).not.toBeInTheDocument()
   })

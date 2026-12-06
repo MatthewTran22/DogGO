@@ -302,10 +302,8 @@ function PageDeadline({ page }: { page: MonitorPage }) {
         service={{
           status: page.status,
           last_ping_at: page.last_heartbeat_at,
-          interval_sec: page.interval_sec,
-          grace_period: page.grace_period,
-          monitoring_gap_started_at: page.monitoring_gap_started_at,
-          monitoring_gap_ended_at: page.monitoring_gap_ended_at,
+          due_at: page.due_at,
+          deadline_at: page.deadline_at,
         }}
       />
     </div>

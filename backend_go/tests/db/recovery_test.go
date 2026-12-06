@@ -157,7 +157,7 @@ func TestExpiredCheckpointStillExcludesHeartbeats(t *testing.T) {
 			var at time.Time
 			require.NoError(t, pool.QueryRow(ctx, "SELECT clock_timestamp()-interval '1 minute'").Scan(&at))
 			at = at.UTC()
-			for _, monitor := range []sqlc.Monitor{held, pinged} {
+			for _, monitor := range []sqlc.MonitorsLive{held, pinged} {
 				_, err := q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: monitor.ApiKey, HeartbeatAt: at})
 				require.NoError(t, err)
 			}
@@ -251,7 +251,7 @@ func TestMonitorPageOutageNoticeSurvivesFreshPingsAndExpires(t *testing.T) {
 		_, err = pool.Exec(ctx, "UPDATE monitors SET status=$2 WHERE id=$1", m.ID, status)
 		require.NoError(t, err)
 		page := read()
-		require.Equal(t, status, page.Status)
+		require.Equal(t, status, page.EffectiveStatus)
 		require.False(t, page.MonitoringGapStartedAt.Valid)
 		require.True(t, page.OutageStartedAt.Valid)
 		require.Equal(t, start, page.OutageStartedAt.Time.UTC())
@@ -262,7 +262,7 @@ func TestMonitorPageOutageNoticeSurvivesFreshPingsAndExpires(t *testing.T) {
 	_, err = q.RecordHeartbeat(ctx, sqlc.RecordHeartbeatParams{ApiKey: m.ApiKey, HeartbeatAt: time.Now()})
 	require.NoError(t, err)
 	page := read()
-	require.Equal(t, "active", page.Status)
+	require.Equal(t, "active", page.EffectiveStatus)
 	require.False(t, page.MonitoringGapEndedAt.Valid, "fresh ping clears monitor recovery state")
 	require.True(t, page.OutageEndedAt.Valid, "fresh ping must not clear the platform PSA")
 	_, err = pool.Exec(ctx, "UPDATE monitoring_gaps SET started_at=now()-interval '25 hours', ended_at=now()-interval '24 hours'")
@@ -330,7 +330,7 @@ func TestRecoveryPreservesEvidenceAndResumesOnFreshPing(t *testing.T) {
 		{"paused", "paused", now.Add(-time.Hour), false},
 		{"never pinged", "pending", time.Time{}, false},
 	}
-	ids := make([]sqlc.Monitor, len(cases))
+	ids := make([]sqlc.MonitorsLive, len(cases))
 	for i, tc := range cases {
 		ids[i] = createTestMonitor(t, q, user.ID, tc.name)
 		if tc.status != "pending" {
@@ -675,7 +675,7 @@ func gapCounts(t *testing.T, pool *pgxpool.Pool, monitorID uuid.UUID) (gaps, fla
 
 // activeMonitorDueLater creates an active monitor whose deadline is in the
 // future, i.e. one a recorded gap would flag.
-func activeMonitorDueLater(t *testing.T, q *sqlc.Queries, pool *pgxpool.Pool, email string) sqlc.Monitor {
+func activeMonitorDueLater(t *testing.T, q *sqlc.Queries, pool *pgxpool.Pool, email string) sqlc.MonitorsLive {
 	t.Helper()
 	user := createTestUser(t, q, email)
 	m := createTestMonitor(t, q, user.ID, "min-gap")

@@ -56,7 +56,7 @@ func startRecovery(t *testing.T, ctx context.Context, pool *pgxpool.Pool) *recov
 
 // processingDownAlert creates a user and monitor and leaves one 'down' alert
 // for it in the processing state, as DequeueAlerts would.
-func processingDownAlert(t *testing.T, q *sqlc.Queries, email, monitorName string) (sqlc.Monitor, sqlc.AlertQueue) {
+func processingDownAlert(t *testing.T, q *sqlc.Queries, email, monitorName string) (sqlc.MonitorsLive, sqlc.AlertQueue) {
 	t.Helper()
 	ctx := context.Background()
 	user := createTestUser(t, q, email)
@@ -122,7 +122,7 @@ func createTestUser(t *testing.T, q *sqlc.Queries, email string) sqlc.User {
 }
 
 // createTestMonitor inserts a monitor and fails the test on error.
-func createTestMonitor(t *testing.T, q *sqlc.Queries, userID uuid.UUID, name string) sqlc.Monitor {
+func createTestMonitor(t *testing.T, q *sqlc.Queries, userID uuid.UUID, name string) sqlc.MonitorsLive {
 	t.Helper()
 	m, err := q.CreateMonitor(context.Background(), sqlc.CreateMonitorParams{
 		UserID:      userID,
@@ -338,8 +338,8 @@ func TestListMonitorsByUserID_SortCreated(t *testing.T) {
 	require.Len(t, rows, 2)
 
 	// ORDER BY created_at DESC — second should come first.
-	assert.Equal(t, second.ID, rows[0].Monitor.ID)
-	assert.Equal(t, first.ID, rows[1].Monitor.ID)
+	assert.Equal(t, second.ID, rows[0].MonitorsLive.ID)
+	assert.Equal(t, first.ID, rows[1].MonitorsLive.ID)
 
 	// Window function should report the total count on every row.
 	assert.Equal(t, int64(2), rows[0].TotalCount)
@@ -365,9 +365,9 @@ func TestListMonitorsByUserID_SortName(t *testing.T) {
 	require.Len(t, rows, 3)
 
 	// ORDER BY name ASC
-	assert.Equal(t, "alpha", rows[0].Monitor.Name)
-	assert.Equal(t, "bravo", rows[1].Monitor.Name)
-	assert.Equal(t, "charlie", rows[2].Monitor.Name)
+	assert.Equal(t, "alpha", rows[0].MonitorsLive.Name)
+	assert.Equal(t, "bravo", rows[1].MonitorsLive.Name)
+	assert.Equal(t, "charlie", rows[2].MonitorsLive.Name)
 	assert.Equal(t, int64(3), rows[0].TotalCount)
 }
 
@@ -400,9 +400,9 @@ func TestListMonitorsByUserID_SortStatus(t *testing.T) {
 	require.Len(t, rows, 3)
 
 	// ORDER BY: down(0) → active(1) → pending(2)
-	assert.Equal(t, down.ID, rows[0].Monitor.ID)
-	assert.Equal(t, active.ID, rows[1].Monitor.ID)
-	assert.Equal(t, pending.ID, rows[2].Monitor.ID)
+	assert.Equal(t, down.ID, rows[0].MonitorsLive.ID)
+	assert.Equal(t, active.ID, rows[1].MonitorsLive.ID)
+	assert.Equal(t, pending.ID, rows[2].MonitorsLive.ID)
 }
 
 func TestListMonitorsByUserID_SortCreated_Search(t *testing.T) {
@@ -446,7 +446,7 @@ func TestListMonitorsByUserID_SortCreated_Search(t *testing.T) {
 			if tt.wantNames != nil {
 				names := make(map[string]bool)
 				for _, r := range rows {
-					names[r.Monitor.Name] = true
+					names[r.MonitorsLive.Name] = true
 				}
 				for _, want := range tt.wantNames {
 					assert.True(t, names[want], "expected %q in results", want)
@@ -476,8 +476,8 @@ func TestListMonitorsByUserID_SortName_SearchAndSort(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
 
-	assert.Equal(t, "alpha-api", rows[0].Monitor.Name)
-	assert.Equal(t, "bravo-api", rows[1].Monitor.Name)
+	assert.Equal(t, "alpha-api", rows[0].MonitorsLive.Name)
+	assert.Equal(t, "bravo-api", rows[1].MonitorsLive.Name)
 	assert.Equal(t, int64(2), rows[0].TotalCount)
 }
 
@@ -502,9 +502,9 @@ func TestListMonitorsByUserID_SortCreated_Tiebreaker(t *testing.T) {
 	require.Len(t, rows, 3)
 
 	// ORDER BY created_at DESC — newest first.
-	assert.Equal(t, third.ID, rows[0].Monitor.ID)
-	assert.Equal(t, second.ID, rows[1].Monitor.ID)
-	assert.Equal(t, first.ID, rows[2].Monitor.ID)
+	assert.Equal(t, third.ID, rows[0].MonitorsLive.ID)
+	assert.Equal(t, second.ID, rows[1].MonitorsLive.ID)
+	assert.Equal(t, first.ID, rows[2].MonitorsLive.ID)
 }
 
 func TestListMonitorsByUserID_SortCreated_SpecialCharSearch(t *testing.T) {
@@ -527,7 +527,7 @@ func TestListMonitorsByUserID_SortCreated_SpecialCharSearch(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
-		assert.Equal(t, pctMon.ID, rows[0].Monitor.ID)
+		assert.Equal(t, pctMon.ID, rows[0].MonitorsLive.ID)
 	})
 
 	t.Run("underscore literal", func(t *testing.T) {
@@ -541,7 +541,7 @@ func TestListMonitorsByUserID_SortCreated_SpecialCharSearch(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
-		assert.Equal(t, underMon.ID, rows[0].Monitor.ID)
+		assert.Equal(t, underMon.ID, rows[0].MonitorsLive.ID)
 	})
 }
 
@@ -1623,8 +1623,9 @@ func TestMonitorPublicAccessLifecycleAndOwnership(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ownerPage.IsOwner.Valid && ownerPage.IsOwner.Bool)
 	assert.Equal(t, monitor.Name, ownerPage.Name)
-	assert.Equal(t, monitor.IntervalSec, ownerPage.IntervalSec)
-	assert.Equal(t, monitor.GracePeriod, ownerPage.GracePeriod)
+	assert.Equal(t, "pending", ownerPage.EffectiveStatus)
+	assert.False(t, ownerPage.DueAt.Valid, "no heartbeat yet: no countdown")
+	assert.False(t, ownerPage.DeadlineAt.Valid)
 
 	_, err = q.GetMonitorPage(ctx, sqlc.GetMonitorPageParams{ID: monitor.ID})
 	assert.ErrorIs(t, err, pgx.ErrNoRows, "anonymous viewers must not read a private monitor")
@@ -1643,7 +1644,7 @@ func TestMonitorPublicAccessLifecycleAndOwnership(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, monitor.ID, publicMonitor.ID)
 	assert.Equal(t, monitor.Name, publicMonitor.Name)
-	assert.Equal(t, sqlc.MonitorStatusPending, publicMonitor.Status)
+	assert.Equal(t, sqlc.MonitorStatusPending, publicMonitor.EffectiveStatus)
 	assert.False(t, publicMonitor.LastPingAt.Valid)
 	assert.False(t, publicMonitor.IsOwner.Valid && publicMonitor.IsOwner.Bool)
 	assert.WithinDuration(t, time.Now().UTC(), publicMonitor.ObservedAt, 5*time.Second)

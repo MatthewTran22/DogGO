@@ -39,7 +39,7 @@ func TestMonitorUptimeDays(t *testing.T) {
 	stranger := createTestUser(t, q, "uptime-stranger@example.com")
 	now := time.Now()
 
-	uptime := func(m sqlc.Monitor, viewer pgtype.UUID, tz string) []sqlc.GetMonitorUptimeDaysRow {
+	uptime := func(m sqlc.MonitorsLive, viewer pgtype.UUID, tz string) []sqlc.GetMonitorUptimeDaysRow {
 		t.Helper()
 		rows, err := q.GetMonitorUptimeDays(ctx, sqlc.GetMonitorUptimeDaysParams{
 			ID: m.ID, ViewerUserID: viewer, Tz: tz, Days: 30,
