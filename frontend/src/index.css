@@ -2,18 +2,8 @@
   --bg: #0f0f0f;
   --card: #1a1a1a;
   --card-border: #2a2a2a;
-  --surface: #1e1e1e;
-  --surface-hover: #252525;
-  --border-muted: #333;
   --text: #e0e0e0;
-  --text-muted: #888;
-  --text-dim: #666;
   --white: #fff;
-  --accent-green: #4ade80;
-  --accent-red: #f44;
-  --accent-yellow: #facc15;
-  --accent-gray: #888;
-  --accent-blue: #4285f4;
   /* Brand palette, shared by the landing page and the app. */
   --ink: #141414;
   --muted: #9a9a9a;
@@ -25,8 +15,9 @@
   --warn: #e6c25a;
   --warn-ink: #2a2105;
   --pulse: #5ec8f2;
+  /* Destructive actions (Delete). Not --accent: orange means Down. */
+  --danger: #f44;
   --accent-discord: #5865f2;
-  --accent-discord-hover: #4752c4;
   --accent-slack: #4a154b;
   --accent-slack-hover: #611f69;
 
@@ -91,7 +82,10 @@ button {
   position: absolute;
   width: 1px;
   height: 1px;
+  padding: 0;
+  margin: -1px;
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
+  border: 0;
 }

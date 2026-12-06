@@ -56,7 +56,7 @@
 }
 
 .pill:hover {
-  background: var(--surface);
+  background: var(--card);
 }
 
 .name {

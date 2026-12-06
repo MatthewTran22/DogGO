@@ -50,7 +50,7 @@
 }
 
 .titleDanger {
-  color: var(--accent-red);
+  color: var(--danger);
 }
 
 .actions {

@@ -16,7 +16,7 @@
 }
 
 .subtitle {
-  color: var(--text-muted);
+  color: var(--muted);
   font-size: 15px;
   margin: 10px 0 44px;
 }
@@ -53,8 +53,8 @@
 }
 
 .google:hover {
-  border-color: var(--accent-blue);
-  box-shadow: 0 0 0 1px var(--accent-blue);
+  border-color: var(--pulse);
+  box-shadow: 0 0 0 1px var(--pulse);
 }
 
 .github:hover {
@@ -71,7 +71,7 @@
 .consent {
   margin-top: var(--space-lg);
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--muted);
   line-height: 1.5;
 }
 
@@ -82,7 +82,7 @@
 .note {
   margin-top: var(--space-xl);
   font-size: 12px;
-  color: var(--text-dim);
+  color: var(--muted);
   line-height: 1.5;
 }
 

@@ -265,7 +265,7 @@ function SettingsModal({
               className={styles.deleteIcon}
               viewBox="0 0 24 24"
               fill="none"
-              stroke="var(--accent-red)"
+              stroke="var(--danger)"
               strokeWidth="1.5"
               strokeLinecap="round"
               strokeLinejoin="round"

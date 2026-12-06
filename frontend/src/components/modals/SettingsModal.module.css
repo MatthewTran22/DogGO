@@ -20,7 +20,7 @@
   border: none;
   border-radius: var(--radius-sm);
   background: none;
-  color: var(--text-dim);
+  color: var(--muted);
   font-size: 20px;
   cursor: pointer;
   transition: all 0.15s;
@@ -28,7 +28,7 @@
 }
 
 .close:hover {
-  background: var(--surface);
+  background: var(--card);
   color: var(--text);
 }
 
@@ -43,7 +43,7 @@
   border: none;
   border-bottom: 2px solid transparent;
   background: none;
-  color: var(--text-muted);
+  color: var(--muted);
   font-size: 14px;
   font-weight: 500;
   font-family: inherit;
@@ -58,7 +58,7 @@
 
 .tabActive {
   color: var(--white);
-  border-bottom-color: var(--accent-green);
+  border-bottom-color: var(--accent);
 }
 
 .body {
@@ -77,7 +77,7 @@
 
 .success {
   font-size: 13px;
-  color: var(--accent-green);
+  color: var(--ok);
   margin-bottom: var(--space-sm);
 }
 
@@ -93,8 +93,8 @@
   justify-content: space-between;
   gap: var(--space-lg);
   padding: 14px var(--space-lg);
-  background: rgba(255, 68, 68, 0.04);
-  border: 1px solid rgba(255, 68, 68, 0.12);
+  background: color-mix(in srgb, var(--danger) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 12%, transparent);
   border-radius: var(--radius-md);
 }
 
@@ -106,7 +106,7 @@
 
 .dangerDesc {
   font-size: 13px;
-  color: var(--text-dim);
+  color: var(--muted);
   margin-top: 2px;
 }
 
@@ -121,7 +121,7 @@
   align-items: center;
   justify-content: space-between;
   padding: var(--space-md) var(--space-lg);
-  background: var(--surface);
+  background: var(--card);
   border: 1px solid var(--card-border);
   border-radius: var(--radius-md);
 }
@@ -162,7 +162,7 @@
 
 .providerEmail {
   font-size: 12px;
-  color: var(--text-dim);
+  color: var(--muted);
 }
 
 .linkSection {
@@ -172,7 +172,7 @@
 .linkLabel {
   font-size: 13px;
   font-weight: 500;
-  color: var(--text-muted);
+  color: var(--muted);
   margin-bottom: var(--space-md);
 }
 
@@ -206,7 +206,7 @@
 
 .deleteDesc {
   font-size: 14px;
-  color: var(--text-muted);
+  color: var(--muted);
   line-height: 1.5;
   margin-bottom: var(--space-xl);
   max-width: 340px;

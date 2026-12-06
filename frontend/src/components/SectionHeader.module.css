@@ -63,7 +63,7 @@
 }
 
 .search::placeholder {
-  color: var(--text-dim);
+  color: var(--muted);
 }
 
 .search:hover,

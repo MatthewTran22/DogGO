@@ -24,6 +24,13 @@ describe('heartbeat samples follow the retry policy', () => {
     expect(code).toContain('after 4 attempts')
   })
 
+  it('the cURL command copies as a valid multi-line shell command', () => {
+    const lines = SAMPLES.curl.map(([text]) => text).join('').split('\n')
+    expect(lines.length).toBeGreaterThan(1)
+    lines.slice(0, -1).forEach((line) => expect(line.endsWith(' \\')).toBe(true))
+    lines.slice(1).forEach((line) => expect(line).toMatch(/^ {2}-/))
+  })
+
   it('cURL samples use curl\'s own retries and timeout', () => {
     const oneOff = SAMPLES.curl.map(([text]) => text).join('')
     for (const command of [oneOff, CURL_CRON_SAMPLE]) {

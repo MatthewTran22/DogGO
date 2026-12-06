@@ -60,7 +60,7 @@
 }
 
 .danger {
-  background: var(--accent-red);
+  background: var(--danger);
   color: var(--white);
   font-weight: 600;
 }

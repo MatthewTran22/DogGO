@@ -28,13 +28,13 @@
 }
 
 .item:hover {
-  background: var(--surface);
+  background: var(--card);
 }
 
 .item.danger {
-  color: var(--accent-red);
+  color: var(--danger);
 }
 
 .item.danger:hover {
-  background: rgba(255, 68, 68, 0.1);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
