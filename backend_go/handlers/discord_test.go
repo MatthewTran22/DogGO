@@ -224,8 +224,7 @@ func TestDiscordHandler_ListChannels_Success(t *testing.T) {
 	uid := uuid.New()
 	h := newDiscordTestHandler(api.URL, &mockDiscordQuerier{tokens: storedTokens(t, "user-access-token", "user-refresh-token")})
 
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uid))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 
@@ -266,8 +265,7 @@ func TestDiscordHandler_ListChannels_NoTokens_ReauthRequired(t *testing.T) {
 		},
 	}
 
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uid))
 
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	assert.Contains(t, w.Body.String(), "discord_reauth_required")
@@ -307,8 +305,7 @@ func TestDiscordHandler_ListChannels_EmptyGuilds(t *testing.T) {
 	uid := uuid.New()
 	h := newDiscordTestHandler(api.URL, &mockDiscordQuerier{tokens: storedTokens(t, "token", "refresh")})
 
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uid))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 
@@ -340,8 +337,7 @@ func TestDiscordHandler_ListChannels_BotAPIError(t *testing.T) {
 	uid := uuid.New()
 	h := newDiscordTestHandler(api.URL, &mockDiscordQuerier{tokens: storedTokens(t, "token", "refresh")})
 
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uid))
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
@@ -368,8 +364,7 @@ func TestDiscordHandler_ListChannels_MultipleGuilds_Intersection(t *testing.T) {
 	uid := uuid.New()
 	h := newDiscordTestHandler(api.URL, &mockDiscordQuerier{tokens: storedTokens(t, "token", "refresh")})
 
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uid))
 
 	assert.Equal(t, http.StatusOK, w.Code)
 
@@ -413,22 +408,17 @@ func TestDiscordHandler_ListChannels_CacheHit(t *testing.T) {
 
 	uid := uuid.New()
 	mock := &mockDiscordQuerier{
-		tokens: sqlc.GetProviderTokensRow{
-			AccessToken:  pgtype.Text{String: encryptToken(t, "token"), Valid: true},
-			RefreshToken: pgtype.Text{String: encryptToken(t, "refresh"), Valid: true},
-		},
+		tokens: storedTokens(t, "token", "refresh"),
 	}
 	h := &DiscordHandler{Client: client, Queries: mock}
 
 	// First request — cold cache.
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uid))
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, 1, botCallCount)
 
 	// Second request — bot guilds should hit cache.
-	req2 := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w2 := serve(h.ListChannels, req2)
+	w2 := serve(h.ListChannels, channelsRequest(uid))
 	assert.Equal(t, http.StatusOK, w2.Code)
 	assert.Equal(t, 1, botCallCount, "second call should use bot guild cache")
 }
@@ -487,8 +477,7 @@ func TestDiscordHandler_ListChannels_DBError_Returns500(t *testing.T) {
 		},
 	}
 
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uid))
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
@@ -655,14 +644,8 @@ func TestDiscordHandler_ListChannels_TwoUserCacheIsolation(t *testing.T) {
 
 	// Per-user tokens: mock returns different tokens based on user ID.
 	tokensByUser := map[uuid.UUID]sqlc.GetProviderTokensRow{
-		uidA: {
-			AccessToken:  pgtype.Text{String: encryptToken(t, "token-a"), Valid: true},
-			RefreshToken: pgtype.Text{String: encryptToken(t, "refresh-a"), Valid: true},
-		},
-		uidB: {
-			AccessToken:  pgtype.Text{String: encryptToken(t, "token-b"), Valid: true},
-			RefreshToken: pgtype.Text{String: encryptToken(t, "refresh-b"), Valid: true},
-		},
+		uidA: storedTokens(t, "token-a", "refresh-a"),
+		uidB: storedTokens(t, "token-b", "refresh-b"),
 	}
 	mock := &mockDiscordQuerier{
 		getTokensFunc: func(_ context.Context, uid uuid.UUID) (sqlc.GetProviderTokensRow, error) {
@@ -677,8 +660,7 @@ func TestDiscordHandler_ListChannels_TwoUserCacheIsolation(t *testing.T) {
 	h := &DiscordHandler{Client: client, Queries: mock}
 
 	// User A request.
-	reqA := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uidA)
-	wA := serve(h.ListChannels, reqA)
+	wA := serve(h.ListChannels, channelsRequest(uidA))
 	require.Equal(t, http.StatusOK, wA.Code)
 
 	var resultA []notify.GuildChannels
@@ -687,8 +669,7 @@ func TestDiscordHandler_ListChannels_TwoUserCacheIsolation(t *testing.T) {
 	assert.Equal(t, "100000000000000001", resultA[0].Guild.ID)
 
 	// User B request.
-	reqB := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uidB)
-	wB := serve(h.ListChannels, reqB)
+	wB := serve(h.ListChannels, channelsRequest(uidB))
 	require.Equal(t, http.StatusOK, wB.Code)
 
 	var resultB []notify.GuildChannels
@@ -733,10 +714,7 @@ func TestDiscordHandler_ListChannels_CacheExpiration_RefetchesGuilds(t *testing.
 
 	uid := uuid.New()
 	mock := &mockDiscordQuerier{
-		tokens: sqlc.GetProviderTokensRow{
-			AccessToken:  pgtype.Text{String: encryptToken(t, "token"), Valid: true},
-			RefreshToken: pgtype.Text{String: encryptToken(t, "refresh"), Valid: true},
-		},
+		tokens: storedTokens(t, "token", "refresh"),
 	}
 	h := &DiscordHandler{
 		Client:       client,
@@ -745,14 +723,12 @@ func TestDiscordHandler_ListChannels_CacheExpiration_RefetchesGuilds(t *testing.
 	}
 
 	// First request — cache miss, fetches from Discord.
-	req1 := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w1 := serve(h.ListChannels, req1)
+	w1 := serve(h.ListChannels, channelsRequest(uid))
 	assert.Equal(t, http.StatusOK, w1.Code)
 	assert.Equal(t, 1, userGuildCallCount)
 
 	// Second request — should hit cache.
-	req2 := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w2 := serve(h.ListChannels, req2)
+	w2 := serve(h.ListChannels, channelsRequest(uid))
 	assert.Equal(t, http.StatusOK, w2.Code)
 	assert.Equal(t, 1, userGuildCallCount, "should use cache")
 
@@ -760,8 +736,7 @@ func TestDiscordHandler_ListChannels_CacheExpiration_RefetchesGuilds(t *testing.
 	time.Sleep(300 * time.Millisecond)
 
 	// Third request — cache expired, should re-fetch.
-	req3 := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w3 := serve(h.ListChannels, req3)
+	w3 := serve(h.ListChannels, channelsRequest(uid))
 	assert.Equal(t, http.StatusOK, w3.Code)
 	assert.Equal(t, 2, userGuildCallCount, "should re-fetch after cache expiry")
 }
@@ -795,8 +770,7 @@ func TestDiscordHandler_ListChannels_DecryptionFailure_Returns500(t *testing.T) 
 		},
 	}
 
-	req := withUser(httptest.NewRequest(http.MethodGet, "/api/discord/channels", nil), uid)
-	w := serve(h.ListChannels, req)
+	w := serve(h.ListChannels, channelsRequest(uid))
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }

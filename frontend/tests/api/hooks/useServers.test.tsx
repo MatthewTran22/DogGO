@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactNode } from 'react'
 import {
   useCreateServer,
   useDeleteServer,
@@ -13,15 +11,6 @@ import { queryKeys } from '@/api/queryKeys'
 import { createQueryWrapper } from '../../queryWrapper'
 import * as endpoints from '@/api/endpoints'
 import type { ListServersResponse, Monitor, ServerRequest } from '@/types'
-
-function wrapper() {
-  const qc = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  return ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={qc}>{children}</QueryClientProvider>
-  )
-}
 
 describe('useServers', () => {
   it('returns the paginated server list on success', async () => {
@@ -37,7 +26,7 @@ describe('useServers', () => {
 
     const { result } = renderHook(
       () => useServers({ page: 1, sort: 'created', search: '' }),
-      { wrapper: wrapper() },
+      { wrapper: createQueryWrapper().wrapper },
     )
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
@@ -49,7 +38,7 @@ describe('useServers', () => {
 
     const { result } = renderHook(
       () => useServers({ page: 1, sort: 'created', search: '' }),
-      { wrapper: wrapper() },
+      { wrapper: createQueryWrapper().wrapper },
     )
 
     await waitFor(() => expect(result.current.isError).toBe(true))

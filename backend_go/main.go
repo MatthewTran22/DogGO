@@ -44,7 +44,6 @@ func main() {
 		log.Fatalf("Failed to initialize encryption: %v", err)
 	}
 
-	// Run DB migrations
 	minGap, err := recoveryMinGap(os.Getenv("RECOVERY_MIN_GAP"))
 	if err != nil {
 		log.Fatal(err)

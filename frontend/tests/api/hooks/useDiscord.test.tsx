@@ -55,7 +55,6 @@ describe('useDiscordChannels', () => {
     const { wrapper } = createQueryWrapper()
     renderHook(() => useDiscordChannels(false), { wrapper })
 
-    // Allow microtasks to flush
     await new Promise((r) => setTimeout(r, 10))
     expect(spy).not.toHaveBeenCalled()
   })

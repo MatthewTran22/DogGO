@@ -4,7 +4,6 @@ import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
 
 // https://vite.dev/config/ 
-// Note Add: page redirect to the modal
 export default defineConfig({
   plugins: [react()],
   // `@/x` = `src/x`. Tests live in tests/ (mirroring src/) and import app code

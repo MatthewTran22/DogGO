@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/google/uuid"
@@ -21,23 +22,30 @@ import (
 	"watchemgo/handlers"
 )
 
-// testPool connects to the isolated test database named by DATABASE_URL,
-// applies migrations and truncates fixture tables after the test. An unset
-// DATABASE_URL skips; a configured but unreachable database fails so a
-// misconfigured run can never pass silently.
-func testPool(t *testing.T) *pgxpool.Pool {
+// connectTestDB connects to the isolated test database named by DATABASE_URL.
+// An unset DATABASE_URL skips; a configured but unreachable database fails so
+// a misconfigured run can never pass silently.
+func connectTestDB(t *testing.T) (*pgxpool.Pool, string) {
 	t.Helper()
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
 		t.Skip("DATABASE_URL not set; skipping Postgres-backed test")
 	}
-	ctx := context.Background()
-	pool, err := db.Connect(ctx, dbURL)
+	pool, err := db.Connect(context.Background(), dbURL)
 	if err != nil {
 		t.Fatalf("configured test database unavailable: %v", err)
 	}
+	return pool, dbURL
+}
+
+// testPool connects to the test database, applies migrations and truncates
+// fixture tables after the test.
+func testPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	ctx := context.Background()
+	pool, dbURL := connectTestDB(t)
 	require.NoError(t, db.RunMigrations(dbURL))
-	_, err = pool.Exec(ctx, "TRUNCATE monitoring_runtime, monitoring_gaps")
+	_, err := pool.Exec(ctx, "TRUNCATE monitoring_runtime, monitoring_gaps")
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		if _, err := pool.Exec(ctx, "TRUNCATE alert_history, monitors, user_providers, users CASCADE"); err != nil {
@@ -52,14 +60,7 @@ func testPool(t *testing.T) *pgxpool.Pool {
 // it fails with a non-ErrNoRows error.
 func closedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("DATABASE_URL not set; skipping Postgres-backed test")
-	}
-	pool, err := db.Connect(context.Background(), dbURL)
-	if err != nil {
-		t.Fatalf("configured test database unavailable: %v", err)
-	}
+	pool, _ := connectTestDB(t)
 	pool.Close()
 	return pool
 }
@@ -68,11 +69,7 @@ func closedPool(t *testing.T) *pgxpool.Pool {
 // encryption exactly as main() does, with mock mode set as requested.
 func setupAuthEnv(t *testing.T, mock bool) {
 	t.Helper()
-	if mock {
-		t.Setenv("MOCK_MODE", "true")
-	} else {
-		t.Setenv("MOCK_MODE", "false")
-	}
+	t.Setenv("MOCK_MODE", strconv.FormatBool(mock))
 	t.Setenv("SESSION_SECRET", "main-auth-test-secret")
 	t.Setenv("ENCRYPT_KEY", "")
 	t.Setenv("GOOGLE_CLIENT_ID", "google-id")

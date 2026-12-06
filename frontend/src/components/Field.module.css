@@ -6,7 +6,7 @@
   display: block;
   font-size: 13px;
   font-weight: 500;
-  color: var(--text-muted);
+  color: var(--muted);
   margin-bottom: var(--space-xs);
 }
 
@@ -24,21 +24,21 @@
 }
 
 .input:focus {
-  border-color: var(--accent-blue);
+  border-color: var(--pulse);
 }
 
 .input::placeholder {
-  color: var(--text-dim);
+  color: var(--muted);
 }
 
 .hint {
   font-size: 11px;
-  color: var(--text-dim);
+  color: var(--muted);
   margin-top: var(--space-xs);
 }
 
 .error {
   font-size: 13px;
-  color: var(--accent-red);
+  color: var(--danger);
   margin-bottom: var(--space-md);
 }

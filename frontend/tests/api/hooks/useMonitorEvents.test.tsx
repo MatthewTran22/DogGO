@@ -1,19 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactNode } from 'react'
 import { useMonitorEvents } from '@/api/hooks/useMonitorEvents'
 import * as endpoints from '@/api/endpoints'
 import type { ListMonitorEventsResponse } from '@/types'
-
-function wrapper() {
-  const qc = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  return ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={qc}>{children}</QueryClientProvider>
-  )
-}
+import { createQueryWrapper } from '../../queryWrapper'
 
 const PAGE_1: ListMonitorEventsResponse = {
   events: [
@@ -55,7 +45,7 @@ describe('useMonitorEvents', () => {
     const spy = vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(PAGE_1)
 
     const { result } = renderHook(() => useMonitorEvents('m1'), {
-      wrapper: wrapper(),
+      wrapper: createQueryWrapper().wrapper,
     })
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
@@ -66,7 +56,7 @@ describe('useMonitorEvents', () => {
     vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(PAGE_1)
 
     const { result } = renderHook(() => useMonitorEvents('m1'), {
-      wrapper: wrapper(),
+      wrapper: createQueryWrapper().wrapper,
     })
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
@@ -77,7 +67,7 @@ describe('useMonitorEvents', () => {
     vi.spyOn(endpoints, 'listMonitorEvents').mockResolvedValue(PAGE_2)
 
     const { result } = renderHook(() => useMonitorEvents('m1'), {
-      wrapper: wrapper(),
+      wrapper: createQueryWrapper().wrapper,
     })
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
@@ -92,7 +82,7 @@ describe('useMonitorEvents', () => {
       )
 
     const { result } = renderHook(() => useMonitorEvents('m1'), {
-      wrapper: wrapper(),
+      wrapper: createQueryWrapper().wrapper,
     })
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
@@ -119,7 +109,7 @@ describe('useMonitorEvents', () => {
   it('is disabled when id is undefined', () => {
     const spy = vi.spyOn(endpoints, 'listMonitorEvents')
 
-    renderHook(() => useMonitorEvents(undefined), { wrapper: wrapper() })
+    renderHook(() => useMonitorEvents(undefined), { wrapper: createQueryWrapper().wrapper })
 
     expect(spy).not.toHaveBeenCalled()
   })

@@ -8,7 +8,6 @@ type Variant =
   | 'copy'
   | 'ghost'
   | 'kebab'
-  | 'oauth'
 
 type Size = 'sm' | 'md' | 'lg'
 

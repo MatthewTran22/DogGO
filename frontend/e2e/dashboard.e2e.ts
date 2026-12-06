@@ -35,11 +35,11 @@ async function cardText(monitorName: string): Promise<string> {
 
 async function openDashboard() {
   await driver.get(`${baseUrl()}/dashboard`)
-  await find(driver, By.xpath("//*[normalize-space()='Your Services']"))
+  await find(driver, By.xpath("//*[normalize-space()='Monitors']"))
 }
 
 async function search(text: string) {
-  const box = await find(driver, labelled('Search services'))
+  const box = await find(driver, labelled('Search monitors'))
   await box.sendKeys(Key.chord(Key.COMMAND, 'a'), Key.chord(Key.CONTROL, 'a'), Key.BACK_SPACE)
   if (text) await box.sendKeys(text)
 }
@@ -61,7 +61,7 @@ async function removeLeftovers() {
   // Wait for the debounced search to apply: every card shown is a leftover,
   // or the list says nothing matches.
   await driver.wait(async () => {
-    if ((await driver.findElements(textContaining('No services match'))).length) return true
+    if ((await driver.findElements(textContaining('No monitors match'))).length) return true
     const labels = await Promise.all(
       (await driver.findElements(By.css('[aria-label^="View "]'))).map((el) => el.getAttribute('aria-label')),
     )
@@ -91,12 +91,12 @@ describe('DogGO in the browser', () => {
     await driver.get(`${baseUrl()}/login`)
     await click(driver, buttonNamed('Open local demo'))
     await pathIs(driver, '/dashboard')
-    await find(driver, By.xpath("//*[normalize-space()='Your Services']"))
+    await find(driver, By.xpath("//*[normalize-space()='Monitors']"))
     await removeLeftovers()
   })
 
   it('adds a monitor and shows its API key once', async () => {
-    await click(driver, buttonNamed('+ Add Service'))
+    await click(driver, buttonNamed('Add monitor'))
     const dialog = await find(driver, DIALOG)
     await dialog.findElement(By.id('srv-name')).sendKeys(name)
     await dialog.findElement(By.xpath(".//button[normalize-space()='Create']")).click()
@@ -114,7 +114,7 @@ describe('DogGO in the browser', () => {
     await search(name)
     await find(driver, card(name))
     await search(`${name}-no-such-monitor`)
-    await find(driver, textContaining('No services match your search.'))
+    await find(driver, textContaining('No monitors match your search.'))
     await search('')
     await find(driver, card(name))
   })

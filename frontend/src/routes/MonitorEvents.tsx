@@ -274,7 +274,6 @@ function MonitorEvents() {
             <div className={styles.sectionHeading}>Event log</div>
             <MonitorEventLog monitorId={monitor.data.id} />
           </section>
-
         </>
       )}
 

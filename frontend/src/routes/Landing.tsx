@@ -6,11 +6,8 @@ import { AlertMockup, DashboardMockup, EventLogMockup } from '../components/land
 import WorkflowDiagram from '../components/landing/WorkflowDiagram'
 import { useMe } from '../api/hooks/useSession'
 import { useOAuthReturn } from '../api/hooks/useOAuthReturn'
-import styles from './Landing.module.css'
-
 import { GITHUB_URL, LEGAL_PAGES } from '../siteLinks'
-
-export { GITHUB_URL }
+import styles from './Landing.module.css'
 
 const STEPS = [
   { title: 'Add a monitor', text: 'Name the job and say how often it runs, plus how long to wait before calling it late.' },
@@ -141,7 +138,7 @@ function Landing() {
         </section>
 
         <section id="features" className={styles.section} aria-labelledby="features-heading">
-          <h2 id="features-heading" className={styles.visuallyHidden}>Features</h2>
+          <h2 id="features-heading" className="sr-only">Features</h2>
           <div className={styles.feature}>
             <div className={styles.featureText}>
               <h3>Every job, one glance</h3>

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import { cleanup } from '@testing-library/react'
 
 // Default global fetch mock — every test gets 401 unless it overrides.
-// Tests that need different behavior call (globalThis.fetch as Mock).mockImplementation(...).
+// Tests that need different behavior call vi.mocked(globalThis.fetch).mockImplementation(...).
 beforeEach(() => {
   globalThis.fetch = vi.fn(async () => unauthorized()) as typeof fetch
   document.cookie = ''

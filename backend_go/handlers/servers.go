@@ -198,7 +198,6 @@ func (req *serverRequest) hasChannel(name string) bool {
 	return false
 }
 
-// validate returns an error message if the request is invalid, or "" if valid.
 // maxNameLen is the maximum allowed length for a server name.
 const maxNameLen = 255
 
@@ -212,6 +211,7 @@ const (
 	maxGracePeriod = 100
 )
 
+// validate returns an error message if the request is invalid, or "" if valid.
 func (req *serverRequest) validate() string {
 	if req.NotifyChannels == nil {
 		req.NotifyChannels = []string{"email"}
