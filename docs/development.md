@@ -9,7 +9,7 @@ pull request.
 - Docker with Compose v2
 - Go 1.27 (backend)
 - Node 20 and pnpm 10.33 (frontend; `corepack enable` provides pnpm)
-- golangci-lint: `go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest`
+- golangci-lint v2, built with Go 1.27: `GOTOOLCHAIN=go1.27.0 go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest`. A linter built with an older Go refuses to run ("the Go language version used to build golangci-lint is lower than the targeted Go version"), and the old `golangci-lint/cmd/...` path installs v1, which can't read the v2 config.
 - Chrome, only for the Selenium end-to-end tests
 
 ## Run the stack locally
