@@ -1,0 +1,6 @@
+{
+  "alert_channels": {
+    "discord": true,
+    "slack": false
+  }
+}

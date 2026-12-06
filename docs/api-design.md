@@ -378,7 +378,7 @@ GET       /api/discord/channels      List guilds (with text channels) where both
 
 ### Slack (Authenticated — requires OAuth session)
 
-Registered only when `slack` is in `FEATURES`; otherwise these routes return 404. The same applies to `/api/discord/channels` and `discord`.
+Registered only when `slack` is `true` in `backend_go/features/features.json`; otherwise these routes return 404. The same applies to `/api/discord/channels` and `discord`.
 
 ```
 GET       /api/slack/install                     Redirect to Slack OAuth v2 to install the bot in a workspace

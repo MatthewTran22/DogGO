@@ -109,11 +109,12 @@
 - `GetUserNotificationInfo` joins users + monitors + user_providers + slack_installations in one query. Also returns `monitor_name` — alertworker uses this single query instead of separate `GetMonitorByID` + notification info calls.
 - Adding a new channel: (1) implement alerter, (2) add a `channelAlerter` adapter, (3) add parameter to NewNotificationService. Adding a new alert type: add it to `KnownAlertType` and a case to each adapter's `Send`. Each alerter implements `SendDownAlert` / `SendRecoveryAlert` / `SendCustomAlert` (SMTP also `SendMonitoringGapAlert`); `notify.serviceDetail` renders the reported status/message for all three channels, omitting whichever field is empty.
 
-## Feature Flags (`FEATURES`)
-- `FEATURES` (required by watchemgo and alertworker) lists the optional alert channels that are on: `discord`, `slack`, comma-separated, or `none`. Email is always on. Empty or unknown values stop startup: an unset GitHub variable arrives as `""`, which must not silently turn channels off. Production runs `FEATURES=discord` (Slack off). Discord *login* is not a feature.
-- The `features` package parses it; `notify.ChannelDiscord`/`ChannelSlack` are the same names, so channel names have one owner.
+## Feature Flags (`features.json`)
+- `backend_go/features/features.json` turns optional alert channels on or off (`"alert_channels": {"discord": true, "slack": false}`). Email is always on. It is embedded in every binary, so watchemgo and alertworker always agree and nothing extra is needed at deploy; changing a switch is a reviewed PR plus deploy. Discord *login* is not a feature.
+- Every known channel must be listed as `true`/`false`; unknown, missing or non-boolean entries fail startup, and `TestShippedFileLoads` fails CI first. Adding a channel: its name in `features.All`, a line in `features.json`, then its sender/routes/UI.
+- The `features` package owns the names; `notify.ChannelDiscord`/`ChannelSlack` reuse them, so channel names have one owner.
 - A turned-off channel: is omitted from `/api/config` `features` (the UI hides it); is rejected in `notify_channels` with 400 `notification channel "x" is turned off` (unknown names say `unknown notification channel`); has its `/api/<channel>/*` routes unregistered (404, `registerChannelRoutes`); and gets no sender in the alertworker even if its credentials are set.
-- At dispatch, `notify.AlertContext.Restrict` drops turned-off channels and falls back to email if a monitor has none left, so its alerts never complete unseen. Stored `notify_*` flags are untouched: turning a feature back on restores each monitor's own choice. Editing such a monitor while the feature is off drops the hidden channel on save.
+- At dispatch, `notify.AlertContext.Restrict` drops turned-off channels and falls back to email if a monitor has none left, so its alerts never complete unseen. Stored `notify_*` flags are untouched: turning a feature back on restores each monitor's own choice. The edit form mirrors this (a monitor left with no visible channel opens with Email checked).
 
 ## Discord Integration
 - Reuses OAuth application as bot. `DiscordHTTP` embedded struct shared by alerter and client (DRY).

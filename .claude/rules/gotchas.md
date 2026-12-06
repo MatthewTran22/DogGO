@@ -22,7 +22,6 @@ Past mistakes that must not be repeated.
 - **Comments in generated `.sql.go` files get wiped on `sqlc generate`** — only comments in the `.sql` source files survive regeneration. Do not add explanatory comments directly to generated code; put them in the `.sql` query files (as `-- ` comments above the query) or in `docs/`.
 
 ## Environment Variables
-- **Unset GitHub Actions variables arrive as empty strings.** `-e "X=${{ vars.X }}"` passes `X=` when the variable doesn't exist, so "set but empty" must be an error for anything that changes behavior (`FEATURES` treats empty as a startup error and spells "nothing" as `none`).
 - **No hardcoded fallbacks for env vars** — never use patterns like `os.getenv("X") or "default"`. Env vars are the single source of truth. If a required env var is missing or invalid, log an error and fail — don't silently default.
 
 ## PostgreSQL
