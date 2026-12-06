@@ -2,15 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { availableChannels, CHANNELS, restrictChannels, toNotifyChannels } from '@/components/modals/channels'
 
 describe('availableChannels', () => {
-  it('always offers email, plus the turned-on features in display order', () => {
-    expect(availableChannels(undefined)).toEqual(['email'])
-    expect(availableChannels([])).toEqual(['email'])
-    expect(availableChannels(['slack', 'discord'])).toEqual(['email', 'discord', 'slack'])
-    expect(availableChannels(['discord'])).toEqual(['email', 'discord'])
+  it('lists exactly the turned-on channels, in display order', () => {
+    expect(availableChannels([])).toEqual([])
+    expect(availableChannels(['email'])).toEqual(['email'])
+    expect(availableChannels(['discord'])).toEqual(['discord'])
+    expect(availableChannels(['slack', 'discord', 'email'])).toEqual(['email', 'discord', 'slack'])
   })
 
   it('ignores unknown feature names', () => {
-    expect(availableChannels(['sms', 'email'])).toEqual(['email'])
+    expect(availableChannels(['sms', 'discord'])).toEqual(['discord'])
   })
 })
 
@@ -43,16 +43,23 @@ describe('restrictChannels', () => {
     })
   })
 
-  it('checks email when hiding a channel leaves nothing checked', () => {
-    expect(restrictChannels({ email: false, discord: false, slack: true }, ['email'])).toEqual({
-      email: true,
-      discord: false,
-      slack: false,
-    })
+  const slackOnly = { email: false, discord: false, slack: true }
+  const emailOnly = { email: true, discord: false, slack: false }
+  it.each([
+    ['Slack-only, Slack off', slackOnly, ['email', 'discord'], { email: true, discord: false, slack: false }],
+    ['email-only, email off', emailOnly, ['discord', 'slack'], { email: false, discord: true, slack: false }],
+    ['email-only, only Slack on', emailOnly, ['slack'], { email: false, discord: false, slack: true }],
+  ] as const)('checks the first available channel when hiding leaves nothing: %s', (_, from, available, want) => {
+    expect(restrictChannels(from, available)).toEqual(want)
   })
 
   it('leaves an already empty selection empty', () => {
-    expect(restrictChannels({ email: false, discord: false, slack: false }, ['email'])).toEqual({
+    const none = { email: false, discord: false, slack: false }
+    expect(restrictChannels(none, ['email'])).toEqual(none)
+  })
+
+  it('checks nothing while no channel is available', () => {
+    expect(restrictChannels({ email: true, discord: false, slack: false }, [])).toEqual({
       email: false,
       discord: false,
       slack: false,

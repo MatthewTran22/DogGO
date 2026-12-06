@@ -18,6 +18,7 @@ import (
 	"watchemgo/auth"
 	"watchemgo/features"
 	"watchemgo/handlers"
+	"watchemgo/notify"
 	"watchemgo/recovery"
 )
 
@@ -139,18 +140,16 @@ func TestMeHandler(t *testing.T) {
 }
 
 func TestConfigHandler(t *testing.T) {
-	discordOnly := features.Set{features.Discord: true}
-	both := features.Set{features.Discord: true, features.Slack: true}
+	noSlack := features.Set{notify.ChannelEmail: true, notify.ChannelDiscord: true}
 	for _, tc := range []struct {
 		name                     string
 		feats                    features.Set
 		mock, discordID, slackID string
 		want                     map[string]any
 	}{
-		{"empty", features.Set{}, "false", "", "", map[string]any{"features": []any{}}},
-		{"mock mode", features.Set{}, "true", "", "", map[string]any{"features": []any{}, "mock_mode": "true"}},
-		{"client ids", both, "false", "d-123", "s-456", map[string]any{"features": []any{"discord", "slack"}, "discord_client_id": "d-123", "slack_client_id": "s-456"}},
-		{"slack off hides its client id", discordOnly, "false", "d-123", "s-456", map[string]any{"features": []any{"discord"}, "discord_client_id": "d-123"}},
+		{"nothing on", features.Set{}, "false", "", "", map[string]any{"features": []any{}}},
+		{"mock mode", noSlack, "true", "", "", map[string]any{"features": []any{"email", "discord"}, "mock_mode": "true"}},
+		{"client ids", noSlack, "false", "d-123", "s-456", map[string]any{"features": []any{"email", "discord"}, "discord_client_id": "d-123", "slack_client_id": "s-456"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("MOCK_MODE", tc.mock)

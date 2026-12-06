@@ -134,8 +134,8 @@ export type SessionUser = {
 }
 
 // GET /api/config — the optional keys are only present if the corresponding
-// env var is set. `features` lists the optional alert channels turned on
-// (e.g. ["discord"]); email is always available and never listed.
+// env var is set. `features` lists the alert channels that are on
+// (e.g. ["email", "discord"]), email included.
 export type AppConfig = {
   mock_mode?: 'true'
   discord_client_id?: string

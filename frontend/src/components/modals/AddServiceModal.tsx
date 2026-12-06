@@ -49,7 +49,9 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   const providersQuery = useProviders()
   const create = useCreateServer()
   const qc = useQueryClient()
-  const available = useAvailableChannels()
+  // null while the config loads: no channels are offered and Save is off.
+  const loaded = useAvailableChannels()
+  const available = loaded ?? []
 
   // Mirror legacy `discordGuilds = null` reset on modal open: drop any cached
   // 403 / empty workspace list so a freshly opened modal reflects the latest
@@ -72,10 +74,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   const [interval, setInterval] = useState('00:05:00')
   const intervalMask = useIntervalMask(interval, setInterval)
   const [grace, setGrace] = useState('3')
-  // The defaults (sign-up provider, or the channel the user was enabling
-  // before an OAuth redirect) are shown restricted to the channels turned on,
-  // until the user edits them. Config that loads later updates them only if
-  // the user hasn't touched the checkboxes.
+  // defaults + edited: see restrictChannels in ./channels.
   const [defaults, setDefaults] = useState<Channels>(() => {
     const base = defaultChannelsForProvider(me.data?.provider)
     if (initialStash?.channel === 'discord') base.discord = true
@@ -126,6 +125,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   }
 
   function handleSubmit() {
+    if (!loaded) return
     if (!name.trim()) {
       setValidationError('Service name is required')
       return
@@ -274,7 +274,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
             <Button
               variant="primary"
               onClick={handleSubmit}
-              disabled={create.isPending}
+              disabled={create.isPending || !loaded}
             >
               {create.isPending ? 'Creating…' : 'Create'}
             </Button>

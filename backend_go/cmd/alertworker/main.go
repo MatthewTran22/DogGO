@@ -44,11 +44,6 @@ func main() {
 	if err := mockmode.Validate(); err != nil {
 		log.Fatal(err)
 	}
-	feats, err := features.Load()
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("alertworker: optional alert channels on: %v", feats.List())
 
 	if err := encrypt.Init(); err != nil {
 		log.Fatalf("Failed to initialize encryption: %v", err)
@@ -59,21 +54,21 @@ func main() {
 		DefaultPollInterval: 5 * time.Second,
 		DefaultMetricsPort:  "9200",
 		Setup: func(queries *sqlc.Queries) workerutil.OnTickFunc {
-			var notifier Notifier = buildNotifier(feats)
+			var notifier Notifier = buildNotifier(features.AlertChannels)
 			batchSize := int32(10)
 			return func(ctx context.Context) {
-				processAlerts(ctx, queries, notifier, feats, batchSize)
+				processAlerts(ctx, queries, notifier, batchSize)
 			}
 		},
 	})
 }
 
-// buildNotifier creates a sender for each configured channel whose feature is
-// on. Email is always available.
-func buildNotifier(feats features.Set) *notify.NotificationService {
+// buildNotifier creates a sender for each configured channel; on restricts
+// every alert to the channels turned on.
+func buildNotifier(on features.Set) *notify.NotificationService {
 	if mockmode.Enabled() {
 		log.Println("MOCK MODE: alerts are logged locally; no external notifications will be sent")
-		return notify.NewNotificationService(nil, nil, nil)
+		return notify.NewNotificationService(on, nil, nil, nil)
 	}
 	var smtpAlerter notify.Alerter
 	if host := os.Getenv("SMTP_HOST"); host != "" {
@@ -102,23 +97,23 @@ func buildNotifier(feats features.Set) *notify.NotificationService {
 	}
 
 	var discordAlerter *notify.DiscordAlerter
-	if token := os.Getenv("DISCORD_BOT_TOKEN"); token != "" && feats.On(features.Discord) {
+	if token := os.Getenv("DISCORD_BOT_TOKEN"); token != "" {
 		discordHTTP := notify.NewDiscordHTTP(token)
 		discordAlerter = notify.NewDiscordAlerter(discordHTTP)
 		log.Println("alertworker: Discord alerter configured")
 	}
 
 	var slackAlerter *notify.SlackAlerter
-	if os.Getenv("SLACK_CLIENT_ID") != "" && feats.On(features.Slack) {
+	if os.Getenv("SLACK_CLIENT_ID") != "" {
 		slackHTTP := notify.NewSlackHTTP()
 		slackAlerter = notify.NewSlackAlerter(slackHTTP)
 		log.Println("alertworker: Slack alerter configured")
 	}
 
-	return notify.NewNotificationService(smtpAlerter, discordAlerter, slackAlerter)
+	return notify.NewNotificationService(on, smtpAlerter, discordAlerter, slackAlerter)
 }
 
-func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier, feats features.Set, batchSize int32) {
+func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier, batchSize int32) {
 	// Archive stale processing alerts that exhausted retries to alert_history.
 	if n, err := queries.ArchiveStaleProcessingFailed(ctx); err != nil {
 		log.Printf("alertworker: failed to archive stale failed alerts: %v", err)
@@ -141,7 +136,7 @@ func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier,
 	}
 
 	for _, alert := range alerts {
-		dispatchAlert(ctx, queries, notifier, feats, alert)
+		dispatchAlert(ctx, queries, notifier, alert)
 	}
 }
 
@@ -149,9 +144,8 @@ func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier,
 // to empty strings. Unlike every other field, the service-reported text comes
 // from the alert row rather than the monitor's notification config: it is
 // per-alert data captured from the heartbeat that raised it, and empty for
-// down/recovery, where both columns are NULL. Channels whose feature is off
-// are dropped, falling back to email (see notify.AlertContext.Restrict).
-func alertContext(info sqlc.GetUserNotificationInfoRow, alert sqlc.AlertQueue, feats features.Set) notify.AlertContext {
+// down/recovery, where both columns are NULL.
+func alertContext(info sqlc.GetUserNotificationInfoRow, alert sqlc.AlertQueue) notify.AlertContext {
 	return notify.AlertContext{
 		MonitorName:      info.MonitorName,
 		Email:            info.Email,
@@ -164,10 +158,10 @@ func alertContext(info sqlc.GetUserNotificationInfoRow, alert sqlc.AlertQueue, f
 		SlackBotToken:    info.SlackBotToken.String,
 		ServiceMessage:   alert.ServiceMessage.String,
 		ServiceStatus:    alert.ServiceStatus.String,
-	}.Restrict(feats)
+	}
 }
 
-func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier, feats features.Set, alert sqlc.AlertQueue) {
+func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier, alert sqlc.AlertQueue) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
@@ -178,7 +172,7 @@ func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier,
 		return
 	}
 
-	ac := alertContext(info, alert, feats)
+	ac := alertContext(info, alert)
 
 	// Build set of channels already sent on prior attempts so we don't
 	// re-send to them (prevents duplicate notifications on retry).

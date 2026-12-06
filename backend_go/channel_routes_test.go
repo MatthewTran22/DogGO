@@ -9,6 +9,7 @@ import (
 
 	"watchemgo/features"
 	"watchemgo/handlers"
+	"watchemgo/notify"
 )
 
 // A turned-off channel's routes are not registered, so they 404; a turned-on
@@ -18,13 +19,13 @@ func TestRegisterChannelRoutes(t *testing.T) {
 		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	}
 	paths := map[string]string{
-		"/api/discord/channels":      features.Discord,
-		"/api/slack/install":         features.Slack,
-		"/api/slack/channels":        features.Slack,
-		"/api/slack/workspaces":      features.Slack,
-		"/api/slack/workspaces/T123": features.Slack,
+		"/api/discord/channels":      notify.ChannelDiscord,
+		"/api/slack/install":         notify.ChannelSlack,
+		"/api/slack/channels":        notify.ChannelSlack,
+		"/api/slack/workspaces":      notify.ChannelSlack,
+		"/api/slack/workspaces/T123": notify.ChannelSlack,
 	}
-	for _, feats := range []features.Set{{}, {features.Discord: true}, {features.Slack: true}, {features.Discord: true, features.Slack: true}} {
+	for _, feats := range []features.Set{{}, {notify.ChannelDiscord: true}, {notify.ChannelSlack: true}, {notify.ChannelDiscord: true, notify.ChannelSlack: true}} {
 		mux := http.NewServeMux()
 		registerChannelRoutes(mux, stub, feats, &handlers.DiscordHandler{}, &handlers.SlackHandler{})
 		for path, feature := range paths {

@@ -35,6 +35,7 @@ import (
 	"watchemgo/auth"
 	"watchemgo/db"
 	"watchemgo/db/sqlc"
+	"watchemgo/features"
 	"watchemgo/handlers"
 )
 
@@ -80,7 +81,7 @@ func newRaceEnv(t *testing.T) *raceEnv {
 	// The real handlers, wired with the real pool as main() does. Requests are
 	// signed in as the test user by injecting the session user, the same value
 	// auth.RequireUser puts in the context.
-	servers := &handlers.ServerHandler{Queries: q, Pool: pool}
+	servers := &handlers.ServerHandler{Queries: q, Pool: pool, Features: features.AlertChannels}
 	providers := &handlers.ProviderHandler{Queries: q, Pool: pool}
 	signedIn := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {

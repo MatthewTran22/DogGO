@@ -24,6 +24,7 @@ import (
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
 	"watchemgo/features"
+	"watchemgo/notify"
 )
 
 // --- mock ---
@@ -426,7 +427,7 @@ func TestCreate_TxPath_Success(t *testing.T) {
 	pool := &mockTxBeginner{
 		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
 	}
-	h := &ServerHandler{Pool: pool}
+	h := &ServerHandler{Features: allOn, Pool: pool}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := serve(h.Create, req)
@@ -446,7 +447,7 @@ func TestCreate_TxPath_LockFails(t *testing.T) {
 		},
 	}
 	pool := &mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil }}
-	h := &ServerHandler{Pool: pool}
+	h := &ServerHandler{Features: allOn, Pool: pool}
 
 	rec := serve(h.Create, authReq(http.MethodPost, "/api/servers", validBody()))
 
@@ -460,7 +461,7 @@ func TestCreate_TxPath_LimitHit(t *testing.T) {
 	pool := &mockTxBeginner{
 		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
 	}
-	h := &ServerHandler{Pool: pool}
+	h := &ServerHandler{Features: allOn, Pool: pool}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := serve(h.Create, req)
@@ -477,7 +478,7 @@ func TestCreate_TxPath_BeginError(t *testing.T) {
 			return nil, fmt.Errorf("pool exhausted")
 		},
 	}
-	h := &ServerHandler{Pool: pool}
+	h := &ServerHandler{Features: allOn, Pool: pool}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := serve(h.Create, req)
@@ -504,7 +505,7 @@ func TestCreate_TxPath_CommitError(t *testing.T) {
 	pool := &mockTxBeginner{
 		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
 	}
-	h := &ServerHandler{Pool: pool}
+	h := &ServerHandler{Features: allOn, Pool: pool}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := serve(h.Create, req)
@@ -530,7 +531,7 @@ func TestCreate_TxPath_CreateDBError(t *testing.T) {
 	pool := &mockTxBeginner{
 		beginFn: func(_ context.Context) (pgx.Tx, error) { return tx, nil },
 	}
-	h := &ServerHandler{Pool: pool}
+	h := &ServerHandler{Features: allOn, Pool: pool}
 
 	req := authReq(http.MethodPost, "/api/servers", validBody())
 	rec := serve(h.Create, req)
@@ -1480,33 +1481,65 @@ func TestServerEndpoints_RequireAuth(t *testing.T) {
 var testNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 func TestValidate_ChannelFeatures(t *testing.T) {
-	slackReq := func(channels ...string) serverRequest {
+	req := func(channels ...string) serverRequest {
 		return serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, NotifyChannels: channels,
 			SlackWorkspaceID: ptr("T12345"), SlackChannelID: ptr("C012345ABCD")}
 	}
-	discordOnly := features.Set{features.Discord: true}
+	noSlack := features.Set{notify.ChannelEmail: true, notify.ChannelDiscord: true}
+	discordOnly := features.Set{notify.ChannelDiscord: true}
 	for _, tc := range []struct {
 		name  string
 		feats features.Set
 		req   serverRequest
 		want  string
 	}{
-		{"email needs no feature", features.Set{}, slackReq("email"), ""},
-		{"discord off", features.Set{}, slackReq("email", "discord"), `notification channel "discord" is turned off`},
-		{"slack off", discordOnly, slackReq("discord", "slack"), `notification channel "slack" is turned off`},
-		{"slack on", allOn, slackReq("slack"), ""},
-		{"unknown channel", allOn, slackReq("sms"), `unknown notification channel "sms"`},
-		{"unknown beats off", features.Set{}, slackReq("sms"), `unknown notification channel "sms"`},
+		{"email on", noSlack, req("email"), ""},
+		{"email off", discordOnly, req("email"), `notification channel "email" is turned off`},
+		{"slack off", noSlack, req("discord", "slack"), `notification channel "slack" is turned off`},
+		{"slack on", allOn, req("slack"), ""},
+		{"unknown channel", allOn, req("sms"), `unknown notification channel "sms"`},
+		{"unknown beats off", features.Set{}, req("sms"), `unknown notification channel "sms"`},
+		{"nothing on", features.Set{}, serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3}, "no notification channels are turned on"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := tc.req
-			assert.Equal(t, tc.want, req.validate(tc.feats))
+			r := tc.req
+			assert.Equal(t, tc.want, r.validate(tc.feats))
 		})
 	}
 }
 
+// Omitting notify_channels picks the first channel that is on.
+func TestValidate_DefaultChannelIsFirstOn(t *testing.T) {
+	r := serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3}
+	require.Empty(t, r.validate(features.Set{notify.ChannelDiscord: true, notify.ChannelSlack: true}))
+	assert.Equal(t, []string{"discord"}, r.NotifyChannels)
+}
+
+// Update tells the query which channels are on, so a turned-off channel's
+// stored settings are kept instead of cleared.
+func TestUpdate_PassesWhichChannelsAreOn(t *testing.T) {
+	var got sqlc.UpdateMonitorParams
+	mock := &mockQuerier{
+		updateMonitorFn: func(_ context.Context, arg sqlc.UpdateMonitorParams) (sqlc.MonitorsLive, error) {
+			got = arg
+			return sampleMonitor(testUserID), nil
+		},
+	}
+	h := &ServerHandler{Features: features.Set{notify.ChannelEmail: true, notify.ChannelDiscord: true}, Queries: mock}
+	body := serverRequest{Name: "renamed", IntervalSec: 60, GracePeriod: 3, NotifyChannels: []string{"email"}}
+	req := authReq(http.MethodPut, "/api/servers/x", body)
+	req.SetPathValue("id", uuid.New().String())
+
+	rec := serve(h.Update, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.True(t, got.EmailOn)
+	assert.True(t, got.DiscordOn)
+	assert.False(t, got.SlackOn, "slack is off, so its stored settings are kept")
+}
+
 func TestCreate_TurnedOffChannelRejected(t *testing.T) {
-	h := &ServerHandler{Features: features.Set{features.Discord: true}, Queries: &mockQuerier{}}
+	h := &ServerHandler{Features: features.Set{notify.ChannelEmail: true, notify.ChannelDiscord: true}, Queries: &mockQuerier{}}
 	body := serverRequest{Name: "x", IntervalSec: 60, GracePeriod: 3, NotifyChannels: []string{"slack"},
 		SlackWorkspaceID: ptr("T12345"), SlackChannelID: ptr("C012345ABCD")}
 	rec := serve(h.Create, authReq(http.MethodPost, "/api/servers", body))

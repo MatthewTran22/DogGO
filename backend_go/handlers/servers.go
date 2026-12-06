@@ -64,7 +64,7 @@ type Querier interface {
 type ServerHandler struct {
 	Queries  Querier
 	Pool     TxBeginner   // nil-safe: if nil, Create runs without a transaction (tests).
-	Features features.Set // optional alert channels a monitor may enable
+	Features features.Set // alert channels that are on
 }
 
 // monitorResponse is the public representation of a monitor.
@@ -188,8 +188,8 @@ type serverRequest struct {
 	SlackChannelID   *string  `json:"slack_channel_id"`
 	SlackWorkspaceID *string  `json:"slack_workspace_id"`
 
-	// notify is NotifyChannels parsed by validate.
-	notify struct{ email, discord, slack bool }
+	// channels is NotifyChannels parsed by validate, keyed by channel name.
+	channels map[string]bool
 }
 
 // maxNameLen is the maximum allowed length for a server name.
@@ -206,26 +206,29 @@ const (
 )
 
 // validate returns an error message if the request is invalid, or "" if valid.
-// feats are the optional alert channels that are turned on.
+// feats are the alert channels that are on; omitting notify_channels picks the
+// first of them.
 func (req *serverRequest) validate(feats features.Set) string {
 	if req.NotifyChannels == nil {
-		req.NotifyChannels = []string{notify.ChannelEmail}
+		on := feats.List()
+		if len(on) == 0 {
+			return "no notification channels are turned on"
+		}
+		req.NotifyChannels = on[:1]
 	}
 	if len(req.NotifyChannels) == 0 {
 		return "at least one notification channel must be enabled"
 	}
+	req.channels = map[string]bool{}
 	for _, ch := range req.NotifyChannels {
-		switch {
-		case ch == notify.ChannelEmail:
-			req.notify.email = true
-		case ch != notify.ChannelDiscord && ch != notify.ChannelSlack:
-			return fmt.Sprintf("unknown notification channel %q", ch)
-		case !feats.On(ch):
-			return fmt.Sprintf("notification channel %q is turned off", ch)
-		case ch == notify.ChannelDiscord:
-			req.notify.discord = true
+		switch ch {
+		case notify.ChannelEmail, notify.ChannelDiscord, notify.ChannelSlack:
+			if !feats.On(ch) {
+				return fmt.Sprintf("notification channel %q is turned off", ch)
+			}
+			req.channels[ch] = true
 		default:
-			req.notify.slack = true
+			return fmt.Sprintf("unknown notification channel %q", ch)
 		}
 	}
 	req.Name = strings.TrimSpace(req.Name)
@@ -253,7 +256,7 @@ func (req *serverRequest) validate(feats features.Set) string {
 	if nonEmpty(req.SlackWorkspaceID) && !slackWorkspaceIDRe.MatchString(*req.SlackWorkspaceID) {
 		return "slack_workspace_id must be a valid Slack workspace ID"
 	}
-	if req.notify.slack {
+	if req.channels[notify.ChannelSlack] {
 		if !nonEmpty(req.SlackWorkspaceID) {
 			return "slack_workspace_id is required when Slack notifications are enabled"
 		}
@@ -414,10 +417,10 @@ func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.U
 		Name:             req.Name,
 		IntervalSec:      req.IntervalSec,
 		GracePeriod:      req.GracePeriod,
-		NotifyEmail:      req.notify.email,
-		NotifyDiscord:    req.notify.discord,
+		NotifyEmail:      req.channels[notify.ChannelEmail],
+		NotifyDiscord:    req.channels[notify.ChannelDiscord],
 		DiscordChannelID: optText(req.DiscordChannelID),
-		NotifySlack:      req.notify.slack,
+		NotifySlack:      req.channels[notify.ChannelSlack],
 		SlackChannelID:   optText(req.SlackChannelID),
 		SlackWorkspaceID: optText(req.SlackWorkspaceID),
 	})
@@ -546,10 +549,13 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Name:             req.Name,
 		IntervalSec:      req.IntervalSec,
 		GracePeriod:      req.GracePeriod,
-		NotifyEmail:      req.notify.email,
-		NotifyDiscord:    req.notify.discord,
+		EmailOn:          h.Features.On(notify.ChannelEmail),
+		NotifyEmail:      req.channels[notify.ChannelEmail],
+		DiscordOn:        h.Features.On(notify.ChannelDiscord),
+		NotifyDiscord:    req.channels[notify.ChannelDiscord],
 		DiscordChannelID: optText(req.DiscordChannelID),
-		NotifySlack:      req.notify.slack,
+		SlackOn:          h.Features.On(notify.ChannelSlack),
+		NotifySlack:      req.channels[notify.ChannelSlack],
 		SlackChannelID:   optText(req.SlackChannelID),
 		SlackWorkspaceID: optText(req.SlackWorkspaceID),
 		UserID:           uid,

@@ -378,7 +378,7 @@ GET       /api/discord/channels      List guilds (with text channels) where both
 
 ### Slack (Authenticated — requires OAuth session)
 
-Registered only when `slack` is `true` in `backend_go/features/features.json`; otherwise these routes return 404. The same applies to `/api/discord/channels` and `discord`.
+Registered only when Slack is on in `features.AlertChannels` (`backend_go/features/features.go`); otherwise these routes return 404. The same applies to `/api/discord/channels` and `discord`.
 
 ```
 GET       /api/slack/install                     Redirect to Slack OAuth v2 to install the bot in a workspace
@@ -398,7 +398,7 @@ GET       /health/ready              Readiness probe — pings DB, returns 200 w
 ### Configuration (Unauthenticated)
 
 ```
-GET       /api/config                Public config: features (optional alert channels on, e.g. ["discord"]), discord_client_id, slack_client_id (if set and Slack is on), mock_mode
+GET       /api/config                Public config: features (alert channels that are on, e.g. ["email","discord"]), discord_client_id, slack_client_id (if set), mock_mode
 ```
 
 - All routes require a valid session cookie (from existing OAuth flow)

@@ -57,15 +57,22 @@ LIMIT @page_limit OFFSET @page_offset;
 
 -- name: UpdateMonitor :one
 -- Through monitors_live so RETURNING carries the recomputed liveness values
--- in the same statement.
+-- in the same statement. A channel that is turned off keeps its stored
+-- settings (the form can't show them), so turning it back on restores them.
 UPDATE monitors_live
-SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
+SET name = @name, interval_sec = @interval_sec, grace_period = @grace_period,
+    notify_email = CASE WHEN @email_on::bool THEN @notify_email ELSE notify_email END,
+    notify_discord = CASE WHEN @discord_on::bool THEN @notify_discord ELSE notify_discord END,
+    discord_channel_id = CASE WHEN @discord_on::bool THEN @discord_channel_id ELSE discord_channel_id END,
+    notify_slack = CASE WHEN @slack_on::bool THEN @notify_slack ELSE notify_slack END,
+    slack_channel_id = CASE WHEN @slack_on::bool THEN @slack_channel_id ELSE slack_channel_id END,
+    slack_workspace_id = CASE WHEN @slack_on::bool THEN @slack_workspace_id ELSE slack_workspace_id END,
     trigger_at = CASE
         WHEN status = 'active' AND last_ping_at IS NOT NULL
-        THEN monitor_grace_end(last_ping_at, $3::int, $4::int)
+        THEN monitor_grace_end(last_ping_at, @interval_sec::int, @grace_period::int)
         ELSE trigger_at
     END
-WHERE id = $1 AND user_id = $11
+WHERE id = @id AND user_id = @user_id
 RETURNING *;
 
 -- name: DeleteMonitor :execresult

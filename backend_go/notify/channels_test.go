@@ -1,34 +1,51 @@
 package notify
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 
-	"watchemgo/features"
+	"watchemgo/db/sqlc"
 )
 
 func TestRestrict(t *testing.T) {
-	all := features.Set{features.Discord: true, features.Slack: true}
+	all := map[string]bool{ChannelEmail: true, ChannelDiscord: true, ChannelSlack: true}
+	noSlack := map[string]bool{ChannelEmail: true, ChannelDiscord: true}
+	discordOnly := map[string]bool{ChannelDiscord: true}
 	for _, tc := range []struct {
-		name           string
-		feats          features.Set
-		in             AlertContext
-		email, discord bool
-		slack          bool
+		name                  string
+		on                    map[string]bool
+		in                    AlertContext
+		email, discord, slack bool
 	}{
 		{"all on keeps the choice", all, AlertContext{NotifyDiscord: true, NotifySlack: true}, false, true, true},
-		{"slack off drops slack, keeps discord", features.Set{features.Discord: true}, AlertContext{NotifyDiscord: true, NotifySlack: true}, false, true, false},
-		{"slack-only monitor falls back to email", features.Set{features.Discord: true}, AlertContext{NotifySlack: true}, true, false, false},
-		{"everything off falls back to email", features.Set{}, AlertContext{NotifyDiscord: true}, true, false, false},
-		{"email stays as chosen", features.Set{}, AlertContext{NotifyEmail: true, NotifySlack: true}, true, false, false},
-		{"nothing chosen still alerts by email", all, AlertContext{}, true, false, false},
+		{"slack off drops slack, keeps discord", noSlack, AlertContext{NotifyDiscord: true, NotifySlack: true}, false, true, false},
+		{"slack-only falls back to email", noSlack, AlertContext{NotifySlack: true}, true, false, false},
+		{"email off: email-only falls back to discord", discordOnly, AlertContext{NotifyEmail: true}, false, true, false},
+		{"email stays as chosen", noSlack, AlertContext{NotifyEmail: true, NotifySlack: true}, true, false, false},
+		{"nothing chosen stays nothing", noSlack, AlertContext{}, false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := tc.in.Restrict(tc.feats)
+			got := tc.in.Restrict(tc.on)
 			assert.Equal(t, tc.email, got.NotifyEmail, "email")
 			assert.Equal(t, tc.discord, got.NotifyDiscord, "discord")
 			assert.Equal(t, tc.slack, got.NotifySlack, "slack")
 		})
 	}
+}
+
+// Send applies the restriction itself: with Slack off, a Slack-only monitor's
+// alert goes out by email instead of completing with no channel.
+func TestSend_TurnedOffChannelFallsBack(t *testing.T) {
+	smtp := &mockSMTPAlerter{}
+	svc := NewNotificationService(map[string]bool{ChannelEmail: true, ChannelDiscord: true}, smtp, nil, nil)
+
+	sent, err := svc.Send(context.Background(), sqlc.AlertTypeDown, AlertContext{
+		MonitorName: "slack-only", Email: "u@example.com", NotifySlack: true,
+	}, nil)
+
+	assert.NoError(t, err)
+	assert.Equal(t, []string{ChannelEmail}, sent)
+	assert.Len(t, smtp.downCalls, 1)
 }

@@ -31,7 +31,9 @@ type Props = {
 function EditServiceModal({ open, onClose, service, linkError }: Props) {
   const providersQuery = useProviders()
   const qc = useQueryClient()
-  const available = useAvailableChannels()
+  // null while the config loads: no channels are offered and Save is off.
+  const loaded = useAvailableChannels()
+  const available = loaded ?? []
 
   // Mirror legacy `discordGuilds = null` reset on modal open: drop any cached
   // 403 / empty workspace list so a freshly opened modal reflects the latest
@@ -59,9 +61,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
   )
   const intervalMask = useIntervalMask(interval, setInterval)
   const [grace, setGrace] = useState(() => String(service?.grace_period ?? 3))
-  // The saved channels are shown restricted to the channels turned on (so a
-  // Slack-only monitor with Slack off opens with Email checked), until the
-  // user edits them.
+  // defaults + edited: see restrictChannels in ./channels.
   const [defaults] = useState<Channels>(() => ({
     email:
       initialStash?.channel === 'google'
@@ -107,7 +107,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
   }
 
   function handleSubmit() {
-    if (!service) return
+    if (!service || !loaded) return
     if (!name.trim()) {
       setValidationError('Service name is required')
       return
@@ -243,7 +243,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
         <Button
           variant="primary"
           onClick={handleSubmit}
-          disabled={update.isPending || !service}
+          disabled={update.isPending || !service || !loaded}
         >
           {update.isPending ? 'Saving…' : 'Save'}
         </Button>

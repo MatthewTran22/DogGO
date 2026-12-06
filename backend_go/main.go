@@ -38,11 +38,8 @@ func main() {
 	if err := mockmode.Validate(); err != nil {
 		log.Fatal(err)
 	}
-	feats, err := features.Load()
-	if err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("Optional alert channels on: %v", feats.List())
+	feats := features.AlertChannels
+	log.Printf("Alert channels on: %v", feats.List())
 
 	auth.InitAuth()
 
@@ -83,7 +80,7 @@ func main() {
 	}
 
 	var slackClient *notify.SlackClient
-	if slackID := os.Getenv("SLACK_CLIENT_ID"); slackID != "" && feats.On(features.Slack) && !mockmode.Enabled() {
+	if slackID := os.Getenv("SLACK_CLIENT_ID"); slackID != "" && !mockmode.Enabled() {
 		slackHTTP := notify.NewSlackHTTP()
 		slackClient = notify.NewSlackClient(slackHTTP)
 		log.Println("Slack client configured")
@@ -509,15 +506,15 @@ func mockExternalAuthDisabled(next http.Handler) http.Handler {
 	})
 }
 
-// registerChannelRoutes adds the routes of each optional alert channel that is
-// turned on; a turned-off channel's routes are not registered (404). The
+// registerChannelRoutes adds the routes of each alert channel that is on; a
+// turned-off channel's routes are not registered (404). The
 // Discord handler exists either way because Discord login stores tokens
 // through it.
 func registerChannelRoutes(mux *http.ServeMux, requireUser func(http.HandlerFunc) http.HandlerFunc, feats features.Set, discord *handlers.DiscordHandler, slack *handlers.SlackHandler) {
-	if feats.On(features.Discord) {
+	if feats.On(notify.ChannelDiscord) {
 		mux.HandleFunc("GET /api/discord/channels", requireUser(discord.ListChannels))
 	}
-	if feats.On(features.Slack) {
+	if feats.On(notify.ChannelSlack) {
 		mux.HandleFunc("GET /api/slack/install", requireUser(slack.Install))
 		mux.HandleFunc("GET /api/slack/callback", requireUser(slack.Callback))
 		mux.HandleFunc("GET /api/slack/channels", requireUser(slack.ListChannels))
@@ -526,8 +523,7 @@ func registerChannelRoutes(mux *http.ServeMux, requireUser func(http.HandlerFunc
 	}
 }
 
-// configHandler serves public config, including the optional alert channels
-// that are turned on.
+// configHandler serves public config, including the alert channels that are on.
 func configHandler(feats features.Set) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		cfg := map[string]any{"features": feats.List()}
@@ -537,7 +533,7 @@ func configHandler(feats features.Set) http.HandlerFunc {
 		if id := os.Getenv("DISCORD_CLIENT_ID"); id != "" {
 			cfg["discord_client_id"] = id
 		}
-		if id := os.Getenv("SLACK_CLIENT_ID"); id != "" && feats.On(features.Slack) {
+		if id := os.Getenv("SLACK_CLIENT_ID"); id != "" {
 			cfg["slack_client_id"] = id
 		}
 		handlers.WriteJSON(w, http.StatusOK, cfg)

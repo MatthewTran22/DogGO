@@ -34,19 +34,20 @@ function renderModal({
   linked = ['google'] as LinkedProvider['provider'][],
   onClose = vi.fn(),
   linkError,
-  features = ['discord', 'slack'] as string[],
+  features = ['email', 'discord', 'slack'] as string[] | null,
 }: {
   service?: Monitor | null
   linked?: LinkedProvider['provider'][]
   onClose?: () => void
   linkError?: string | null
-  features?: string[]
+  // null leaves the config unloaded.
+  features?: string[] | null
 } = {}) {
   const providers = linked.map((p) => ({ provider: p, provider_id: `${p}-1` }))
   vi.spyOn(endpoints, 'listProviders').mockResolvedValue(providers)
   const { wrapper: Wrapper, qc } = createQueryWrapper()
   qc.setQueryData(queryKeys.providers, providers)
-  qc.setQueryData(queryKeys.config, { features })
+  if (features) qc.setQueryData(queryKeys.config, { features })
   const utils = render(
     <Wrapper>
       <EditServiceModal
@@ -153,7 +154,7 @@ describe('EditServiceModal', () => {
   })
 
   it('keeps existing Discord and Slack targets when those channels stay on', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
     vi.spyOn(endpoints, 'getSlackWorkspaces').mockResolvedValue([])
     const spy = vi.spyOn(endpoints, 'updateServer').mockResolvedValue(monitor)
@@ -182,7 +183,7 @@ describe('EditServiceModal', () => {
   it('hides a channel that was turned off and drops it on save', async () => {
     const spy = vi.spyOn(endpoints, 'updateServer').mockResolvedValue(monitor)
     const { getByRole, queryByRole } = renderModal({
-      features: ['discord'],
+      features: ['email', 'discord'],
       service: {
         ...monitor,
         notify_email: true,
@@ -205,7 +206,7 @@ describe('EditServiceModal', () => {
   it('opens a Slack-only monitor with Email checked when Slack is off, and saves email', async () => {
     const spy = vi.spyOn(endpoints, 'updateServer').mockResolvedValue(monitor)
     const { getByRole } = renderModal({
-      features: ['discord'],
+      features: ['email', 'discord'],
       service: {
         ...monitor,
         notify_email: false,
@@ -226,8 +227,31 @@ describe('EditServiceModal', () => {
     })
   })
 
+  it('opens an email-only monitor with Discord checked when email is off', async () => {
+    const spy = vi.spyOn(endpoints, 'updateServer').mockResolvedValue(monitor)
+    const { getByRole, queryByRole } = renderModal({
+      features: ['discord'],
+      service: { ...monitor, notify_email: true, notify_discord: false, notify_slack: false },
+    })
+    expect(queryByRole('checkbox', { name: 'Email' })).not.toBeInTheDocument()
+    expect(getByRole('checkbox', { name: 'Discord' })).toBeChecked()
+    fireEvent.click(getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(spy).toHaveBeenCalled())
+    expect(spy.mock.calls[0][1]).toMatchObject({ notify_channels: ['discord'] })
+  })
+
+  it('cannot save until the config loads', () => {
+    vi.spyOn(endpoints, 'getConfig').mockReturnValue(new Promise(() => {}))
+    const spy = vi.spyOn(endpoints, 'updateServer')
+    const { getByRole, queryAllByRole } = renderModal({ features: null })
+    expect(queryAllByRole('checkbox')).toEqual([])
+    expect(getByRole('button', { name: 'Save' })).toBeDisabled()
+    fireEvent.click(getByRole('button', { name: 'Save' }))
+    expect(spy).not.toHaveBeenCalled()
+  })
+
   it('clears Discord and Slack targets when those channels are unchecked', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
     vi.spyOn(endpoints, 'getSlackWorkspaces').mockResolvedValue([])
     const spy = vi.spyOn(endpoints, 'updateServer').mockResolvedValue(monitor)
@@ -285,7 +309,7 @@ describe('EditServiceModal', () => {
   })
 
   it('sends a newly picked Discord channel', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([
       {
         guild: { id: 'g1', name: 'Ops Guild', icon: '' },
@@ -451,7 +475,7 @@ describe('EditServiceModal', () => {
     ] as const)(
       'checks %s when the stash targets this service',
       (channel, label) => {
-        vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+        vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
         vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
         vi.spyOn(endpoints, 'getSlackWorkspaces').mockResolvedValue([])
         sessionStorage.setItem(

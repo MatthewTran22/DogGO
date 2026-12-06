@@ -45,7 +45,7 @@ beforeEach(() => {
 
 describe('DiscordPicker', () => {
   it('shows a loading hint while servers are being fetched', () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     vi.spyOn(endpoints, 'getDiscordChannels').mockReturnValue(
       new Promise(() => {}),
     )
@@ -55,7 +55,7 @@ describe('DiscordPicker', () => {
   })
 
   it('shows the Connect Discord CTA on 403 discord_reauth_required and stashes the pending add', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     const spy = vi
       .spyOn(endpoints, 'getDiscordChannels')
       .mockRejectedValue(
@@ -82,7 +82,7 @@ describe('DiscordPicker', () => {
   })
 
   it('stashes the edit id when connecting from the edit modal', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     vi.spyOn(endpoints, 'getDiscordChannels').mockRejectedValue(
       new ApiError(403, 'forbidden'),
     )
@@ -102,7 +102,7 @@ describe('DiscordPicker', () => {
   })
 
   it('shows a generic error for non-403 failures (after one retry)', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     const spy = vi
       .spyOn(endpoints, 'getDiscordChannels')
       .mockRejectedValue(new ApiError(500, 'boom'))
@@ -116,7 +116,7 @@ describe('DiscordPicker', () => {
 
   it('shows an empty-state hint and invite link when the bot is in no servers', async () => {
     vi.spyOn(endpoints, 'getConfig').mockResolvedValue({
-      features: [],
+      features: ['email'],
       discord_client_id: 'abc 123',
     })
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
@@ -133,7 +133,7 @@ describe('DiscordPicker', () => {
   })
 
   it('omits the invite link when no discord_client_id is configured', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue([])
     const { findByText, queryByRole } = renderPicker()
     await findByText(/The bot is not in any servers yet/)
@@ -142,7 +142,7 @@ describe('DiscordPicker', () => {
 
   it('lists guilds; picking one clears the channel and reveals its channels', async () => {
     vi.spyOn(endpoints, 'getConfig').mockResolvedValue({
-      features: [],
+      features: ['email'],
       discord_client_id: 'cid',
     })
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue(guilds)
@@ -176,7 +176,7 @@ describe('DiscordPicker', () => {
   })
 
   it('pre-selects the guild that owns the saved channelId', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue(guilds)
     const { getAllByRole } = renderPicker({ channelId: '2001' })
 
@@ -187,7 +187,7 @@ describe('DiscordPicker', () => {
   })
 
   it('leaves the guild unselected when the saved channel is not in any guild', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue(guilds)
     const { findAllByRole } = renderPicker({ channelId: '9999' })
     const selects = await findAllByRole('combobox')
@@ -196,7 +196,7 @@ describe('DiscordPicker', () => {
   })
 
   it('switching back to "DM me" hides the channel select and clears the channel', async () => {
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: [] })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     vi.spyOn(endpoints, 'getDiscordChannels').mockResolvedValue(guilds)
     const { getAllByRole, onChange } = renderPicker({
       channelId: '1001',

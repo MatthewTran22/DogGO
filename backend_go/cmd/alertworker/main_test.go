@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchemgo/db/sqlc"
-	"watchemgo/features"
 	"watchemgo/notify"
 )
 
@@ -206,7 +205,7 @@ func TestDispatchAlert_EveryTypeAndOutcome(t *testing.T) {
 				}
 				alert := makeAlert(kind, oc.retryCount, 3)
 
-				dispatchAlert(context.Background(), q, n, allOn, alert)
+				dispatchAlert(context.Background(), q, n, alert)
 
 				assert.Equal(t, map[string]int{kind: 1}, n.calls, "only the alert's own type is dispatched, once")
 				oc.check(t, q, alert)
@@ -223,7 +222,7 @@ func TestDispatchAlert_GetUserNotificationInfoFailure(t *testing.T) {
 	n := newMockNotifier()
 	alert := makeAlert("down", 0, 3)
 
-	dispatchAlert(context.Background(), q, n, allOn, alert)
+	dispatchAlert(context.Background(), q, n, alert)
 
 	assert.Equal(t, 0, n.calls[sqlc.AlertTypeDown], "should not attempt dispatch")
 	assert.Empty(t, q.completeAlertCalls, "should not complete")
@@ -237,7 +236,7 @@ func TestDispatchAlert_UnknownAlertType(t *testing.T) {
 	n := newMockNotifier()
 	alert := makeAlert("invalid_type", 0, 3)
 
-	dispatchAlert(context.Background(), q, n, allOn, alert)
+	dispatchAlert(context.Background(), q, n, alert)
 
 	assert.Equal(t, 0, n.calls[sqlc.AlertTypeDown])
 	assert.Equal(t, 0, n.calls[sqlc.AlertTypeRecovery])
@@ -255,7 +254,7 @@ func TestDispatchAlert_PartialFailure_MergesExistingChannels(t *testing.T) {
 	alert := makeAlert("down", 1, 3)
 	alert.ChannelsCompleted = "email" // email already succeeded on first attempt
 
-	dispatchAlert(context.Background(), q, n, allOn, alert)
+	dispatchAlert(context.Background(), q, n, alert)
 
 	require.Len(t, q.updateChannelsCompletedCalls, 1)
 	assert.Equal(t, "email,discord", q.updateChannelsCompletedCalls[0].ChannelsCompleted)
@@ -269,7 +268,7 @@ func TestDispatchAlert_PartialFailure_NoSucceeded_NoUpdate(t *testing.T) {
 	}
 	alert := makeAlert("down", 0, 3)
 
-	dispatchAlert(context.Background(), q, n, allOn, alert)
+	dispatchAlert(context.Background(), q, n, alert)
 
 	assert.Empty(t, q.updateChannelsCompletedCalls, "should not update channels_completed when none succeeded")
 	require.Len(t, q.retryAlertCalls, 1, "should still retry")
@@ -286,7 +285,7 @@ func TestDispatchAlert_PassesCompletedToNotifier(t *testing.T) {
 	alert := makeAlert("down", 1, 3)
 	alert.ChannelsCompleted = "email"
 
-	dispatchAlert(context.Background(), q, n, allOn, alert)
+	dispatchAlert(context.Background(), q, n, alert)
 
 	require.NotNil(t, receivedCompleted)
 	assert.True(t, receivedCompleted["email"], "email should be in completed set")
@@ -304,7 +303,7 @@ func TestProcessAlerts_DequeueError(t *testing.T) {
 	n := newMockNotifier()
 
 	// Should not panic; just logs and returns
-	processAlerts(context.Background(), q, n, allOn, 10)
+	processAlerts(context.Background(), q, n, 10)
 
 	assert.Equal(t, 0, n.calls[sqlc.AlertTypeDown], "should not dispatch on dequeue error")
 }
@@ -324,7 +323,7 @@ func TestProcessAlerts_StaleRecovery(t *testing.T) {
 	}
 	n := newMockNotifier()
 
-	processAlerts(context.Background(), q, n, allOn, 10)
+	processAlerts(context.Background(), q, n, 10)
 
 	assert.True(t, archiveCalled, "should call ArchiveStaleProcessingFailed")
 	assert.True(t, resetCalled, "should call ResetStaleProcessingToRetry")
@@ -345,7 +344,7 @@ func TestProcessAlerts_StaleRecoveryErrors_ContinuesProcessing(t *testing.T) {
 	n := newMockNotifier()
 
 	// Should not panic; errors are logged but processing continues
-	processAlerts(context.Background(), q, n, allOn, 10)
+	processAlerts(context.Background(), q, n, 10)
 
 	assert.Equal(t, 1, n.calls[sqlc.AlertTypeDown], "should still dispatch alerts even if stale recovery fails")
 }
@@ -361,7 +360,7 @@ func TestProcessAlerts_DispatchesMultipleAlerts(t *testing.T) {
 	}
 	n := newMockNotifier()
 
-	processAlerts(context.Background(), q, n, allOn, 10)
+	processAlerts(context.Background(), q, n, 10)
 
 	assert.Equal(t, 1, n.calls[sqlc.AlertTypeDown], "should dispatch 1 down alert")
 	assert.Equal(t, 1, n.calls[sqlc.AlertTypeRecovery], "should dispatch 1 recovery alert")
@@ -372,7 +371,7 @@ func TestProcessAlerts_EmptyQueue(t *testing.T) {
 	q := newMockAlertQuerier()
 	n := newMockNotifier()
 
-	processAlerts(context.Background(), q, n, allOn, 10)
+	processAlerts(context.Background(), q, n, 10)
 
 	assert.Equal(t, 0, n.calls[sqlc.AlertTypeDown])
 	assert.Equal(t, 0, n.calls[sqlc.AlertTypeRecovery])
@@ -567,7 +566,7 @@ func TestDispatchAlert_AlreadyArchived(t *testing.T) {
 	alert := makeAlert("down", 0, 3)
 
 	// Should not panic — just logs
-	dispatchAlert(context.Background(), q, n, allOn, alert)
+	dispatchAlert(context.Background(), q, n, alert)
 
 	require.Len(t, q.completeAlertCalls, 1)
 }
@@ -581,7 +580,7 @@ func TestDispatchAlert_CompleteAlertError(t *testing.T) {
 	alert := makeAlert("down", 0, 3)
 
 	// Should not panic — just logs the error
-	dispatchAlert(context.Background(), q, n, allOn, alert)
+	dispatchAlert(context.Background(), q, n, alert)
 
 	require.Len(t, q.completeAlertCalls, 1)
 }
@@ -655,7 +654,7 @@ func TestDispatchAlert_AlertContextFromNotificationInfo(t *testing.T) {
 	}
 	alert := makeAlert("down", 0, 3)
 
-	dispatchAlert(context.Background(), q, n, allOn, alert)
+	dispatchAlert(context.Background(), q, n, alert)
 
 	assert.Equal(t, "prod-server", capturedAC.MonitorName)
 	assert.Equal(t, "admin@example.com", capturedAC.Email)
@@ -693,7 +692,7 @@ func TestAlertContext(t *testing.T) {
 			SlackBotToken:    "encrypted-token",
 			ServiceMessage:   "pool exhausted",
 			ServiceStatus:    "degraded",
-		}, alertContext(info, alert, allOn))
+		}, alertContext(info, alert))
 	})
 
 	t.Run("NULL columns map to empty strings", func(t *testing.T) {
@@ -703,7 +702,7 @@ func TestAlertContext(t *testing.T) {
 			MonitorName: "my-monitor",
 			Email:       "user@example.com",
 			NotifyEmail: true,
-		}, alertContext(info, makeAlert("down", 0, 3), allOn))
+		}, alertContext(info, makeAlert("down", 0, 3)))
 	})
 }
 
@@ -741,7 +740,7 @@ func TestDispatchAlert_CustomThreadsServiceFields(t *testing.T) {
 			q := newMockAlertQuerier()
 			n := newMockNotifier()
 
-			dispatchAlert(context.Background(), q, n, allOn, makeCustomAlert(tt.message, tt.status))
+			dispatchAlert(context.Background(), q, n, makeCustomAlert(tt.message, tt.status))
 
 			require.Equal(t, 1, n.calls[sqlc.AlertTypeCustom])
 			assert.Equal(t, tt.wantMessage, n.lastContext.ServiceMessage)
@@ -758,36 +757,11 @@ func TestDispatchAlert_NonCustomHasEmptyServiceFields(t *testing.T) {
 			q := newMockAlertQuerier()
 			n := newMockNotifier()
 
-			dispatchAlert(context.Background(), q, n, allOn, makeAlert(alertType, 0, 3))
+			dispatchAlert(context.Background(), q, n, makeAlert(alertType, 0, 3))
 
 			assert.Equal(t, 0, n.calls[sqlc.AlertTypeCustom])
 			assert.Empty(t, n.lastContext.ServiceMessage)
 			assert.Empty(t, n.lastContext.ServiceStatus)
 		})
 	}
-}
-
-// With Slack off, a Slack-only monitor's alert goes to email instead of
-// completing with no channel.
-func TestDispatchAlert_SlackOffFallsBackToEmail(t *testing.T) {
-	q := newMockAlertQuerier()
-	q.getUserNotificationInfoFn = func(_ context.Context, _ uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
-		return sqlc.GetUserNotificationInfoRow{
-			MonitorName:    "slack-only",
-			Email:          "admin@example.com",
-			NotifySlack:    true,
-			SlackChannelID: pgtype.Text{String: "C01234ABCDE", Valid: true},
-		}, nil
-	}
-	var got notify.AlertContext
-	n := newMockNotifier()
-	n.sendFn[sqlc.AlertTypeDown] = func(_ context.Context, ac notify.AlertContext, _ map[string]bool) ([]string, error) {
-		got = ac
-		return []string{"email"}, nil
-	}
-
-	dispatchAlert(context.Background(), q, n, features.Set{features.Discord: true}, makeAlert("down", 0, 3))
-
-	assert.True(t, got.NotifyEmail, "falls back to email")
-	assert.False(t, got.NotifySlack, "slack is off")
 }
