@@ -48,11 +48,10 @@ type monitorPageResponse struct {
 	Name                   string     `json:"name"`
 	Status                 string     `json:"status"`
 	LastHeartbeatAt        *time.Time `json:"last_heartbeat_at"`
-	// For the page's countdown; computed in SQL (docs/adr/0001).
-	DueAt      *time.Time `json:"due_at"`
-	DeadlineAt *time.Time `json:"deadline_at"`
-	ObservedAt time.Time  `json:"observed_at"`
-	IsOwner    bool       `json:"is_owner"`
+	DueAt                  *time.Time `json:"due_at"`
+	DeadlineAt             *time.Time `json:"deadline_at"`
+	ObservedAt             time.Time  `json:"observed_at"`
+	IsOwner                bool       `json:"is_owner"`
 }
 
 type publicAccessResponse struct {

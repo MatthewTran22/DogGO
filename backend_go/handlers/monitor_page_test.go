@@ -101,7 +101,6 @@ func TestMonitorPageShow_OwnerAndAnonymousViewerIDs(t *testing.T) {
 			assert.Equal(t, lastHeartbeat, *got.LastHeartbeatAt)
 			assert.Equal(t, observedAt, got.ObservedAt)
 			// The schedule is shown to public viewers too, for the countdown.
-			// Computed in SQL; shown to public viewers too for the countdown.
 			require.NotNil(t, got.DueAt)
 			assert.Equal(t, lastHeartbeat.Add(5*time.Minute), *got.DueAt)
 			require.NotNil(t, got.DeadlineAt)

@@ -98,7 +98,6 @@ export type MonitorPage = {
   name: string
   status: MonitorStatus
   last_heartbeat_at: string | null
-  // Computed by the API; null until the first heartbeat.
   due_at: string | null
   deadline_at: string | null
   observed_at: string

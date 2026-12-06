@@ -845,7 +845,6 @@ func TestUpdate_Success(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	assert.Equal(t, "updated-name", got["name"])
 	assert.Nil(t, got["api_key"], "Update should not expose api_key")
-	// Re-read after the update: liveness comes from SQL, not recomputed in Go.
 	assert.Equal(t, testNow.Format(time.RFC3339Nano), got["due_at"])
 	assert.Equal(t, testNow.Add(time.Hour).Format(time.RFC3339Nano), got["deadline_at"])
 }
@@ -1486,8 +1485,7 @@ func TestServerEndpoints_RequireAuth(t *testing.T) {
 	}
 }
 
-// getRow is what GetMonitor returns for m when SQL computes no due time or
-// deadline (e.g. no heartbeat yet): the stored status passes through.
+// getRow is GetMonitor's row for m before its first heartbeat.
 func getRow(m sqlc.Monitor) sqlc.GetMonitorRow {
 	return sqlc.GetMonitorRow{Monitor: m, EffectiveStatus: m.Status}
 }

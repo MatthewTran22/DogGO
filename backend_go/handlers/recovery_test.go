@@ -12,8 +12,7 @@ import (
 	"watchemgo/db/sqlc"
 )
 
-// The unknown rule is computed in SQL (TestLivenessFunctions); responses
-// carry the computed status, due time and deadline unchanged.
+// The unknown rule is tested in SQL (TestLivenessFunctions).
 func TestMonitorResponsePassesThroughSQLLiveness(t *testing.T) {
 	now := time.Now().UTC()
 	m := sqlc.Monitor{Status: "active", LastPingAt: pgtype.Timestamptz{Time: now.Add(-time.Hour), Valid: true}}

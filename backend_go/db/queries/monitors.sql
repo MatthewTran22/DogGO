@@ -8,8 +8,6 @@ SELECT * FROM monitors
 WHERE id = $1;
 
 -- name: GetMonitor :one
--- Liveness values come from the monitor_* functions (migration 000019), so
--- no caller recomputes due time, deadline or the unknown status.
 SELECT sqlc.embed(m),
        monitor_due_at(m.last_ping_at, m.interval_sec) AS due_at,
        monitor_deadline(m.trigger_at, m.monitoring_gap_ended_at) AS deadline_at,

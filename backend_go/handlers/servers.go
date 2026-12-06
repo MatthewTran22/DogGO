@@ -119,8 +119,7 @@ func optText(p *string) pgtype.Text {
 	return nullableText(*p)
 }
 
-// liveness is what the monitor_* SQL functions computed for a monitor
-// (docs/adr/0001); Go only passes it through.
+// liveness is what the monitor_* SQL functions computed for a monitor.
 type liveness struct {
 	Status     string
 	DueAt      pgtype.Timestamptz

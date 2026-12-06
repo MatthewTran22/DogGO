@@ -1,8 +1,7 @@
 import type { Monitor } from '../types'
 
-// The fields the countdown needs. Due time and deadline are computed by the
-// API (docs/adr/0001); this file only measures now against them. The monitor
-// page calls its last heartbeat last_heartbeat_at.
+// The API computes due time and deadline; this file only measures now
+// against them.
 export type Schedule = Pick<Monitor, 'status' | 'last_ping_at' | 'due_at' | 'deadline_at'>
 
 export type DeadlineState = 'on-time' | 'grace' | 'overdue'
