@@ -91,7 +91,7 @@
 - **`FOR UPDATE SKIP LOCKED`:** Row-level locking allows multiple stalechecker instances to run concurrently without contention — each instance locks and processes a disjoint batch.
 - **TOCTOU re-check:** The outer `UPDATE` includes `AND m.trigger_at < now()` to guard against races where a heartbeat arrives between the subquery SELECT and the UPDATE, resetting `trigger_at` to the future.
 - Polls every POLL_INTERVAL (default 10s). 30-second context timeout per tick.
-- Partial index on `trigger_at` for efficient polling.
+- **No index on `trigger_at`** (dropped in migration 000018): the stale check filters on a `CASE`/`GREATEST` expression and scans `monitors` sequentially (~1 ms at 10k monitors), and indexing a column every heartbeat changes blocked HOT updates. `monitors` has `fillfactor = 90`; heartbeat updates are ~100% HOT and write ~63% less WAL (580 → 215 bytes per update at 10k monitors). Only add an index on a heartbeat-updated column with a measured reason.
 
 ## Alert Queue (alertworker process)
 - `alert_queue` table holds only in-flight alerts: pending and processing. No terminal-state rows accumulate.
