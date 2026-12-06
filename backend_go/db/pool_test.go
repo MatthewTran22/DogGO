@@ -20,8 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testDatabaseURL returns DATABASE_URL, skipping when it is unset. A
-// configured-but-unavailable database fails the test instead of skipping.
+// testDatabaseURL returns DATABASE_URL, skipping when it is unset.
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	u := os.Getenv("DATABASE_URL")
@@ -127,6 +126,14 @@ func captureLog(t *testing.T, want string) *syncBuffer {
 	return b
 }
 
+// withoutMigrations empties the embedded migrations FS for the test.
+func withoutMigrations(t *testing.T) {
+	t.Helper()
+	orig := migrations
+	migrations = embed.FS{}
+	t.Cleanup(func() { migrations = orig })
+}
+
 // diskLatestVersion independently computes the highest *.up.sql version from
 // the on-disk migrations directory.
 func diskLatestVersion(t *testing.T) uint {
@@ -162,9 +169,7 @@ func TestLatestMigrationVersion_MatchesDisk(t *testing.T) {
 }
 
 func TestLatestMigrationVersion_MissingDirectory(t *testing.T) {
-	orig := migrations
-	migrations = embed.FS{}
-	t.Cleanup(func() { migrations = orig })
+	withoutMigrations(t)
 
 	_, err := latestMigrationVersion()
 	require.Error(t, err)
@@ -393,9 +398,7 @@ func TestWaitForReady_WaitsThenBecomesReady(t *testing.T) {
 }
 
 func TestWaitForReady_NoEmbeddedMigrations(t *testing.T) {
-	orig := migrations
-	migrations = embed.FS{}
-	t.Cleanup(func() { migrations = orig })
+	withoutMigrations(t)
 
 	// The version lookup fails before the pool is ever used.
 	err := WaitForReady(context.Background(), nil, time.Second)

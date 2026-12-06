@@ -678,9 +678,8 @@ func TestProviderHandlers_MalformedSessionUserID(t *testing.T) {
 			req := httptest.NewRequest(ep.method, ep.path, nil)
 			req.SetPathValue("provider", "github")
 			req = req.WithContext(auth.ContextWithUser(req.Context(), auth.SessionUser{UserID: "not-a-uuid"}))
-			rec := httptest.NewRecorder()
 
-			ep.call(rec, req)
+			rec := serve(ep.call, req)
 
 			assert.Equal(t, http.StatusUnauthorized, rec.Code)
 			assert.Contains(t, rec.Body.String(), "invalid session")

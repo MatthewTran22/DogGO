@@ -35,9 +35,8 @@ func pingWith(t *testing.T, record func(ctx context.Context) (sqlc.RecordHeartbe
 			return sqlc.MonitorStatusActive, err
 		},
 	}}
-	w := httptest.NewRecorder()
 	start := time.Now()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", uuid.New().String()))
+	w := serve(hb.Ping, bearerReq(http.MethodPost, "/api/heartbeat", uuid.New().String()))
 	return w, time.Since(start)
 }
 
@@ -112,12 +111,7 @@ func TestPing_DoesNotRetryErrorsThatMayHaveReachedTheDatabase(t *testing.T) {
 			return sqlc.MonitorStatusActive, nil
 		},
 	}}
-	w := httptest.NewRecorder()
-	hb.Ping(w, bearerReq(http.MethodPost, "/api/heartbeat", uuid.New().String()))
+	w := serve(hb.Ping, bearerReq(http.MethodPost, "/api/heartbeat", uuid.New().String()))
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Equal(t, int32(1), records.Load(), "a statement that may have committed is not blindly re-run")
-}
-
-func TestIsDBUnavailable_Nil(t *testing.T) {
-	assert.False(t, isDBUnavailable(nil))
 }

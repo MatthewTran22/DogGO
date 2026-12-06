@@ -43,16 +43,19 @@ func TestRunSubprocess(t *testing.T) {
 	t.Fatal("Run returned in subprocess; expected log.Fatal")
 }
 
+// subprocess returns a command that re-executes TestRunSubprocess with the
+// given extra KEY=VALUE env entries.
+func subprocess(env ...string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestRunSubprocess$", "-test.count=1")
+	cmd.Env = append(append(os.Environ(), subprocessEnv+"=1"), env...)
+	return cmd
+}
+
 // runFatal executes Run in a child process with the given env overrides and
 // returns its combined output, asserting it exited with status 1.
-func runFatal(t *testing.T, env map[string]string) string {
+func runFatal(t *testing.T, env ...string) string {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestRunSubprocess$", "-test.count=1")
-	cmd.Env = append(os.Environ(), subprocessEnv+"=1")
-	for k, v := range env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	out, err := cmd.CombinedOutput()
+	out, err := subprocess(env...).CombinedOutput()
 	var exitErr *exec.ExitError
 	require.True(t, errors.As(err, &exitErr), "expected non-zero exit, got err=%v output=%s", err, out)
 	assert.Equal(t, 1, exitErr.ExitCode(), "output: %s", out)
@@ -60,37 +63,31 @@ func runFatal(t *testing.T, env map[string]string) string {
 }
 
 func TestRun_MissingDatabaseURL(t *testing.T) {
-	out := runFatal(t, map[string]string{"DATABASE_URL": ""})
+	out := runFatal(t, "DATABASE_URL=")
 	assert.Contains(t, out, "DATABASE_URL is required")
 }
 
 func TestRun_InvalidPollInterval(t *testing.T) {
-	out := runFatal(t, map[string]string{
-		"DATABASE_URL":  "postgres://u:p@127.0.0.1:1/db?sslmode=disable",
-		"POLL_INTERVAL": "ten-seconds",
-	})
-	assert.Contains(t, out, "Invalid POLL_INTERVAL")
-}
-
-func TestRun_BareNumberPollIntervalRejected(t *testing.T) {
-	out := runFatal(t, map[string]string{
-		"DATABASE_URL":  "postgres://u:p@127.0.0.1:1/db?sslmode=disable",
-		"POLL_INTERVAL": "10",
-	})
-	assert.Contains(t, out, "Invalid POLL_INTERVAL")
+	// A bare number is rejected too: it has no unit.
+	for _, interval := range []string{"ten-seconds", "10"} {
+		t.Run(interval, func(t *testing.T) {
+			out := runFatal(t,
+				"DATABASE_URL=postgres://u:p@127.0.0.1:1/db?sslmode=disable",
+				"POLL_INTERVAL="+interval)
+			assert.Contains(t, out, "Invalid POLL_INTERVAL")
+		})
+	}
 }
 
 // An unreachable database used to make the worker exit, so Docker restarted
 // it in a loop until PostgreSQL came up. Now it stays up and waits.
 func TestRun_WaitsForAnUnreachableDatabase(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "-test.run=^TestRunSubprocess$", "-test.count=1")
-	cmd.Env = append(os.Environ(), subprocessEnv+"=1",
+	cmd := subprocess(
 		"DATABASE_URL=postgres://u:p@127.0.0.1:1/db?sslmode=disable&connect_timeout=1",
 		"POLL_INTERVAL=10ms")
 	var out syncBuffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	require.NoError(t, cmd.Start())
-	// exited is closed when the child exits; waitErr holds why.
 	exited := make(chan struct{})
 	var waitErr error
 	go func() { waitErr = cmd.Wait(); close(exited) }()
@@ -133,10 +130,7 @@ func (b *syncBuffer) String() string {
 }
 
 func TestRun_UnparsableDatabaseURL(t *testing.T) {
-	out := runFatal(t, map[string]string{
-		"DATABASE_URL": "postgres://u:p@localhost:5432/db?sslmode=bogus",
-	})
-	assert.Contains(t, out, "parse database URL")
+	out := runFatal(t, "DATABASE_URL=postgres://u:p@localhost:5432/db?sslmode=bogus")
 	assert.Contains(t, out, "parse database URL")
 }
 
@@ -231,7 +225,6 @@ func TestRun_TicksAndShutsDownOnSignal(t *testing.T) {
 	assert.Equal(t, int32(1), setupCalls.Load(), "Setup must be called exactly once")
 	assert.ErrorIs(t, tickCtx.Err(), context.Canceled, "tick context must be cancelled on shutdown")
 
-	// Metrics server is shut down.
 	client := &http.Client{Timeout: time.Second}
 	if resp, err := client.Get(metricsURL); err == nil {
 		_ = resp.Body.Close()

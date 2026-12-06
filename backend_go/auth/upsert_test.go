@@ -172,8 +172,8 @@ func TestUpsertUser_RaceCondition(t *testing.T) {
 
 	store := &mockUserStore{
 		findResults: []findResult{
-			{err: pgx.ErrNoRows},      // initial: not found
-			{user: winner, err: nil},  // verify: returns winner (different user)
+			{err: pgx.ErrNoRows},     // initial: not found
+			{user: winner, err: nil}, // verify: returns winner (different user)
 		},
 		createFn: func(context.Context, sqlc.CreateUserParams, string, string) (sqlc.User, error) {
 			return orphan, nil // we created orphan, but winner owns the link

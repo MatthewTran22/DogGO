@@ -8,19 +8,16 @@ import {
   type MockInstance,
 } from 'vitest'
 import { fireEvent, render, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import MonitorEventLog from '@/components/MonitorEventLog'
 import * as endpoints from '@/api/endpoints'
 import type { ListMonitorEventsResponse } from '@/types'
+import { createQueryWrapper } from '../queryWrapper'
 
 const NOW = new Date('2026-05-10T12:00:00Z')
 
 function wrap(ui: ReactNode) {
-  const qc = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  return render(<QueryClientProvider client={qc}>{ui}</QueryClientProvider>)
+  return render(ui, { wrapper: createQueryWrapper().wrapper })
 }
 
 beforeEach(() => {

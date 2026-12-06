@@ -1,7 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { render, waitFor } from '@testing-library/react'
-import { MemoryRouter, useLocation } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { useLocation } from 'react-router-dom'
 import {
   useOAuthReturn,
   getPendingMonitor,
@@ -9,6 +8,7 @@ import {
   clearPendingMonitor,
 } from '@/api/hooks/useOAuthReturn'
 import { queryKeys } from '@/api/queryKeys'
+import { createRouterWrapper } from '../../queryWrapper'
 
 function Probe() {
   useOAuthReturn()
@@ -23,17 +23,9 @@ function Probe() {
 }
 
 function setup(initialEntry: string) {
-  const qc = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
+  const { wrapper, qc } = createRouterWrapper([initialEntry])
   const invalidate = vi.spyOn(qc, 'invalidateQueries')
-  const view = render(
-    <MemoryRouter initialEntries={[initialEntry]}>
-      <QueryClientProvider client={qc}>
-        <Probe />
-      </QueryClientProvider>
-    </MemoryRouter>,
-  )
+  const view = render(<Probe />, { wrapper })
   return { ...view, qc, invalidate }
 }
 
@@ -44,7 +36,6 @@ beforeEach(() => {
 describe('useOAuthReturn', () => {
   it('does nothing when neither linked nor link_error is present', async () => {
     const { getByTestId, invalidate } = setup('/auth/return')
-    // Allow effects to settle
     await new Promise((r) => setTimeout(r, 10))
     expect(getByTestId('path').textContent).toBe('/auth/return')
     expect(invalidate).not.toHaveBeenCalled()

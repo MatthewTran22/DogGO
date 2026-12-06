@@ -34,7 +34,7 @@
   font-size: 12px;
   font-weight: 600;
 }
-/* Same solid pills as the status badges: green back up, orange down. */
+/* Same solid pills as the status badges. */
 .first_ping {
   background: var(--pulse);
   color: var(--ink);

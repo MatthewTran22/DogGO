@@ -260,7 +260,6 @@ func (c *SlackClient) ListChannels(ctx context.Context, botToken string) ([]Slac
 			query += "&cursor=" + url.QueryEscape(cursor)
 		}
 
-		// call closes each page's body before the next request.
 		var result slackChannelResponse
 		if err := c.call(ctx, http.MethodGet, "conversations.list", query, botToken, nil, 5<<20, &result); err != nil {
 			return nil, err

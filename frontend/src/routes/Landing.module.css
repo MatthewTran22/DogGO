@@ -9,7 +9,6 @@
   /* Brand accent (buttons, step numbers). */
   --l-accent: var(--accent);
   --l-accent-hover: var(--accent-hover);
-  --l-accent-text: var(--accent);
   /* Alert colour: only for Down / Late states in the mockups and diagram. */
   --l-signal: var(--accent);
   --l-pulse: var(--pulse);
@@ -225,7 +224,7 @@
   margin-bottom: 14px;
   font-family: var(--font-mono);
   font-size: 15px;
-  color: var(--l-accent-text);
+  color: var(--l-accent);
 }
 
 .feature:first-of-type {
@@ -269,18 +268,13 @@
   margin-top: 10px;
 }
 
-.planLead {
+.plan .planLead {
   font-size: 19px;
-  color: var(--l-text);
-}
-
-.plan p.planLead {
   color: var(--l-text);
 }
 
 .faq {
   display: grid;
-  gap: 0;
   max-width: 820px;
 }
 

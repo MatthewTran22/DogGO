@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"watchemgo/db"
 	"watchemgo/db/sqlc"
 	"watchemgo/metrics"
 )
@@ -97,7 +98,7 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "monitor not found", http.StatusNotFound)
 		return
 	}
-	if isDBUnavailable(err) {
+	if db.IsUnavailable(err) {
 		log.Printf("heartbeat: database unavailable: %v", err)
 		writeDBUnavailable(w)
 		return

@@ -1,10 +1,10 @@
-import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as endpoints from '@/api/endpoints'
 import { ApiError, UNAUTHORIZED_EVENT } from '@/api/client'
 import { jsonResponse, noContent } from '../setup'
 
 function fetchMock() {
-  return globalThis.fetch as unknown as Mock
+  return vi.mocked(globalThis.fetch)
 }
 
 function lastCall() {

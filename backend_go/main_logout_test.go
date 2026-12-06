@@ -28,11 +28,8 @@ func signedCookie(t *testing.T, secret, name string) *http.Cookie {
 
 func logout(t *testing.T, cookies ...*http.Cookie) *http.Response {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, "/auth/github/logout", nil)
+	req := newRequest(http.MethodGet, "/auth/github/logout", cookies...)
 	req.SetPathValue("provider", "github")
-	for _, c := range cookies {
-		req.AddCookie(c)
-	}
 	rec := httptest.NewRecorder()
 	logoutHandler(rec, req)
 	return rec.Result()

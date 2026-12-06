@@ -66,25 +66,21 @@ export const PAGES: PrerenderedPage[] = [
 export async function renderPage(path: string): Promise<string> {
   const queryClient = createQueryClient()
   try {
-    return await renderWith(queryClient, path)
+    const { prelude } = await prerender(
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <StaticRouter location={path}>
+            <AppRoutes />
+          </StaticRouter>
+        </QueryClientProvider>
+      </StrictMode>,
+    )
+    return await new Response(prelude).text()
   } finally {
     // Clearing cancels the cache's garbage-collection timers, which would
     // otherwise keep the build process alive for gcTime (5 minutes).
     queryClient.clear()
   }
-}
-
-async function renderWith(queryClient: ReturnType<typeof createQueryClient>, path: string): Promise<string> {
-  const { prelude } = await prerender(
-    <StrictMode>
-      <QueryClientProvider client={queryClient}>
-        <StaticRouter location={path}>
-          <AppRoutes />
-        </StaticRouter>
-      </QueryClientProvider>
-    </StrictMode>,
-  )
-  return new Response(prelude).text()
 }
 
 function escapeAttr(value: string) {
@@ -98,7 +94,7 @@ function escapeText(value: string) {
 // Replaces exactly one occurrence, failing the build if the template changed
 // shape, instead of silently shipping a page without its content or metadata.
 function replaceOnce(html: string, pattern: RegExp, replacement: string, what: string) {
-  const matches = html.match(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g'))
+  const matches = html.match(new RegExp(pattern.source, 'g'))
   if (!matches || matches.length !== 1) {
     throw new Error(`prerender: expected exactly one ${what} in index.html, found ${matches?.length ?? 0}`)
   }
