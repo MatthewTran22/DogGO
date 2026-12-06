@@ -139,7 +139,7 @@ Account linking is an explicit user action (while logged in). Email is NOT used 
 | `trigger_at` | `TIMESTAMPTZ` (nullable) | Computed stale-check deadline: `last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. Updated on heartbeat and monitor config changes. Polled by the stale checker process. |
 | `created_at` | `TIMESTAMPTZ` | Registration timestamp |
 
-Indexes: `idx_monitors_user_id` on `monitors(user_id)` for per-user lookups; heartbeat lookups use the `UNIQUE (api_key)` constraint's index. There is deliberately no index on `trigger_at` (migration 000018): the stale check scans sequentially, and leaving heartbeat-updated columns unindexed keeps heartbeat updates HOT. `fillfactor = 90`.
+Indexes: `idx_monitors_user_id` on `monitors(user_id)` for per-user lookups; heartbeat lookups use the `UNIQUE (api_key)` constraint's index. No index on `trigger_at` or other heartbeat-updated columns; see `.claude/rules/architecture.md` (Stale Checking).
 
 Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/servers/{id}/rotate` regenerates the heartbeat credential without changing the monitor's analytics URL or public/private setting.
 

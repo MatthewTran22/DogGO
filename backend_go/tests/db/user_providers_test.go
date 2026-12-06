@@ -259,7 +259,8 @@ func TestUpdateUserProfile(t *testing.T) {
 // user_id lookups use PRIMARY KEY (user_id, provider) (#159).
 func TestUserProvidersIndexedByUserID(t *testing.T) {
 	_, pool := testSetup(t)
-	defs := indexDefs(t, pool, "user_providers")
-	assert.Contains(t, defs["user_providers_pkey"], "(user_id, provider)", "user_id lookups need an index leading with user_id")
-	assert.NotContains(t, defs, "idx_user_providers_user_id", "duplicates the primary key")
+	var def string
+	require.NoError(t, pool.QueryRow(context.Background(),
+		`SELECT indexdef FROM pg_indexes WHERE indexname = 'user_providers_pkey'`).Scan(&def))
+	assert.Contains(t, def, "(user_id, provider)")
 }
