@@ -94,11 +94,11 @@ function escapeText(value: string) {
 // Replaces exactly one occurrence, failing the build if the template changed
 // shape, instead of silently shipping a page without its content or metadata.
 function replaceOnce(html: string, pattern: RegExp, replacement: string, what: string) {
-  const matches = html.match(new RegExp(pattern.source, 'g'))
+  const matches = html.match(new RegExp(pattern, pattern.flags.replace('g', '') + 'g'))
   if (!matches || matches.length !== 1) {
     throw new Error(`prerender: expected exactly one ${what} in index.html, found ${matches?.length ?? 0}`)
   }
-  return html.replace(pattern, replacement)
+  return html.replace(pattern, () => replacement)
 }
 
 // Injects a rendered page into the built index.html shell: content inside

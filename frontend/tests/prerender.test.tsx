@@ -53,6 +53,12 @@ describe('prerendering', () => {
     expect(html).toContain('content="say &quot;hi&quot;"')
   })
 
+  it('inserts text literally, even when it contains $ replacement patterns', () => {
+    const html = buildPage(TEMPLATE, '<p>costs $5 ($&amp; $1 $$)</p>', { ...page, title: 'Pay $& later' })
+    expect(html).toContain('<div id="root"><p>costs $5 ($&amp; $1 $$)</p></div>')
+    expect(html).toContain('<title>Pay $&amp; later</title>')
+  })
+
   it('fails the build instead of shipping an empty or unmarked page', () => {
     expect(() => buildPage(TEMPLATE, '   ', page)).toThrow(/rendered no HTML/)
     expect(() => buildPage(TEMPLATE.replace('<div id="root"></div>', '<main></main>'), '<p>x</p>', page)).toThrow(/empty #root/)

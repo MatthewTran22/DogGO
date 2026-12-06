@@ -49,7 +49,6 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// Run DB migrations
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
 		log.Fatal("DATABASE_URL is required")

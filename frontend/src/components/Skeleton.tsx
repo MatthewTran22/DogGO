@@ -16,7 +16,7 @@ type Props = {
 function Skeleton({ label, variant, count = 3 }: Props) {
   return (
     <div className={styles[variant]} aria-busy="true">
-      <span className={styles.label}>{label}</span>
+      <span className="sr-only">{label}</span>
       {Array.from({ length: count }, (_, i) => (
         <div key={i} className={styles.item} aria-hidden="true">
           <span className={`${styles.bar} ${styles.title}`} />

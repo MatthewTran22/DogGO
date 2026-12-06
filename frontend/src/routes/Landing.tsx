@@ -138,7 +138,7 @@ function Landing() {
         </section>
 
         <section id="features" className={styles.section} aria-labelledby="features-heading">
-          <h2 id="features-heading" className={styles.visuallyHidden}>Features</h2>
+          <h2 id="features-heading" className="sr-only">Features</h2>
           <div className={styles.feature}>
             <div className={styles.featureText}>
               <h3>Every job, one glance</h3>

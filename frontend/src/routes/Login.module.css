@@ -28,9 +28,9 @@
   gap: 14px;
   width: 100%;
   padding: 16px 28px;
-  border: 1px solid var(--border-muted);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: transparent;
   color: var(--text);
   font-size: 16px;
   font-weight: 500;
@@ -44,7 +44,7 @@
 }
 
 .oauth:hover {
-  background: var(--surface-hover);
+  border-color: var(--muted);
 }
 
 .oauth svg {
