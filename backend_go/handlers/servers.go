@@ -206,7 +206,7 @@ const maxNameLen = 255
 // misses changes nothing because the grace window is capped at one hour.
 const (
 	minIntervalSec = 10
-	maxIntervalSec = 30 * 24 * 60 * 60 // 30 days
+	maxIntervalSec = 24 * 60 * 60 // 24 hours
 	maxGracePeriod = 100
 )
 
@@ -229,7 +229,7 @@ func (req *serverRequest) validate() string {
 		return fmt.Sprintf("interval_sec must be at least %d seconds", minIntervalSec)
 	}
 	if req.IntervalSec > maxIntervalSec {
-		return fmt.Sprintf("interval_sec must be at most %d seconds (30 days)", maxIntervalSec)
+		return fmt.Sprintf("interval_sec must be at most %d seconds (24 hours)", maxIntervalSec)
 	}
 	if req.GracePeriod < 1 || req.GracePeriod > maxGracePeriod {
 		return fmt.Sprintf("grace_period must be between 1 and %d", maxGracePeriod)

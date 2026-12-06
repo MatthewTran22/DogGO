@@ -37,9 +37,9 @@ describe('docs quickstart', () => {
     for (const field of ['Service Name', 'Heartbeat Interval', 'Grace Period', 'Notification Channels']) {
       expect(table.getByRole('rowheader', { name: field })).toBeInTheDocument()
     }
-    // Same limits the API enforces (10 s to 30 days; grace 1 to 100).
+    // Same limits the API enforces (10 s to 24 hours; grace 1 to 100).
     expect(table.getByText('00:00:10')).toBeInTheDocument()
-    expect(table.getByText('720:00:00')).toBeInTheDocument()
+    expect(table.getByText('24:00:00')).toBeInTheDocument()
     expect(table.getByText(/1 to 100/)).toBeInTheDocument()
   })
 

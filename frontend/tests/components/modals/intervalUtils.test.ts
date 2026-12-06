@@ -72,7 +72,7 @@ describe('parseInterval', () => {
 describe('validateSchedule', () => {
   it.each([
     ['00:00:10', '1', 10, 1],
-    ['720:00:00', '3', 2_592_000, 3],
+    ['24:00:00', '3', 86_400, 3],
     ['00:05:00', '100', 300, 100],
   ])('accepts %s with grace %s (limits are inclusive)', (interval, grace, intervalSec, gracePeriod) => {
     expect(validateSchedule(interval, grace)).toEqual({ ok: true, intervalSec, gracePeriod })
@@ -82,7 +82,7 @@ describe('validateSchedule', () => {
     ['bad format', '5m', '3', 'Interval must be in HH:MM:SS format'],
     ['zero', '00:00:00', '3', 'Interval must be in HH:MM:SS format'],
     ['under 10 seconds', '00:00:09', '3', 'Interval must be at least 10 seconds (00:00:10)'],
-    ['over 30 days', '720:00:01', '3', 'Interval can be at most 30 days (720:00:00)'],
+    ['over 24 hours', '24:00:01', '3', 'Interval can be at most 24 hours (24:00:00)'],
     ['zero grace', '00:05:00', '0', 'Grace period must be at least 1.'],
     ['empty grace', '00:05:00', '', 'Grace period must be at least 1.'],
     ['grace over 100', '00:05:00', '101', 'Grace period can be at most 100.'],

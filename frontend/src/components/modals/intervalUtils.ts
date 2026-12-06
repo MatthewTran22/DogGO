@@ -31,7 +31,7 @@ export function parseInterval(value: string): number | null {
 // every 10 seconds, the grace window is capped at one hour, and the upper
 // bounds keep deadline math in range.
 export const MIN_INTERVAL_SEC = 10
-export const MAX_INTERVAL_SEC = 30 * 24 * 60 * 60
+export const MAX_INTERVAL_SEC = 24 * 60 * 60
 export const MAX_GRACE_PERIOD = 100
 
 export type Schedule =
@@ -48,7 +48,7 @@ export function validateSchedule(interval: string, grace: string): Schedule {
     return { ok: false, error: 'Interval must be at least 10 seconds (00:00:10)' }
   }
   if (intervalSec > MAX_INTERVAL_SEC) {
-    return { ok: false, error: 'Interval can be at most 30 days (720:00:00)' }
+    return { ok: false, error: 'Interval can be at most 24 hours (24:00:00)' }
   }
   const gracePeriod = parseInt(grace, 10)
   if (!gracePeriod || gracePeriod < 1) {
