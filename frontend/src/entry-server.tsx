@@ -27,7 +27,7 @@ export const PAGES: PrerenderedPage[] = [
     file: 'home.html',
     title: 'DogGO: know when your services stop running',
     description:
-      'DogGO tells you when your cron jobs and background tasks stop running. Add one HTTP ping to each job and get alerted by email, Discord or Slack when one goes quiet.',
+      'DogGO tells you when your cron jobs and background tasks stop running. Add one HTTP ping to each job and get alerted by email or Discord when one goes quiet.',
   },
   {
     path: '/docs',

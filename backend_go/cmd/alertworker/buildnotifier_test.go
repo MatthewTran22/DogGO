@@ -17,6 +17,9 @@ import (
 	"watchemgo/notify"
 )
 
+// allChannels turns every channel on, so these tests see every configured sender.
+var allChannels = map[string]bool{notify.ChannelEmail: true, notify.ChannelDiscord: true, notify.ChannelSlack: true}
+
 var notifierEnvVars = []string{
 	"MOCK_MODE",
 	"SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM",
@@ -136,7 +139,7 @@ func TestBuildNotifier_Channels(t *testing.T) {
 			clearNotifierEnv(t)
 			tc.env(t)
 			buf := captureLogOutput(t)
-			svc := buildNotifier()
+			svc := buildNotifier(allChannels)
 			built := buf.String()
 			for _, s := range tc.wantLog {
 				assert.Contains(t, built, s)
@@ -155,7 +158,7 @@ func TestBuildNotifier_MockModeConfiguresNoRealChannels(t *testing.T) {
 	t.Setenv("MOCK_MODE", "true")
 
 	buf := captureLogOutput(t)
-	svc := buildNotifier()
+	svc := buildNotifier(allChannels)
 	built := buf.String()
 	assert.Contains(t, built, "MOCK MODE: alerts are logged locally")
 	assert.NotContains(t, built, "alerter configured")
@@ -181,7 +184,7 @@ func TestBuildNotifierSubprocess(t *testing.T) {
 	if os.Getenv(buildNotifierSubprocessEnv) != "1" {
 		t.Skip("helper process only")
 	}
-	buildNotifier()
+	buildNotifier(allChannels)
 	t.Fatal("buildNotifier returned; expected log.Fatalf")
 }
 
@@ -236,6 +239,6 @@ func TestBuildNotifier_MockModeSkipsSMTPValidation(t *testing.T) {
 	t.Setenv("MOCK_MODE", "true")
 	t.Setenv("SMTP_HOST", "smtp.example.test") // incomplete, but mock mode returns first
 	buf := captureLogOutput(t)
-	require.NotNil(t, buildNotifier())
+	require.NotNil(t, buildNotifier(allChannels))
 	assert.NotContains(t, buf.String(), "SMTP")
 }

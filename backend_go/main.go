@@ -25,6 +25,7 @@ import (
 	"watchemgo/db"
 	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
+	"watchemgo/features"
 	"watchemgo/handlers"
 	"watchemgo/metrics"
 	"watchemgo/mockmode"
@@ -37,6 +38,8 @@ func main() {
 	if err := mockmode.Validate(); err != nil {
 		log.Fatal(err)
 	}
+	feats := features.AlertChannels
+	log.Printf("Alert channels on: %v", notify.ChannelsOn(feats))
 
 	auth.InitAuth()
 
@@ -108,14 +111,14 @@ func main() {
 	// The Go server handles /api/*, /auth/*, and health checks only.
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
-	mux.HandleFunc("GET /api/config", configHandler)
+	mux.HandleFunc("GET /api/config", configHandler(feats))
 
 	// API routes
 	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
 	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
 
 	// Server management routes (authenticated)
-	servers := &handlers.ServerHandler{Queries: queries, Pool: pool}
+	servers := &handlers.ServerHandler{Queries: queries, Pool: pool, Features: feats}
 	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
 	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
 	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
@@ -134,7 +137,6 @@ func main() {
 		ClientID:     os.Getenv("DISCORD_CLIENT_ID"),
 		ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
 	}
-	mux.HandleFunc("GET /api/discord/channels", auth.RequireUser(discord.ListChannels))
 
 	providers := &handlers.ProviderHandler{Queries: queries, Pool: pool, Discord: discord, BgTasks: &bgTasks}
 	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
@@ -150,11 +152,7 @@ func main() {
 		ClientSecret: os.Getenv("SLACK_CLIENT_SECRET"),
 		CallbackURL:  os.Getenv("SLACK_CALLBACK_URL"),
 	}
-	mux.HandleFunc("GET /api/slack/install", auth.RequireUser(slack.Install))
-	mux.HandleFunc("GET /api/slack/callback", auth.RequireUser(slack.Callback))
-	mux.HandleFunc("GET /api/slack/channels", auth.RequireUser(slack.ListChannels))
-	mux.HandleFunc("GET /api/slack/workspaces", auth.RequireUser(slack.ListWorkspaces))
-	mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", auth.RequireUser(slack.Uninstall))
+	registerChannelRoutes(mux, auth.RequireUser, feats, discord, slack)
 
 	// Auth routes
 	login := callbackHandler(pool, discord, &pgUserStore{pool: pool})
@@ -508,18 +506,38 @@ func mockExternalAuthDisabled(next http.Handler) http.Handler {
 	})
 }
 
-func configHandler(w http.ResponseWriter, _ *http.Request) {
-	cfg := map[string]string{}
-	if mockmode.Enabled() {
-		cfg["mock_mode"] = "true"
+// registerChannelRoutes adds the routes of each alert channel that is on; a
+// turned-off channel's routes are not registered (404). The
+// Discord handler exists either way because Discord login stores tokens
+// through it.
+func registerChannelRoutes(mux *http.ServeMux, requireUser func(http.HandlerFunc) http.HandlerFunc, feats map[string]bool, discord *handlers.DiscordHandler, slack *handlers.SlackHandler) {
+	if feats[notify.ChannelDiscord] {
+		mux.HandleFunc("GET /api/discord/channels", requireUser(discord.ListChannels))
 	}
-	if id := os.Getenv("DISCORD_CLIENT_ID"); id != "" {
-		cfg["discord_client_id"] = id
+	if feats[notify.ChannelSlack] {
+		mux.HandleFunc("GET /api/slack/install", requireUser(slack.Install))
+		mux.HandleFunc("GET /api/slack/callback", requireUser(slack.Callback))
+		mux.HandleFunc("GET /api/slack/channels", requireUser(slack.ListChannels))
+		mux.HandleFunc("GET /api/slack/workspaces", requireUser(slack.ListWorkspaces))
+		mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", requireUser(slack.Uninstall))
 	}
-	if id := os.Getenv("SLACK_CLIENT_ID"); id != "" {
-		cfg["slack_client_id"] = id
+}
+
+// configHandler serves public config, including the alert channels that are on.
+func configHandler(feats map[string]bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		cfg := map[string]any{"features": notify.ChannelsOn(feats)}
+		if mockmode.Enabled() {
+			cfg["mock_mode"] = "true"
+		}
+		if id := os.Getenv("DISCORD_CLIENT_ID"); id != "" {
+			cfg["discord_client_id"] = id
+		}
+		if id := os.Getenv("SLACK_CLIENT_ID"); id != "" {
+			cfg["slack_client_id"] = id
+		}
+		handlers.WriteJSON(w, http.StatusOK, cfg)
 	}
-	handlers.WriteJSON(w, http.StatusOK, cfg)
 }
 
 // recoveryMinGap parses RECOVERY_MIN_GAP, the shortest DogGO outage that is

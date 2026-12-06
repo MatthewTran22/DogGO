@@ -570,7 +570,7 @@ describe('Dashboard page interactions', () => {
 
     it('reopens the Edit modal for the stashed monitor once the list loads', async () => {
       vi.spyOn(endpoints, 'listServers').mockResolvedValue(listOf([monitor]))
-      setPendingMonitor({ editId: 'm1', channel: 'discord' })
+      setPendingMonitor({ add: false, editId: 'm1', name: 'web-server', channel: 'discord' })
       const { findByRole, findByLabelText, queryByRole } = renderAt({
         pathname: '/dashboard',
         state: { reopenMonitor: true, linkError: null },
@@ -582,7 +582,7 @@ describe('Dashboard page interactions', () => {
 
     it('falls back to the Add modal and clears the stash when the stashed monitor is gone', async () => {
       vi.spyOn(endpoints, 'listServers').mockResolvedValue(listOf([monitor]))
-      setPendingMonitor({ editId: 'deleted-id' })
+      setPendingMonitor({ add: false, editId: 'deleted-id', name: 'gone', channel: 'discord' })
       const { findByRole, queryByRole } = renderAt({
         pathname: '/dashboard',
         state: { reopenMonitor: true },
@@ -594,11 +594,11 @@ describe('Dashboard page interactions', () => {
 
     it('ignores a pending stash when the page was not opened from an OAuth return', async () => {
       vi.spyOn(endpoints, 'listServers').mockResolvedValue(listOf([monitor]))
-      setPendingMonitor({ editId: 'm1' })
+      setPendingMonitor({ add: false, editId: 'm1', name: 'web-server', channel: 'discord' })
       const { findByText, queryByRole } = renderAt()
       await findByText('web-server')
       expect(queryByRole('dialog')).not.toBeInTheDocument()
-      expect(getPendingMonitor()).toEqual({ editId: 'm1' })
+      expect(getPendingMonitor()).toEqual({ add: false, editId: 'm1', name: 'web-server', channel: 'discord' })
     })
   })
 })

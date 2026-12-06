@@ -38,7 +38,7 @@ func TestMonitoringGapMessagesDoNotClaimServiceFailure(t *testing.T) {
 			sc.SetBaseURL(server.URL)
 			token, err := encrypt.Encrypt([]byte("fake"))
 			require.NoError(t, err)
-			service := NewNotificationService(nil, NewDiscordAlerter(dc), NewSlackAlerter(sc))
+			service := NewNotificationService(allOn, nil, NewDiscordAlerter(dc), NewSlackAlerter(sc))
 			ac := AlertContext{MonitorName: "cron", NotifyDiscord: channel == "discord", DiscordChannelID: "123456789012345678", NotifySlack: channel == "slack", SlackChannelID: "C123456789", SlackBotToken: token}
 			sent, err := service.Send(context.Background(), sqlc.AlertTypeMonitoringGap, ac, nil)
 			require.NoError(t, err)

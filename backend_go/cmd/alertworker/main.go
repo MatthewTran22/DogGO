@@ -14,6 +14,7 @@ import (
 
 	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
+	"watchemgo/features"
 	"watchemgo/metrics"
 	"watchemgo/mockmode"
 	"watchemgo/notify"
@@ -53,7 +54,7 @@ func main() {
 		DefaultPollInterval: 5 * time.Second,
 		DefaultMetricsPort:  "9200",
 		Setup: func(queries *sqlc.Queries) workerutil.OnTickFunc {
-			var notifier Notifier = buildNotifier()
+			var notifier Notifier = buildNotifier(features.AlertChannels)
 			batchSize := int32(10)
 			return func(ctx context.Context) {
 				processAlerts(ctx, queries, notifier, batchSize)
@@ -62,10 +63,12 @@ func main() {
 	})
 }
 
-func buildNotifier() *notify.NotificationService {
+// buildNotifier creates a sender for each configured channel; on restricts
+// every alert to the channels turned on.
+func buildNotifier(on map[string]bool) *notify.NotificationService {
 	if mockmode.Enabled() {
 		log.Println("MOCK MODE: alerts are logged locally; no external notifications will be sent")
-		return notify.NewNotificationService(nil, nil, nil)
+		return notify.NewNotificationService(on, nil, nil, nil)
 	}
 	var smtpAlerter notify.Alerter
 	if host := os.Getenv("SMTP_HOST"); host != "" {
@@ -107,7 +110,7 @@ func buildNotifier() *notify.NotificationService {
 		log.Println("alertworker: Slack alerter configured")
 	}
 
-	return notify.NewNotificationService(smtpAlerter, discordAlerter, slackAlerter)
+	return notify.NewNotificationService(on, smtpAlerter, discordAlerter, slackAlerter)
 }
 
 func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier, batchSize int32) {

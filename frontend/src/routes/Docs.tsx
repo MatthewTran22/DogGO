@@ -58,7 +58,7 @@ function Docs() {
               <tr><th scope="row">500 Internal Server Error</th><td>Processing failed. Retry a current heartbeat with <a href="#retrying">bounded exponential backoff</a>.</td></tr>
               <tr><th scope="row">502 Bad Gateway</th><td>The gateway received an invalid backend response. Retry with bounded backoff.</td></tr>
               <tr><th scope="row">503 Service Unavailable</th><td>The service is temporarily unavailable, for example while its database restarts. Wait at least the <code>Retry-After</code> seconds if it’s longer than your backoff, retry with bounded backoff, then send one fresh heartbeat every 10 minutes until a request succeeds.</td></tr>
-              <tr><th scope="row">503: configuration</th><td>For “Slack integration not configured”, ask the operator to fix configuration. Do not retry unchanged.</td></tr>
+              <tr><th scope="row">503: configuration</th><td>An integration is turned on but its credentials aren’t set (“… integration not configured”). Ask the operator to fix the configuration. Do not retry unchanged.</td></tr>
               <tr><th scope="row">504 Gateway Timeout</th><td>The gateway timed out waiting for the backend. Retry with bounded backoff; the original request may have been accepted.</td></tr>
             </tbody>
           </table>

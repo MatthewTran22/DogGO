@@ -17,6 +17,7 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/handlers"
+	"watchemgo/notify"
 	"watchemgo/recovery"
 )
 
@@ -138,23 +139,27 @@ func TestMeHandler(t *testing.T) {
 }
 
 func TestConfigHandler(t *testing.T) {
+	noSlack := map[string]bool{notify.ChannelEmail: true, notify.ChannelDiscord: true}
 	for _, tc := range []struct {
 		name                     string
+		feats                    map[string]bool
 		mock, discordID, slackID string
-		want                     map[string]string
+		want                     map[string]any
 	}{
-		{"empty", "false", "", "", map[string]string{}},
-		{"mock mode", "true", "", "", map[string]string{"mock_mode": "true"}},
-		{"client ids", "false", "d-123", "s-456", map[string]string{"discord_client_id": "d-123", "slack_client_id": "s-456"}},
+		{"nothing on", map[string]bool{}, "false", "", "", map[string]any{"features": []any{}}},
+		{"mock mode", noSlack, "true", "", "", map[string]any{"features": []any{"email", "discord"}, "mock_mode": "true"}},
+		{"client ids", noSlack, "false", "d-123", "s-456", map[string]any{"features": []any{"email", "discord"}, "discord_client_id": "d-123", "slack_client_id": "s-456"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("MOCK_MODE", tc.mock)
 			t.Setenv("DISCORD_CLIENT_ID", tc.discordID)
 			t.Setenv("SLACK_CLIENT_ID", tc.slackID)
 			w := httptest.NewRecorder()
-			configHandler(w, newRequest(http.MethodGet, "/api/config"))
+			configHandler(tc.feats)(w, newRequest(http.MethodGet, "/api/config"))
 			assert.Equal(t, http.StatusOK, w.Code)
-			assert.Equal(t, tc.want, decodeJSON(t, w))
+			var got map[string]any
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&got))
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }

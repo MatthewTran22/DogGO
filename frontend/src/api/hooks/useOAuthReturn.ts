@@ -62,16 +62,28 @@ export function useOAuthReturn() {
   }, [params, setParams, navigate, qc])
 }
 
-export function getPendingMonitor<T = unknown>(): T | null {
+// PendingStash is the monitor form state saved before an OAuth or install
+// redirect, so the form can reopen with the channel the user was enabling.
+// Written by the Add/Edit modals (google) and the Discord/Slack pickers.
+export type PendingStash = {
+  add: boolean
+  editId: string | null
+  name: string
+  channel: 'discord' | 'slack' | 'google'
+}
+
+// getPendingMonitor returns the saved stash. It comes back from
+// sessionStorage unchecked, so every field may be missing.
+export function getPendingMonitor(): Partial<PendingStash> | null {
   try {
     const raw = sessionStorage.getItem(PENDING_MONITOR_KEY)
-    return raw ? (JSON.parse(raw) as T) : null
+    return raw ? (JSON.parse(raw) as Partial<PendingStash>) : null
   } catch {
     return null
   }
 }
 
-export function setPendingMonitor(value: unknown) {
+export function setPendingMonitor(value: PendingStash) {
   try {
     sessionStorage.setItem(PENDING_MONITOR_KEY, JSON.stringify(value))
   } catch {

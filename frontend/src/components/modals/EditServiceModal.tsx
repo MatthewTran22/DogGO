@@ -5,6 +5,7 @@ import Button from '../Button'
 import ProviderIcon from '../ProviderIcon'
 import { Field, FormError, TextInput } from '../Field'
 import ChannelCheckboxes from './ChannelCheckboxes'
+import { restrictChannels, toNotifyChannels, useAvailableChannels, type Channels } from './channels'
 import DiscordPicker from './DiscordPicker'
 import SlackPicker from './SlackPicker'
 import { useUpdateServer } from '../../api/hooks/useServers'
@@ -27,16 +28,12 @@ type Props = {
   linkError?: string | null
 }
 
-type PendingStash = {
-  add?: boolean
-  editId?: string | null
-  name?: string
-  channel?: 'email' | 'discord' | 'slack' | 'google'
-}
-
 function EditServiceModal({ open, onClose, service, linkError }: Props) {
   const providersQuery = useProviders()
   const qc = useQueryClient()
+  // null while the config loads: no channels are offered and Save is off.
+  const loaded = useAvailableChannels()
+  const available = loaded ?? []
 
   // Mirror legacy `discordGuilds = null` reset on modal open: drop any cached
   // 403 / empty workspace list so a freshly opened modal reflects the latest
@@ -49,8 +46,8 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
   // If we're returning from an OAuth flow that targeted this monitor, the
   // stash will contain editId === service.id. Use it to pre-check the
   // channel the user was enabling.
-  const [initialStash] = useState<PendingStash | null>(() => {
-    const stash = getPendingMonitor<PendingStash>()
+  const [initialStash] = useState(() => {
+    const stash = getPendingMonitor()
     if (stash && stash.editId && service && stash.editId === service.id) {
       clearPendingMonitor()
       return stash
@@ -64,9 +61,10 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
   )
   const intervalMask = useIntervalMask(interval, setInterval)
   const [grace, setGrace] = useState(() => String(service?.grace_period ?? 3))
-  const [channels, setChannels] = useState(() => ({
+  // defaults + edited: see restrictChannels in ./channels.
+  const [defaults] = useState<Channels>(() => ({
     email:
-      initialStash?.channel === 'email' || initialStash?.channel === 'google'
+      initialStash?.channel === 'google'
         ? true
         : (service?.notify_email ?? true),
     discord:
@@ -78,6 +76,8 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
         ? true
         : (service?.notify_slack ?? false),
   }))
+  const [edited, setEdited] = useState<Channels | null>(null)
+  const channels = edited ?? restrictChannels(defaults, available)
   const [discordChannelId, setDiscordChannelId] = useState<string | null>(
     () => service?.discord_channel_id ?? null,
   )
@@ -107,7 +107,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
   }
 
   function handleSubmit() {
-    if (!service) return
+    if (!service || !loaded) return
     if (!name.trim()) {
       setValidationError('Service name is required')
       return
@@ -120,9 +120,8 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
     const { intervalSec, gracePeriod } = schedule
     setValidationError(undefined)
 
-    const notifyChannels = (
-      ['email', 'discord', 'slack'] as const
-    ).filter((c) => channels[c])
+    // A channel turned off since the monitor was saved is hidden and dropped.
+    const notifyChannels = toNotifyChannels(channels, available)
 
     update.mutate(
       {
@@ -130,9 +129,9 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
         interval_sec: intervalSec,
         grace_period: gracePeriod,
         notify_channels: notifyChannels,
-        discord_channel_id: channels.discord ? discordChannelId : null,
-        slack_workspace_id: channels.slack ? slackWorkspaceId : null,
-        slack_channel_id: channels.slack ? slackChannelId : null,
+        discord_channel_id: notifyChannels.includes('discord') ? discordChannelId : null,
+        slack_workspace_id: notifyChannels.includes('slack') ? slackWorkspaceId : null,
+        slack_channel_id: notifyChannels.includes('slack') ? slackChannelId : null,
       },
       { onSuccess: () => onClose() },
     )
@@ -193,8 +192,9 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
       <Field label=" ">
         <ChannelCheckboxes
           value={channels}
-          onChange={setChannels}
+          onChange={setEdited}
           idPrefix="edit"
+          available={available}
         />
         {channels.email && !googleLinked ? (
           <div className={pickerStyles.picker}>
@@ -243,7 +243,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
         <Button
           variant="primary"
           onClick={handleSubmit}
-          disabled={update.isPending || !service}
+          disabled={update.isPending || !service || !loaded}
         >
           {update.isPending ? 'Saving…' : 'Save'}
         </Button>

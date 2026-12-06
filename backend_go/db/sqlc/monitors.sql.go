@@ -627,44 +627,57 @@ func (q *Queries) SetPublicAccess(ctx context.Context, arg SetPublicAccessParams
 
 const updateMonitor = `-- name: UpdateMonitor :one
 UPDATE monitors_live
-SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
+SET name = $1, interval_sec = $2, grace_period = $3,
+    notify_email = CASE WHEN $4::bool THEN $5 ELSE notify_email END,
+    notify_discord = CASE WHEN $6::bool THEN $7 ELSE notify_discord END,
+    discord_channel_id = CASE WHEN $6::bool THEN $8 ELSE discord_channel_id END,
+    notify_slack = CASE WHEN $9::bool THEN $10 ELSE notify_slack END,
+    slack_channel_id = CASE WHEN $9::bool THEN $11 ELSE slack_channel_id END,
+    slack_workspace_id = CASE WHEN $9::bool THEN $12 ELSE slack_workspace_id END,
     trigger_at = CASE
         WHEN status = 'active' AND last_ping_at IS NOT NULL
-        THEN monitor_grace_end(last_ping_at, $3::int, $4::int)
+        THEN monitor_grace_end(last_ping_at, $2::int, $3::int)
         ELSE trigger_at
     END
-WHERE id = $1 AND user_id = $11
+WHERE id = $13 AND user_id = $14
 RETURNING id, api_key, user_id, name, interval_sec, grace_period, status, last_ping_at, created_at, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id, trigger_at, is_public, monitoring_gap_started_at, monitoring_gap_ended_at, due_at, deadline_at, effective_status
 `
 
 type UpdateMonitorParams struct {
-	ID               uuid.UUID   `json:"id"`
 	Name             string      `json:"name"`
 	IntervalSec      int32       `json:"interval_sec"`
 	GracePeriod      int32       `json:"grace_period"`
+	EmailOn          bool        `json:"email_on"`
 	NotifyEmail      bool        `json:"notify_email"`
+	DiscordOn        bool        `json:"discord_on"`
 	NotifyDiscord    bool        `json:"notify_discord"`
 	DiscordChannelID pgtype.Text `json:"discord_channel_id"`
+	SlackOn          bool        `json:"slack_on"`
 	NotifySlack      bool        `json:"notify_slack"`
 	SlackChannelID   pgtype.Text `json:"slack_channel_id"`
 	SlackWorkspaceID pgtype.Text `json:"slack_workspace_id"`
+	ID               uuid.UUID   `json:"id"`
 	UserID           uuid.UUID   `json:"user_id"`
 }
 
 // Through monitors_live so RETURNING carries the recomputed liveness values
-// in the same statement.
+// in the same statement. A channel that is turned off keeps its stored
+// settings (the form can't show them), so turning it back on restores them.
 func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (MonitorsLive, error) {
 	row := q.db.QueryRow(ctx, updateMonitor,
-		arg.ID,
 		arg.Name,
 		arg.IntervalSec,
 		arg.GracePeriod,
+		arg.EmailOn,
 		arg.NotifyEmail,
+		arg.DiscordOn,
 		arg.NotifyDiscord,
 		arg.DiscordChannelID,
+		arg.SlackOn,
 		arg.NotifySlack,
 		arg.SlackChannelID,
 		arg.SlackWorkspaceID,
+		arg.ID,
 		arg.UserID,
 	)
 	var i MonitorsLive

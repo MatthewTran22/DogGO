@@ -51,7 +51,6 @@ func KnownAlertType(kind string) bool {
 // with that channel's own templates and mention rules.
 type channelAlerter interface {
 	Send(ctx context.Context, kind string, ac AlertContext) error
-	Enabled(ac AlertContext) bool
 	Name() string
 }
 
@@ -71,8 +70,7 @@ func (s smtpChannel) Send(ctx context.Context, kind string, ac AlertContext) err
 	}
 	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
-func (s smtpChannel) Enabled(ac AlertContext) bool { return ac.NotifyEmail }
-func (s smtpChannel) Name() string                 { return "email" }
+func (s smtpChannel) Name() string { return ChannelEmail }
 
 // discordChannel adapts *DiscordAlerter to channelAlerter.
 type discordChannel struct{ a *DiscordAlerter }
@@ -90,8 +88,7 @@ func (d discordChannel) Send(ctx context.Context, kind string, ac AlertContext) 
 	}
 	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
-func (d discordChannel) Enabled(ac AlertContext) bool { return ac.NotifyDiscord }
-func (d discordChannel) Name() string                 { return "discord" }
+func (d discordChannel) Name() string { return ChannelDiscord }
 
 // slackChannel adapts *SlackAlerter to channelAlerter.
 type slackChannel struct{ a *SlackAlerter }
@@ -109,18 +106,19 @@ func (s slackChannel) Send(ctx context.Context, kind string, ac AlertContext) er
 	}
 	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
-func (s slackChannel) Enabled(ac AlertContext) bool { return ac.NotifySlack }
-func (s slackChannel) Name() string                 { return "slack" }
+func (s slackChannel) Name() string { return ChannelSlack }
 
 // NotificationService dispatches alerts to all configured channels.
 type NotificationService struct {
+	on       map[string]bool // channels turned on (features.AlertChannels)
 	alerters []channelAlerter
 }
 
 // NewNotificationService creates a NotificationService with the given alerters.
-// Nil arguments are silently skipped.
-func NewNotificationService(smtp Alerter, discord *DiscordAlerter, slack *SlackAlerter) *NotificationService {
-	svc := &NotificationService{}
+// on lists the channels turned on; Send restricts every alert to them. Nil
+// alerters are silently skipped.
+func NewNotificationService(on map[string]bool, smtp Alerter, discord *DiscordAlerter, slack *SlackAlerter) *NotificationService {
+	svc := &NotificationService{on: on}
 	if smtp != nil {
 		svc.alerters = append(svc.alerters, smtpChannel{smtp})
 	}
@@ -141,25 +139,25 @@ func (s *NotificationService) Send(ctx context.Context, kind string, ac AlertCon
 	if !KnownAlertType(kind) {
 		return nil, fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 	}
+	ac = ac.Restrict(s.on)
 	if mockmode.Enabled() {
-		for _, channel := range []struct {
-			name    string
-			enabled bool
-		}{{"email", ac.NotifyEmail}, {"discord", ac.NotifyDiscord}, {"slack", ac.NotifySlack}} {
-			if channel.enabled && !completed[channel.name] {
-				log.Printf("MOCK ALERT channel=%s type=%s monitor=%q status=%q message=%q (no external delivery)", channel.name, kind, ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage)
-				succeeded = append(succeeded, channel.name)
+		sw := ac.switches()
+		for _, ch := range Channels {
+			if *sw[ch] && !completed[ch] {
+				log.Printf("MOCK ALERT channel=%s type=%s monitor=%q status=%q message=%q (no external delivery)", ch, kind, ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage)
+				succeeded = append(succeeded, ch)
 			}
 		}
 		return succeeded, nil
 	}
+	sw := ac.switches()
 	var errs []error
 	for _, a := range s.alerters {
 		if completed[a.Name()] {
 			log.Printf("notify: %s %s alert already sent for %q, skipping", a.Name(), kind, ac.MonitorName)
 			continue
 		}
-		if !a.Enabled(ac) {
+		if !*sw[a.Name()] {
 			continue
 		}
 		if sendErr := a.Send(ctx, kind, ac); sendErr != nil {

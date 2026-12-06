@@ -41,7 +41,7 @@ function renderAt(entry: string) {
 describe('Login', () => {
   it('offers demo sign-in only when the server enables mock mode', async () => {
     vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'unauthorized'))
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ mock_mode: 'true' })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ mock_mode: 'true', features: ['email'] })
     const login = vi.spyOn(endpoints, 'signInToMock').mockResolvedValue(undefined)
     const { wrapper: Wrapper } = createRouterWrapper(['/'])
     const { findByRole, queryByRole } = render(<Wrapper><Login /></Wrapper>)
@@ -156,7 +156,7 @@ describe('Login', () => {
     const getMe = vi
       .spyOn(endpoints, 'getMe')
       .mockRejectedValue(new ApiError(401, 'unauthorized'))
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ mock_mode: 'true' })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ mock_mode: 'true', features: ['email'] })
     let finish: () => void = () => {}
     vi.spyOn(endpoints, 'signInToMock').mockReturnValue(
       new Promise<void>((resolve) => {
@@ -179,7 +179,7 @@ describe('Login', () => {
 
   it('shows an alert when the demo sign-in fails, and re-enables the button', async () => {
     vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'unauthorized'))
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ mock_mode: 'true' })
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ mock_mode: 'true', features: ['email'] })
     vi.spyOn(endpoints, 'signInToMock').mockRejectedValue(new ApiError(500, 'boom'))
     const { findByRole } = renderAt('/')
     fireEvent.click(await findByRole('button', { name: 'Open local demo' }))
@@ -191,7 +191,7 @@ describe('Login', () => {
 
   it('uses real OAuth sign-in when the config omits mock_mode', async () => {
     vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'unauthorized'))
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     const { findByRole, queryByRole } = renderAt('/')
     expect(
       await findByRole('button', { name: /Sign in with GitHub/i }),
@@ -230,7 +230,7 @@ describe('Login', () => {
 
   it('tells people that signing in means agreeing to the Terms and Privacy Policy', async () => {
     vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'unauthorized'))
-    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({})
+    vi.spyOn(endpoints, 'getConfig').mockResolvedValue({ features: ['email'] })
     const { findByText, getByRole } = renderAt('/') // this suite mounts Login at /
     expect(await findByText(/By continuing, you agree to DogGO’s/)).toBeInTheDocument()
     expect(getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms')
