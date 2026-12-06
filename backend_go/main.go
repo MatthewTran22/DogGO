@@ -441,6 +441,27 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 		return
 	}
 
+	// LinkProvider's ON CONFLICT DO NOTHING hides two conflicts, so check who
+	// owns the identity now: another user who claimed it concurrently, or
+	// nobody because this user already has a different account at the
+	// provider (one per provider). Either way, store no tokens.
+	owner, err := q.FindUserByProvider(ctx, sqlc.FindUserByProviderParams{
+		Provider:   gothUser.Provider,
+		ProviderID: gothUser.UserID,
+	})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?link_error=already_linked"), http.StatusTemporaryRedirect)
+		return
+	case err != nil:
+		log.Printf("handleLinkProvider: confirm link: %v", err)
+		http.Error(w, "database error", http.StatusInternalServerError)
+		return
+	case owner.ID != userID:
+		http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?link_error=provider_taken"), http.StatusTemporaryRedirect)
+		return
+	}
+
 	storeOAuthTokens(ctx, pool, discord, userID, gothUser)
 
 	http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)

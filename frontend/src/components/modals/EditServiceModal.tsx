@@ -15,6 +15,7 @@ import { ApiError } from '../../api/client'
 import {
   clearPendingMonitor,
   getPendingMonitor,
+  linkErrorMessage,
   setPendingMonitor,
 } from '../../api/hooks/useOAuthReturn'
 import { formatInterval, MAX_GRACE_PERIOD, useIntervalMask, validateSchedule } from './intervalUtils'
@@ -137,14 +138,10 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
     )
   }
 
-  const linkErrorMessage =
-    linkError === 'provider_taken'
-      ? 'That account is already linked to a different user.'
-      : undefined
 
   const submitError =
     validationError ??
-    linkErrorMessage ??
+    linkErrorMessage(linkError) ??
     (update.error instanceof ApiError
       ? update.error.message
       : update.error
