@@ -28,6 +28,8 @@ const monitor: Monitor = {
   grace_period: 2,
   status: 'active',
   last_ping_at: null,
+  due_at: null,
+  deadline_at: null,
   created_at: '2026-04-01T00:00:00Z',
   notify_email: true,
   notify_discord: false,

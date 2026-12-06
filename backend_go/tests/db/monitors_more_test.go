@@ -22,10 +22,13 @@ func TestGetMonitor_OwnershipScoped(t *testing.T) {
 
 	got, err := q.GetMonitor(ctx, sqlc.GetMonitorParams{ID: m.ID, UserID: alice.ID})
 	require.NoError(t, err)
-	assert.Equal(t, m.ID, got.ID)
-	assert.Equal(t, m.ApiKey, got.ApiKey)
-	assert.Equal(t, "alice-mon", got.Name)
-	assert.Equal(t, alice.ID, got.UserID)
+	assert.Equal(t, m.ID, got.Monitor.ID)
+	assert.Equal(t, m.ApiKey, got.Monitor.ApiKey)
+	assert.Equal(t, "alice-mon", got.Monitor.Name)
+	assert.Equal(t, alice.ID, got.Monitor.UserID)
+	assert.Equal(t, "pending", got.EffectiveStatus)
+	assert.False(t, got.DueAt.Valid, "no heartbeat yet")
+	assert.False(t, got.DeadlineAt.Valid)
 
 	_, err = q.GetMonitor(ctx, sqlc.GetMonitorParams{ID: m.ID, UserID: bob.ID})
 	assert.ErrorIs(t, err, pgx.ErrNoRows, "non-owner must not read the monitor")

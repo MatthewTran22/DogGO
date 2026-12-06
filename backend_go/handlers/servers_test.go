@@ -32,7 +32,7 @@ type mockQuerier struct {
 	getMonitorUsageFn   func(ctx context.Context, userID uuid.UUID) (sqlc.GetMonitorUsageRow, error)
 	createMonitorFn     func(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
 	listFn              func(ctx context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error)
-	getMonitorFn        func(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error)
+	getMonitorFn        func(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.GetMonitorRow, error)
 	updateMonitorFn     func(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
 	deleteMonitorFn     func(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
 	rotateAPIKeyFn      func(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
@@ -68,7 +68,7 @@ func (m *mockQuerier) ListMonitorsByUserID(ctx context.Context, arg sqlc.ListMon
 	return m.listFn(ctx, arg)
 }
 
-func (m *mockQuerier) GetMonitor(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+func (m *mockQuerier) GetMonitor(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.GetMonitorRow, error) {
 	return m.getMonitorFn(ctx, arg)
 }
 
@@ -786,10 +786,10 @@ func TestList_UsageDBError(t *testing.T) {
 func TestGet_Success(t *testing.T) {
 	want := sampleMonitor(testUserID)
 	mock := &mockQuerier{
-		getMonitorFn: func(_ context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+		getMonitorFn: func(_ context.Context, arg sqlc.GetMonitorParams) (sqlc.GetMonitorRow, error) {
 			assert.Equal(t, want.ID, arg.ID)
 			assert.Equal(t, testUserID, arg.UserID)
-			return want, nil
+			return getRow(want), nil
 		},
 	}
 	h := &ServerHandler{Queries: mock}
@@ -823,6 +823,14 @@ func TestUpdate_Success(t *testing.T) {
 			assert.Equal(t, int32(5), arg.GracePeriod)
 			return want, nil
 		},
+		getMonitorFn: func(_ context.Context, arg sqlc.GetMonitorParams) (sqlc.GetMonitorRow, error) {
+			assert.Equal(t, want.ID, arg.ID)
+			assert.Equal(t, testUserID, arg.UserID)
+			row := getRow(want)
+			row.DueAt = pgtype.Timestamptz{Time: testNow, Valid: true}
+			row.DeadlineAt = pgtype.Timestamptz{Time: testNow.Add(time.Hour), Valid: true}
+			return row, nil
+		},
 	}
 	h := &ServerHandler{Queries: mock}
 
@@ -837,6 +845,9 @@ func TestUpdate_Success(t *testing.T) {
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
 	assert.Equal(t, "updated-name", got["name"])
 	assert.Nil(t, got["api_key"], "Update should not expose api_key")
+	// Re-read after the update: liveness comes from SQL, not recomputed in Go.
+	assert.Equal(t, testNow.Format(time.RFC3339Nano), got["due_at"])
+	assert.Equal(t, testNow.Add(time.Hour).Format(time.RFC3339Nano), got["deadline_at"])
 }
 
 func TestUpdate_ValidationErrors(t *testing.T) {
@@ -1074,6 +1085,9 @@ func TestUpdate_NotifyEmail_FromChannels(t *testing.T) {
 			assert.False(t, arg.NotifyEmail, "notify_email should be false when email is not in channels")
 			return want, nil
 		},
+		getMonitorFn: func(context.Context, sqlc.GetMonitorParams) (sqlc.GetMonitorRow, error) {
+			return getRow(want), nil
+		},
 	}
 	h := &ServerHandler{Queries: mock}
 
@@ -1099,8 +1113,8 @@ func TestGet_ReturnsNotifyEmail(t *testing.T) {
 	want.NotifyEmail = true
 
 	mock := &mockQuerier{
-		getMonitorFn: func(_ context.Context, _ sqlc.GetMonitorParams) (sqlc.Monitor, error) {
-			return want, nil
+		getMonitorFn: func(_ context.Context, _ sqlc.GetMonitorParams) (sqlc.GetMonitorRow, error) {
+			return getRow(want), nil
 		},
 	}
 	h := &ServerHandler{Queries: mock}
@@ -1337,16 +1351,16 @@ func byIDEndpoints() []byIDEndpoint {
 			name: "Get", method: http.MethodGet,
 			call: func(h *ServerHandler) http.HandlerFunc { return h.Get },
 			failing: func(err error) *mockQuerier {
-				return &mockQuerier{getMonitorFn: func(context.Context, sqlc.GetMonitorParams) (sqlc.Monitor, error) {
-					return sqlc.Monitor{}, cmp.Or(err, pgx.ErrNoRows)
+				return &mockQuerier{getMonitorFn: func(context.Context, sqlc.GetMonitorParams) (sqlc.GetMonitorRow, error) {
+					return sqlc.GetMonitorRow{}, cmp.Or(err, pgx.ErrNoRows)
 				}}
 			},
 			ownerOnly: func(owner uuid.UUID) *mockQuerier {
-				return &mockQuerier{getMonitorFn: func(_ context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error) {
+				return &mockQuerier{getMonitorFn: func(_ context.Context, arg sqlc.GetMonitorParams) (sqlc.GetMonitorRow, error) {
 					if arg.UserID != owner {
-						return sqlc.Monitor{}, pgx.ErrNoRows
+						return sqlc.GetMonitorRow{}, pgx.ErrNoRows
 					}
-					return sampleMonitor(owner), nil
+					return getRow(sampleMonitor(owner)), nil
 				}}
 			},
 		},
@@ -1359,12 +1373,17 @@ func byIDEndpoints() []byIDEndpoint {
 				}}
 			},
 			ownerOnly: func(owner uuid.UUID) *mockQuerier {
-				return &mockQuerier{updateMonitorFn: func(_ context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
-					if arg.UserID != owner {
-						return sqlc.Monitor{}, pgx.ErrNoRows
-					}
-					return sampleMonitor(owner), nil
-				}}
+				return &mockQuerier{
+					updateMonitorFn: func(_ context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error) {
+						if arg.UserID != owner {
+							return sqlc.Monitor{}, pgx.ErrNoRows
+						}
+						return sampleMonitor(owner), nil
+					},
+					getMonitorFn: func(context.Context, sqlc.GetMonitorParams) (sqlc.GetMonitorRow, error) {
+						return getRow(sampleMonitor(owner)), nil
+					},
+				}
 			},
 		},
 		{
@@ -1466,3 +1485,12 @@ func TestServerEndpoints_RequireAuth(t *testing.T) {
 		})
 	}
 }
+
+// getRow is what GetMonitor returns for m when SQL computes no due time or
+// deadline (e.g. no heartbeat yet): the stored status passes through.
+func getRow(m sqlc.Monitor) sqlc.GetMonitorRow {
+	return sqlc.GetMonitorRow{Monitor: m, EffectiveStatus: m.Status}
+}
+
+// testNow is a fixed moment for liveness values in handler tests.
+var testNow = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)

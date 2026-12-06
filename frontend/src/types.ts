@@ -48,6 +48,9 @@ export type Monitor = {
   grace_period: number
   status: MonitorStatus
   last_ping_at: string | null
+  // Computed by the API; null until the first heartbeat.
+  due_at: string | null
+  deadline_at: string | null
   created_at: string
   notify_email: boolean
   notify_discord: boolean
@@ -95,8 +98,9 @@ export type MonitorPage = {
   name: string
   status: MonitorStatus
   last_heartbeat_at: string | null
-  interval_sec: number
-  grace_period: number
+  // Computed by the API; null until the first heartbeat.
+  due_at: string | null
+  deadline_at: string | null
   observed_at: string
   is_owner: boolean
 }

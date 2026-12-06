@@ -55,6 +55,8 @@ Detailed project knowledge is split across rule files that Claude loads automati
 - **`.claude/rules/review-process.md`** — engineering preferences and code review workflow
 - **`.claude/rules/gotchas.md`** — past mistakes and lessons learned
 - **`.claude/rules/documentation.md`** — rules for keeping docs in sync
+- **`GLOSSARY.md`** — domain terms (Due, Grace end, Deadline, Down, Unknown, Monitoring gap); use them in code and docs
+- **`docs/adr/`** — architecture decisions and why (e.g. liveness rules in Postgres); don't re-suggest what an ADR rejects
 - **`docs/development.md`** — running locally, all tests and checks, verification checklist, CI gates (imported above)
 - **`docs/api-design.md`** — API specification
 

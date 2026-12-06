@@ -21,6 +21,8 @@ const created: MonitorWithKey = {
   grace_period: 3,
   status: 'pending',
   last_ping_at: null,
+  due_at: null,
+  deadline_at: null,
   created_at: '2026-04-01T00:00:00Z',
   notify_email: true,
   notify_discord: false,

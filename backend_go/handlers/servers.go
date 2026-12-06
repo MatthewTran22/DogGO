@@ -53,7 +53,7 @@ type Querier interface {
 	GetMonitorUsage(ctx context.Context, userID uuid.UUID) (sqlc.GetMonitorUsageRow, error)
 	CreateMonitor(ctx context.Context, arg sqlc.CreateMonitorParams) (sqlc.Monitor, error)
 	ListMonitorsByUserID(ctx context.Context, arg sqlc.ListMonitorsByUserIDParams) ([]sqlc.ListMonitorsByUserIDRow, error)
-	GetMonitor(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.Monitor, error)
+	GetMonitor(ctx context.Context, arg sqlc.GetMonitorParams) (sqlc.GetMonitorRow, error)
 	UpdateMonitor(ctx context.Context, arg sqlc.UpdateMonitorParams) (sqlc.Monitor, error)
 	DeleteMonitor(ctx context.Context, arg sqlc.DeleteMonitorParams) (pgconn.CommandTag, error)
 	RotateAPIKey(ctx context.Context, arg sqlc.RotateAPIKeyParams) (uuid.UUID, error)
@@ -77,6 +77,8 @@ type monitorResponse struct {
 	GracePeriod            int32      `json:"grace_period"`
 	Status                 string     `json:"status"`
 	LastPingAt             *time.Time `json:"last_ping_at"`
+	DueAt                  *time.Time `json:"due_at"`
+	DeadlineAt             *time.Time `json:"deadline_at"`
 	CreatedAt              time.Time  `json:"created_at"`
 	NotifyEmail            bool       `json:"notify_email"`
 	NotifyDiscord          bool       `json:"notify_discord"`
@@ -117,11 +119,12 @@ func optText(p *string) pgtype.Text {
 	return nullableText(*p)
 }
 
-func gapStatus(status string, deadline, gap pgtype.Timestamptz) string {
-	if status == sqlc.MonitorStatusActive && gap.Valid && deadline.Valid && !deadline.Time.After(time.Now()) {
-		return "unknown"
-	}
-	return status
+// liveness is what the monitor_* SQL functions computed for a monitor
+// (docs/adr/0001); Go only passes it through.
+type liveness struct {
+	Status     string
+	DueAt      pgtype.Timestamptz
+	DeadlineAt pgtype.Timestamptz
 }
 
 func timestampPtr(t pgtype.Timestamptz) *time.Time {
@@ -131,17 +134,19 @@ func timestampPtr(t pgtype.Timestamptz) *time.Time {
 	return nil
 }
 
-func toMonitorResponse(m sqlc.Monitor) monitorResponse {
+func toMonitorResponse(m sqlc.Monitor, l liveness) monitorResponse {
 	return monitorResponse{
 		ID:                     m.ID,
 		UserID:                 m.UserID,
 		Name:                   m.Name,
 		IntervalSec:            m.IntervalSec,
 		GracePeriod:            m.GracePeriod,
-		Status:                 gapStatus(m.Status, m.TriggerAt, m.MonitoringGapStartedAt),
+		Status:                 l.Status,
 		MonitoringGapStartedAt: timestampPtr(m.MonitoringGapStartedAt),
 		MonitoringGapEndedAt:   timestampPtr(m.MonitoringGapEndedAt),
 		LastPingAt:             timestampPtr(m.LastPingAt),
+		DueAt:                  timestampPtr(l.DueAt),
+		DeadlineAt:             timestampPtr(l.DeadlineAt),
 		CreatedAt:              m.CreatedAt,
 		NotifyEmail:            m.NotifyEmail,
 		NotifyDiscord:          m.NotifyDiscord,
@@ -155,7 +160,7 @@ func toMonitorResponse(m sqlc.Monitor) monitorResponse {
 // toListResponse converts a dashboard list row to its API shape. An empty
 // Slack team name is treated as absent.
 func toListResponse(r sqlc.ListMonitorsByUserIDRow) monitorResponse {
-	resp := toMonitorResponse(r.Monitor)
+	resp := toMonitorResponse(r.Monitor, liveness{r.EffectiveStatus, r.DueAt, r.DeadlineAt})
 	if r.SlackWorkspaceName.Valid && r.SlackWorkspaceName.String != "" {
 		resp.SlackWorkspaceName = &r.SlackWorkspaceName.String
 	}
@@ -354,7 +359,7 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	WriteJSON(w, http.StatusCreated, monitorWithKeyResponse{
-		monitorResponse: toMonitorResponse(monitor),
+		monitorResponse: toMonitorResponse(monitor, liveness{Status: monitor.Status}),
 		APIKey:          monitor.ApiKey.String(),
 	})
 }
@@ -500,7 +505,7 @@ func (h *ServerHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// GetMonitor has AND user_id = $2 — ownership enforced at query level.
-	monitor, err := h.Queries.GetMonitor(r.Context(), sqlc.GetMonitorParams{
+	row, err := h.Queries.GetMonitor(r.Context(), sqlc.GetMonitorParams{
 		ID:     mid,
 		UserID: uid,
 	})
@@ -513,7 +518,7 @@ func (h *ServerHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	WriteJSON(w, http.StatusOK, toMonitorResponse(monitor))
+	WriteJSON(w, http.StatusOK, toMonitorResponse(row.Monitor, liveness{row.EffectiveStatus, row.DueAt, row.DeadlineAt}))
 }
 
 func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -553,8 +558,14 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to update monitor", http.StatusInternalServerError)
 		return
 	}
+	// Re-read for the due time, deadline and status computed in SQL.
+	row, err := h.Queries.GetMonitor(r.Context(), sqlc.GetMonitorParams{ID: monitor.ID, UserID: uid})
+	if err != nil {
+		http.Error(w, "failed to update monitor", http.StatusInternalServerError)
+		return
+	}
 
-	WriteJSON(w, http.StatusOK, toMonitorResponse(monitor))
+	WriteJSON(w, http.StatusOK, toMonitorResponse(row.Monitor, liveness{row.EffectiveStatus, row.DueAt, row.DeadlineAt}))
 }
 
 func (h *ServerHandler) Delete(w http.ResponseWriter, r *http.Request) {

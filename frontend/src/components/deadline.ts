@@ -1,22 +1,17 @@
 import type { Monitor } from '../types'
 
-// Mirrors the backend: grace is interval × grace_period, capped at one hour.
-const MAX_GRACE_SEC = 3600
-
-// The fields the countdown needs: a dashboard Monitor has them, and so does
-// the monitor page (whose last ping is called last_heartbeat_at).
-export type Schedule = Pick<
-  Monitor,
-  'status' | 'last_ping_at' | 'interval_sec' | 'grace_period' | 'monitoring_gap_started_at' | 'monitoring_gap_ended_at'
->
+// The fields the countdown needs. Due time and deadline are computed by the
+// API (docs/adr/0001); this file only measures now against them. The monitor
+// page calls its last heartbeat last_heartbeat_at.
+export type Schedule = Pick<Monitor, 'status' | 'last_ping_at' | 'due_at' | 'deadline_at'>
 
 export type DeadlineState = 'on-time' | 'grace' | 'overdue'
 
 export type Deadline = {
   state: DeadlineState
-  // Elapsed share of the full window (interval + grace), 0–1.
+  // Elapsed share of the window from the last heartbeat to the deadline, 0–1.
   fraction: number
-  // Where the interval ends and grace begins, 0–1.
+  // Where the due time falls in that window, 0–1.
   dueAt: number
   // Seconds until the next ping is due (on-time), or until the monitor is
   // marked down (grace). 0 once overdue.
@@ -24,26 +19,25 @@ export type Deadline = {
 }
 
 // How far an active monitor is through its check-in window. Null when there
-// is nothing to count down: no ping yet, not active (down says so already),
-// or coverage was interrupted.
+// is nothing to count down: not active (down and unknown say so already) or
+// no heartbeat yet.
 export function deadlineFor(monitor: Schedule, nowMs: number): Deadline | null {
-  if (monitor.status !== 'active' || !monitor.last_ping_at) return null
-  if (monitor.monitoring_gap_started_at && !monitor.monitoring_gap_ended_at) return null
+  if (monitor.status !== 'active' || !monitor.last_ping_at || !monitor.due_at || !monitor.deadline_at) return null
 
-  const interval = monitor.interval_sec
-  const grace = Math.min(interval * monitor.grace_period, MAX_GRACE_SEC)
-  const window = interval + grace
-  if (interval <= 0) return null
+  const start = Date.parse(monitor.last_ping_at)
+  const due = Date.parse(monitor.due_at)
+  const deadline = Date.parse(monitor.deadline_at)
+  const window = deadline - start
+  if (window <= 0) return null
 
-  const elapsed = Math.max(0, (nowMs - Date.parse(monitor.last_ping_at)) / 1000)
-  const fraction = Math.min(1, elapsed / window)
-  const dueAt = interval / window
+  const fraction = Math.min(1, Math.max(0, nowMs - start) / window)
+  const dueAt = (due - start) / window
 
-  if (elapsed < interval) {
-    return { state: 'on-time', fraction, dueAt, secondsLeft: Math.ceil(interval - elapsed) }
+  if (nowMs < due) {
+    return { state: 'on-time', fraction, dueAt, secondsLeft: Math.ceil((due - nowMs) / 1000) }
   }
-  if (elapsed < window) {
-    return { state: 'grace', fraction, dueAt, secondsLeft: Math.ceil(window - elapsed) }
+  if (nowMs < deadline) {
+    return { state: 'grace', fraction, dueAt, secondsLeft: Math.ceil((deadline - nowMs) / 1000) }
   }
   // Past the deadline, but the stale checker hasn't marked it down yet.
   return { state: 'overdue', fraction: 1, dueAt, secondsLeft: 0 }

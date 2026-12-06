@@ -13,8 +13,8 @@ const page: MonitorPage = {
   name: 'Production API',
   status: 'active',
   last_heartbeat_at: '2026-09-30T18:42:00Z',
-  interval_sec: 300,
-  grace_period: 2,
+  due_at: null,
+  deadline_at: null,
   observed_at: '2026-09-30T18:43:10Z',
   is_owner: false,
 }
@@ -93,11 +93,13 @@ describe('MonitorEvents unified page', () => {
     vi.spyOn(endpoints, 'getMe').mockRejectedValue(new ApiError(401, 'not authenticated'))
     vi.spyOn(endpoints, 'getMonitorPage').mockResolvedValue({
       ...page,
+      // 30 s into a 5-minute interval, as the API computes due time and deadline.
       last_heartbeat_at: new Date(Date.now() - 30_000).toISOString(),
+      due_at: new Date(Date.now() + 270_000).toISOString(),
+      deadline_at: new Date(Date.now() + 870_000).toISOString(),
     })
     mockEmptyEvents()
     const { findByText } = renderPage()
-    // 30 s into a 5-minute interval.
     expect(await findByText('Next ping due in 4 min')).toBeInTheDocument()
   })
 

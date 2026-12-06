@@ -330,7 +330,7 @@ GET       /api/monitors/{id}/public-access         Read sharing state (owner onl
 PUT       /api/monitors/{id}/public-access         Set {"enabled": boolean} (owner only)
 ```
 
-- Monitor-page responses contain only `id`, `name`, `status`, `last_heartbeat_at`, `interval_sec`, `grace_period`, `observed_at`, `is_owner`, and the coverage-gap/outage timestamps; they never expose heartbeat keys, owner IDs, or notification configuration. `interval_sec` and `grace_period` (the schedule) are visible to public viewers too, so the page can show the countdown to the next expected ping.
+- Monitor-page responses contain only `id`, `name`, `status`, `last_heartbeat_at`, `due_at`, `deadline_at`, `observed_at`, `is_owner`, and the coverage-gap/outage timestamps; they never expose heartbeat keys, owner IDs, or notification configuration. `due_at` and `deadline_at` are visible to public viewers too, so the page can show the countdown to the next expected ping. Monitor responses from `GET /api/servers` and `GET`/`PUT /api/servers/{id}` include the same two fields. Both are computed in SQL (`monitor_due_at`, `monitor_deadline`) and are `null` before the first heartbeat; `status` is the effective status (`monitor_effective_status`).
 - The monitor-page and event-history APIs are GET-only. The only write in this route family is the authenticated, owner-scoped `PUT .../public-access` setting.
 - Public-access responses are `{"enabled", "public_url"}`. The URL is `/monitor/{id}` when enabled and `null` when disabled.
 - Missing, malformed, and inaccessible private monitor IDs all return the same generic 404.
@@ -509,7 +509,7 @@ Monitoring logic is decoupled from the main HTTP server into two separate DB-dri
 
 Replaces the in-process `StaleTimerManager` (per-monitor `time.AfterFunc` timers). Uses a DB-driven polling approach instead of in-memory timers.
 
-- **Deadline formula:** `trigger_at = last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. The first interval is the normal heartbeat window; `grace_period` is the number of additional missed intervals tolerated, with the grace portion capped at 1 hour to keep long-interval monitors from being silent for days. Examples: interval=60s, grace=3 → 240s (cap not hit); interval=86400s (24h), grace=3 → 90000s (25h after last ping; grace capped at 1h, was 96h pre-cap). Computed in `bigint`: `interval_sec * grace_period` can exceed the 32-bit range before `LEAST` caps it, which used to fail every heartbeat and edit for such a monitor with `integer out of range`.
+- **Deadline formula** (`monitor_grace_end`, migration 000019): `trigger_at = last_ping_at + interval_sec + LEAST(interval_sec * grace_period, 3600)`. The first interval is the normal heartbeat window; `grace_period` is the number of additional missed intervals tolerated, with the grace portion capped at 1 hour to keep long-interval monitors from being silent for days. Examples: interval=60s, grace=3 → 240s (cap not hit); interval=86400s (24h), grace=3 → 90000s (25h after last ping; grace capped at 1h, was 96h pre-cap). Computed in `bigint`: `interval_sec * grace_period` can exceed the 32-bit range before `LEAST` caps it, which used to fail every heartbeat and edit for such a monitor with `integer out of range`.
 - **`trigger_at` lifecycle:**
   - **Updated on heartbeat:** `RecordHeartbeat` recalculates `trigger_at` after updating `last_ping_at`.
   - **Updated on config change:** `UpdateMonitor` recalculates `trigger_at` when interval or grace period changes.

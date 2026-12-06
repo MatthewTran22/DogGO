@@ -75,14 +75,14 @@ func TestMonitorPageShow_OwnerAndAnonymousViewerIDs(t *testing.T) {
 						assert.Equal(t, testUserID, uuid.UUID(arg.ViewerUserID.Bytes))
 					}
 					return sqlc.GetMonitorPageRow{
-						ID:          monitorPageTestID,
-						Name:        "Production API",
-						Status:      sqlc.MonitorStatusActive,
-						LastPingAt:  pgtype.Timestamptz{Time: lastHeartbeat, Valid: true},
-						IntervalSec: 300,
-						GracePeriod: 2,
-						ObservedAt:  observedAt,
-						IsOwner:     pgtype.Bool{Bool: tt.isOwner, Valid: true},
+						ID:              monitorPageTestID,
+						Name:            "Production API",
+						EffectiveStatus: sqlc.MonitorStatusActive,
+						LastPingAt:      pgtype.Timestamptz{Time: lastHeartbeat, Valid: true},
+						DueAt:           pgtype.Timestamptz{Time: lastHeartbeat.Add(5 * time.Minute), Valid: true},
+						DeadlineAt:      pgtype.Timestamptz{Time: lastHeartbeat.Add(15 * time.Minute), Valid: true},
+						ObservedAt:      observedAt,
+						IsOwner:         pgtype.Bool{Bool: tt.isOwner, Valid: true},
 					}, nil
 				},
 			}
@@ -101,8 +101,11 @@ func TestMonitorPageShow_OwnerAndAnonymousViewerIDs(t *testing.T) {
 			assert.Equal(t, lastHeartbeat, *got.LastHeartbeatAt)
 			assert.Equal(t, observedAt, got.ObservedAt)
 			// The schedule is shown to public viewers too, for the countdown.
-			assert.Equal(t, int32(300), got.IntervalSec)
-			assert.Equal(t, int32(2), got.GracePeriod)
+			// Computed in SQL; shown to public viewers too for the countdown.
+			require.NotNil(t, got.DueAt)
+			assert.Equal(t, lastHeartbeat.Add(5*time.Minute), *got.DueAt)
+			require.NotNil(t, got.DeadlineAt)
+			assert.Equal(t, lastHeartbeat.Add(15*time.Minute), *got.DeadlineAt)
 			assert.NotContains(t, recorder.Body.String(), "api_key")
 			assert.NotContains(t, recorder.Body.String(), "user_id")
 			assert.NotContains(t, recorder.Body.String(), "notify_")
@@ -113,7 +116,7 @@ func TestMonitorPageShow_OwnerAndAnonymousViewerIDs(t *testing.T) {
 
 func TestMonitorPageShow_NullHeartbeat(t *testing.T) {
 	mock := &mockMonitorPageQuerier{getPageFn: func(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
-		return sqlc.GetMonitorPageRow{ID: monitorPageTestID, Name: "New", Status: sqlc.MonitorStatusPending, ObservedAt: time.Now()}, nil
+		return sqlc.GetMonitorPageRow{ID: monitorPageTestID, Name: "New", EffectiveStatus: sqlc.MonitorStatusPending, ObservedAt: time.Now()}, nil
 	}}
 	recorder := serve((&MonitorPageHandler{Queries: mock}).Show, monitorPageRequest(http.MethodGet, "", false, ""))
 	require.Equal(t, http.StatusOK, recorder.Code)
@@ -127,7 +130,7 @@ func TestMonitorPageShow_PlatformOutageWithoutMonitorGap(t *testing.T) {
 	start := end.Add(-30 * time.Minute)
 	mock := &mockMonitorPageQuerier{getPageFn: func(context.Context, sqlc.GetMonitorPageParams) (sqlc.GetMonitorPageRow, error) {
 		return sqlc.GetMonitorPageRow{
-			ID: monitorPageTestID, Name: "Recovered", Status: sqlc.MonitorStatusActive,
+			ID: monitorPageTestID, Name: "Recovered", EffectiveStatus: sqlc.MonitorStatusActive,
 			ObservedAt: end, LastPingAt: pgtype.Timestamptz{Time: end, Valid: true},
 			OutageStartedAt: pgtype.Timestamptz{Time: start, Valid: true},
 			OutageEndedAt:   pgtype.Timestamptz{Time: end, Valid: true},

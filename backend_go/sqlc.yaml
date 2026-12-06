@@ -19,3 +19,8 @@ sql:
             go_type:
               import: "time"
               type: "Time"
+          # monitor_due_at / monitor_deadline: NULL until the first heartbeat.
+          - db_type: "liveness_time"
+            go_type:
+              import: "github.com/jackc/pgx/v5/pgtype"
+              type: "Timestamptz"
