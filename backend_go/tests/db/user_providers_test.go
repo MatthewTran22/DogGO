@@ -256,11 +256,20 @@ func TestUpdateUserProfile(t *testing.T) {
 	assert.ErrorIs(t, err, pgx.ErrNoRows)
 }
 
+// Lookups by user_id are served by PRIMARY KEY (user_id, provider); migration
+// 000018 dropped the separate idx_user_providers_user_id that duplicated it.
 func TestUserProvidersIndexedByUserID(t *testing.T) {
 	_, pool := testSetup(t)
-	var def string
-	err := pool.QueryRow(context.Background(),
-		`SELECT indexdef FROM pg_indexes WHERE tablename = 'user_providers' AND indexname = 'idx_user_providers_user_id'`).Scan(&def)
-	require.NoError(t, err, "migration 000017 must create the user_id index")
-	assert.Contains(t, def, "(user_id)")
+	rows, err := pool.Query(context.Background(),
+		`SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'user_providers' ORDER BY indexname`)
+	require.NoError(t, err)
+	defs := map[string]string{}
+	for rows.Next() {
+		var name, def string
+		require.NoError(t, rows.Scan(&name, &def))
+		defs[name] = def
+	}
+	require.NoError(t, rows.Err())
+	assert.Contains(t, defs["user_providers_pkey"], "(user_id, provider)", "user_id lookups need an index leading with user_id")
+	assert.NotContains(t, defs, "idx_user_providers_user_id", "duplicates the primary key")
 }
