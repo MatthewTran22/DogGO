@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="frontend/public/doggo-mascot.png" alt="DogGO mascot" width="140" />
+  <img src="frontend/public/doggo-mascot-400.webp" alt="DogGO mascot" width="140" />
 </p>
 
 <h1 align="center">DogGO</h1>
