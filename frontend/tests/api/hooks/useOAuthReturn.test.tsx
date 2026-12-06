@@ -108,9 +108,11 @@ describe('pending monitor sessionStorage helpers', () => {
     sessionStorage.clear()
   })
 
+  const stash = { add: true, editId: null, name: 'web', channel: 'discord' } as const
+
   it('round-trips a value through set/get', () => {
-    setPendingMonitor({ name: 'web' })
-    expect(getPendingMonitor()).toEqual({ name: 'web' })
+    setPendingMonitor(stash)
+    expect(getPendingMonitor()).toEqual(stash)
   })
 
   it('returns null when nothing is stashed', () => {
@@ -118,7 +120,7 @@ describe('pending monitor sessionStorage helpers', () => {
   })
 
   it('clears the stashed value', () => {
-    setPendingMonitor({ name: 'web' })
+    setPendingMonitor(stash)
     clearPendingMonitor()
     expect(getPendingMonitor()).toBeNull()
   })

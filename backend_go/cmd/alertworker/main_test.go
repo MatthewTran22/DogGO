@@ -471,10 +471,10 @@ func TestMergeChannelsCompleted(t *testing.T) {
 			expected:  "email,discord",
 		},
 		{
-			name:      "empty existing, multiple succeeded",
-			existing:  "",
-			succeeded: []string{"email", "discord"},
-			expected:  "email,discord",
+			name:      "non-empty existing multiple succeeded",
+			existing:  "email",
+			succeeded: []string{"discord", "x"},
+			expected:  "email,discord,x",
 		},
 	}
 

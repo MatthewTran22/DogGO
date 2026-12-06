@@ -1,10 +1,5 @@
-import type { ChangeEvent } from 'react'
+import { CHANNELS, CHANNEL_LABELS, type Channels } from './channels'
 import styles from './ChannelCheckboxes.module.css'
-
-type Channels = {
-  email: boolean
-  discord: boolean
-}
 
 type Props = {
   value: Channels
@@ -13,33 +8,21 @@ type Props = {
 }
 
 function ChannelCheckboxes({ value, onChange, idPrefix }: Props) {
-  function toggle(key: keyof Channels) {
-    return (e: ChangeEvent<HTMLInputElement>) =>
-      onChange({ ...value, [key]: e.target.checked })
-  }
-
   return (
     <>
       <div className={styles.label}>Notification Channels</div>
       <div className={styles.group}>
-        <label className={styles.option}>
-          <input
-            id={`${idPrefix}-ch-email`}
-            type="checkbox"
-            checked={value.email}
-            onChange={toggle('email')}
-          />
-          Email
-        </label>
-        <label className={styles.option}>
-          <input
-            id={`${idPrefix}-ch-discord`}
-            type="checkbox"
-            checked={value.discord}
-            onChange={toggle('discord')}
-          />
-          Discord
-        </label>
+        {CHANNELS.map((channel) => (
+          <label key={channel} className={styles.option}>
+            <input
+              id={`${idPrefix}-ch-${channel}`}
+              type="checkbox"
+              checked={value[channel]}
+              onChange={(e) => onChange({ ...value, [channel]: e.target.checked })}
+            />
+            {CHANNEL_LABELS[channel]}
+          </label>
+        ))}
       </div>
     </>
   )

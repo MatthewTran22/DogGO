@@ -24,13 +24,6 @@ import Skeleton from '../components/Skeleton'
 import type { Monitor } from '../types'
 import styles from './Dashboard.module.css'
 
-type PendingStash = {
-  add?: boolean
-  editId?: string | null
-  name?: string
-  channel?: 'email' | 'discord' | 'google'
-}
-
 type SortValue = 'created' | 'name' | 'status'
 
 // Wait this long after the last keystroke before searching, so typing a word
@@ -86,7 +79,7 @@ function Dashboard() {
   })
   const [pendingEditId, setPendingEditId] = useState<string | null>(() => {
     if (!reopenMonitor) return null
-    const stash = getPendingMonitor<PendingStash>()
+    const stash = getPendingMonitor()
     return stash?.editId ?? null
   })
 

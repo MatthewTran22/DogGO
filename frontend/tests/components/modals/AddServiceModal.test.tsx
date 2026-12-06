@@ -371,7 +371,6 @@ describe('AddServiceModal', () => {
   describe('resuming after an OAuth redirect', () => {
     it.each([
       ['discord', 'Discord'],
-      ['email', 'Email'],
       ['google', 'Email'],
     ] as const)(
       'restores the name and checks %s from the stash',

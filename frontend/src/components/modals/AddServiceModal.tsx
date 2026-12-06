@@ -6,6 +6,7 @@ import CodeBlock from '../CodeBlock'
 import ProviderIcon from '../ProviderIcon'
 import { Field, FormError, TextInput } from '../Field'
 import ChannelCheckboxes from './ChannelCheckboxes'
+import { toNotifyChannels, type Channels } from './channels'
 import DiscordPicker from './DiscordPicker'
 import { useCreateServer } from '../../api/hooks/useServers'
 import { useMe } from '../../api/hooks/useSession'
@@ -16,6 +17,7 @@ import {
   clearPendingMonitor,
   getPendingMonitor,
   setPendingMonitor,
+  type PendingStash,
 } from '../../api/hooks/useOAuthReturn'
 import { MAX_GRACE_PERIOD, useIntervalMask, validateSchedule } from './intervalUtils'
 import pickerStyles from './ChannelPicker.module.css'
@@ -28,15 +30,6 @@ type Props = {
 }
 
 type Phase = 'form' | 'result'
-
-type Channels = { email: boolean; discord: boolean }
-
-type PendingStash = {
-  add?: boolean
-  editId?: string | null
-  name?: string
-  channel?: 'email' | 'discord' | 'google'
-}
 
 // Maps the user's signup provider to the channel that should be checked by
 // default.
@@ -67,8 +60,8 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   // Hydrate from a pending OAuth-flow stash, if any. Read-and-clear runs
   // once at mount; Dashboard remounts this modal via a key prop on every
   // open, so consuming the stash here is safe.
-  const [initialStash] = useState<PendingStash | null>(() => {
-    const stash = getPendingMonitor<PendingStash>()
+  const [initialStash] = useState<Partial<PendingStash> | null>(() => {
+    const stash = getPendingMonitor()
     if (stash) clearPendingMonitor()
     return stash
   })
@@ -80,9 +73,7 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
   const [channels, setChannels] = useState<Channels>(() => {
     const base = defaultChannelsForProvider(me.data?.provider)
     if (initialStash?.channel === 'discord') base.discord = true
-    if (initialStash?.channel === 'email' || initialStash?.channel === 'google') {
-      base.email = true
-    }
+    if (initialStash?.channel === 'google') base.email = true
     return base
   })
   const [discordChannelId, setDiscordChannelId] = useState<string | null>(null)
@@ -133,16 +124,12 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
     const { intervalSec, gracePeriod } = schedule
     setValidationError(undefined)
 
-    const notifyChannels = (
-      ['email', 'discord'] as const
-    ).filter((c) => channels[c])
-
     create.mutate(
       {
         name: name.trim(),
         interval_sec: intervalSec,
         grace_period: gracePeriod,
-        notify_channels: notifyChannels,
+        notify_channels: toNotifyChannels(channels),
         discord_channel_id: channels.discord ? discordChannelId : null,
       },
       {

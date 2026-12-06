@@ -5,6 +5,7 @@ import Button from '../Button'
 import ProviderIcon from '../ProviderIcon'
 import { Field, FormError, TextInput } from '../Field'
 import ChannelCheckboxes from './ChannelCheckboxes'
+import { toNotifyChannels } from './channels'
 import DiscordPicker from './DiscordPicker'
 import { useUpdateServer } from '../../api/hooks/useServers'
 import { useProviders } from '../../api/hooks/useProviders'
@@ -14,6 +15,7 @@ import {
   clearPendingMonitor,
   getPendingMonitor,
   setPendingMonitor,
+  type PendingStash,
 } from '../../api/hooks/useOAuthReturn'
 import { formatInterval, MAX_GRACE_PERIOD, useIntervalMask, validateSchedule } from './intervalUtils'
 import type { Monitor } from '../../types'
@@ -24,13 +26,6 @@ type Props = {
   onClose: () => void
   service: Monitor | null
   linkError?: string | null
-}
-
-type PendingStash = {
-  add?: boolean
-  editId?: string | null
-  name?: string
-  channel?: 'email' | 'discord' | 'google'
 }
 
 function EditServiceModal({ open, onClose, service, linkError }: Props) {
@@ -47,8 +42,8 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
   // If we're returning from an OAuth flow that targeted this monitor, the
   // stash will contain editId === service.id. Use it to pre-check the
   // channel the user was enabling.
-  const [initialStash] = useState<PendingStash | null>(() => {
-    const stash = getPendingMonitor<PendingStash>()
+  const [initialStash] = useState<Partial<PendingStash> | null>(() => {
+    const stash = getPendingMonitor()
     if (stash && stash.editId && service && stash.editId === service.id) {
       clearPendingMonitor()
       return stash
@@ -64,7 +59,7 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
   const [grace, setGrace] = useState(() => String(service?.grace_period ?? 3))
   const [channels, setChannels] = useState(() => ({
     email:
-      initialStash?.channel === 'email' || initialStash?.channel === 'google'
+      initialStash?.channel === 'google'
         ? true
         : (service?.notify_email ?? true),
     discord:
@@ -108,16 +103,12 @@ function EditServiceModal({ open, onClose, service, linkError }: Props) {
     const { intervalSec, gracePeriod } = schedule
     setValidationError(undefined)
 
-    const notifyChannels = (
-      ['email', 'discord'] as const
-    ).filter((c) => channels[c])
-
     update.mutate(
       {
         name: name.trim(),
         interval_sec: intervalSec,
         grace_period: gracePeriod,
-        notify_channels: notifyChannels,
+        notify_channels: toNotifyChannels(channels),
         discord_channel_id: channels.discord ? discordChannelId : null,
       },
       { onSuccess: () => onClose() },

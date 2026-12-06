@@ -19,6 +19,7 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
+	"watchemgo/notify"
 )
 
 // discordSnowflakeRe matches a valid Discord snowflake ID (17-21 digits).
@@ -165,16 +166,9 @@ type serverRequest struct {
 	GracePeriod      int32    `json:"grace_period"`
 	NotifyChannels   []string `json:"notify_channels"`
 	DiscordChannelID *string  `json:"discord_channel_id"`
-}
 
-// hasChannel returns true if the given channel name is in NotifyChannels.
-func (req *serverRequest) hasChannel(name string) bool {
-	for _, ch := range req.NotifyChannels {
-		if ch == name {
-			return true
-		}
-	}
-	return false
+	// notify is NotifyChannels parsed by validate.
+	notify struct{ email, discord bool }
 }
 
 // maxNameLen is the maximum allowed length for a server name.
@@ -190,20 +184,22 @@ const (
 	maxGracePeriod = 100
 )
 
-// notifyChannels are the alert channels a monitor can enable.
-var notifyChannels = map[string]bool{"email": true, "discord": true}
-
 // validate returns an error message if the request is invalid, or "" if valid.
 func (req *serverRequest) validate() string {
 	if req.NotifyChannels == nil {
-		req.NotifyChannels = []string{"email"}
+		req.NotifyChannels = []string{notify.ChannelEmail}
 	}
 	if len(req.NotifyChannels) == 0 {
 		return "at least one notification channel must be enabled"
 	}
 	for _, ch := range req.NotifyChannels {
-		if !notifyChannels[ch] {
-			return fmt.Sprintf("unknown notification channel %q (use email or discord)", ch)
+		switch ch {
+		case notify.ChannelEmail:
+			req.notify.email = true
+		case notify.ChannelDiscord:
+			req.notify.discord = true
+		default:
+			return fmt.Sprintf("unknown notification channel %q (use %s)", ch, notify.ChannelList())
 		}
 	}
 	req.Name = strings.TrimSpace(req.Name)
@@ -378,8 +374,8 @@ func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.U
 		Name:             req.Name,
 		IntervalSec:      req.IntervalSec,
 		GracePeriod:      req.GracePeriod,
-		NotifyEmail:      req.hasChannel("email"),
-		NotifyDiscord:    req.hasChannel("discord"),
+		NotifyEmail:      req.notify.email,
+		NotifyDiscord:    req.notify.discord,
 		DiscordChannelID: optText(req.DiscordChannelID),
 	})
 	if err != nil {
@@ -507,8 +503,8 @@ func (h *ServerHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Name:             req.Name,
 		IntervalSec:      req.IntervalSec,
 		GracePeriod:      req.GracePeriod,
-		NotifyEmail:      req.hasChannel("email"),
-		NotifyDiscord:    req.hasChannel("discord"),
+		NotifyEmail:      req.notify.email,
+		NotifyDiscord:    req.notify.discord,
 		DiscordChannelID: optText(req.DiscordChannelID),
 		UserID:           uid,
 	})

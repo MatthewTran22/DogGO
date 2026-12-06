@@ -342,7 +342,6 @@ describe('EditServiceModal', () => {
 
     it.each([
       ['discord', 'Discord'],
-      ['email', 'Email'],
       ['google', 'Email'],
     ] as const)(
       'checks %s when the stash targets this service',

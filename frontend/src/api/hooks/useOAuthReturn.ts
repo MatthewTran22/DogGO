@@ -59,16 +59,26 @@ export function useOAuthReturn() {
   }, [params, setParams, navigate, qc])
 }
 
-export function getPendingMonitor<T = unknown>(): T | null {
+// The monitor form state stashed before an OAuth redirect, so the Add or Edit
+// modal can reopen where the user left off. `channel` is the connection that
+// was in progress: Discord, or Google for email.
+export type PendingStash = {
+  add: boolean
+  editId: string | null
+  name: string
+  channel: 'discord' | 'google'
+}
+
+export function getPendingMonitor(): Partial<PendingStash> | null {
   try {
     const raw = sessionStorage.getItem(PENDING_MONITOR_KEY)
-    return raw ? (JSON.parse(raw) as T) : null
+    return raw ? (JSON.parse(raw) as Partial<PendingStash>) : null
   } catch {
     return null
   }
 }
 
-export function setPendingMonitor(value: unknown) {
+export function setPendingMonitor(value: PendingStash) {
   try {
     sessionStorage.setItem(PENDING_MONITOR_KEY, JSON.stringify(value))
   } catch {

@@ -1220,7 +1220,14 @@ func TestList_OmitsSlackFields(t *testing.T) {
 	rec := serve(h.List, authReq(http.MethodGet, "/api/servers", nil))
 
 	assert.Equal(t, http.StatusOK, rec.Code)
-	assert.NotContains(t, rec.Body.String(), "slack")
+	var body struct {
+		Servers []map[string]any `json:"servers"`
+	}
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&body))
+	require.Len(t, body.Servers, 1)
+	for _, key := range []string{"notify_slack", "slack_channel_id", "slack_workspace_id", "slack_workspace_name"} {
+		assert.NotContains(t, body.Servers[0], key)
+	}
 }
 
 // --- ILIKE escaping tests ---

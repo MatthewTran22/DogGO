@@ -69,7 +69,7 @@ func (s smtpChannel) Send(ctx context.Context, kind string, ac AlertContext) err
 	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
 func (s smtpChannel) Enabled(ac AlertContext) bool { return ac.NotifyEmail }
-func (s smtpChannel) Name() string                 { return "email" }
+func (s smtpChannel) Name() string                 { return ChannelEmail }
 
 // discordChannel adapts *DiscordAlerter to channelAlerter.
 type discordChannel struct{ a *DiscordAlerter }
@@ -88,7 +88,7 @@ func (d discordChannel) Send(ctx context.Context, kind string, ac AlertContext) 
 	return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
 }
 func (d discordChannel) Enabled(ac AlertContext) bool { return ac.NotifyDiscord }
-func (d discordChannel) Name() string                 { return "discord" }
+func (d discordChannel) Name() string                 { return ChannelDiscord }
 
 // NotificationService dispatches alerts to all configured channels.
 type NotificationService struct {
@@ -120,7 +120,7 @@ func (s *NotificationService) Send(ctx context.Context, kind string, ac AlertCon
 		for _, channel := range []struct {
 			name    string
 			enabled bool
-		}{{"email", ac.NotifyEmail}, {"discord", ac.NotifyDiscord}} {
+		}{{ChannelEmail, ac.NotifyEmail}, {ChannelDiscord, ac.NotifyDiscord}} {
 			if channel.enabled && !completed[channel.name] {
 				log.Printf("MOCK ALERT channel=%s type=%s monitor=%q status=%q message=%q (no external delivery)", channel.name, kind, ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage)
 				succeeded = append(succeeded, channel.name)
