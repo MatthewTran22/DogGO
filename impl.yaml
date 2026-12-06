@@ -95,7 +95,7 @@ notes: |-
 
   For normal mode, set POSTGRES_PASSWORD, SESSION_SECRET, REDIS_URL,
   and RATE_LIMIT in .env. OAuth login and alert delivery require their matching
-  provider credentials. Backend tests require Go 1.25 or newer, a C compiler,
+  provider credentials. Backend tests require Go 1.27 or newer, a C compiler,
   and a disposable PostgreSQL 17 database because tests migrate and truncate it.
   The test command defaults to database doggo_test on localhost:5432 with user
   watchemgo and password localdev. Create that separate database first. If your

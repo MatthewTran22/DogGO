@@ -118,7 +118,7 @@ and [how DogGO recovers from its own outages](docs/design/vm-recovery.md).
 
 | Area | Technology |
 |---|---|
-| Backend | Go 1.25 (`net/http`, sqlc, golang-migrate, pgx) |
+| Backend | Go 1.27 (`net/http`, sqlc, golang-migrate, pgx) |
 | Frontend | React 19, TypeScript, Vite, TanStack Query |
 | Database | PostgreSQL 17 |
 | Auth | OAuth 2.0 via goth (Google, GitHub, Discord) |

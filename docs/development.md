@@ -7,7 +7,7 @@ pull request.
 ## Prerequisites
 
 - Docker with Compose v2
-- Go 1.25 (backend)
+- Go 1.27 (backend)
 - Node 20 and pnpm 10.33 (frontend; `corepack enable` provides pnpm)
 - golangci-lint: `go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest`
 - Chrome, only for the Selenium end-to-end tests
