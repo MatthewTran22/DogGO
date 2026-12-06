@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -241,15 +243,18 @@ func TestCallbackLink(t *testing.T) {
 		assert.Negative(t, cleared.MaxAge)
 	})
 
-	t.Run("already linked to current user is a no-op", func(t *testing.T) {
+	t.Run("reconnecting an identity the user owns stores its fresh token", func(t *testing.T) {
 		f, mux := setup(t)
-		fakeOAuth(t, goth.User{Provider: "google", UserID: "g-me"}, nil)
+		require.NoError(t, handlers.StoreProviderTokens(context.Background(), sqlc.New(f.pool), f.current.ID, "google", "expired-tok", ""))
+		fakeOAuth(t, goth.User{Provider: "google", UserID: "g-me", AccessToken: "fresh-tok"}, nil)
 
 		w := serveCallback(mux, "google", f.cookies...)
 
 		require.Equal(t, http.StatusTemporaryRedirect, w.Code)
 		assert.Equal(t, "/?linked=google", w.Header().Get("Location"))
 		assert.Equal(t, map[string]string{"google": "g-me"}, providersOf(t, f.pool, f.current.ID))
+		access, _ := storedToken(t, f.pool, f.current.ID, "google")
+		assert.Equal(t, "fresh-tok", access, "reconnecting must replace the expired token")
 	})
 
 	t.Run("provider owned by another user is refused", func(t *testing.T) {
@@ -267,6 +272,50 @@ func TestCallbackLink(t *testing.T) {
 		assert.Equal(t, map[string]string{"github": "gh-other"}, providersOf(t, f.pool, other.ID))
 		access, _ := storedToken(t, f.pool, other.ID, "github")
 		assert.Empty(t, access, "tokens must not be written to another user's link")
+	})
+
+	t.Run("second account of a linked provider is refused and keeps the first", func(t *testing.T) {
+		f, mux := setup(t)
+		linkProvider(t, f.pool, f.current.ID, "github", "gh-a")
+		require.NoError(t, handlers.StoreProviderTokens(context.Background(), sqlc.New(f.pool), f.current.ID, "github", "a-tok", ""))
+		fakeOAuth(t, goth.User{Provider: "github", UserID: "gh-b", AccessToken: "b-tok"}, nil)
+		f.cookies = append(f.cookies, &http.Cookie{Name: handlers.LinkReturnCookie, Value: "monitors"})
+
+		w := serveCallback(mux, "github", f.cookies...)
+
+		require.Equal(t, http.StatusTemporaryRedirect, w.Code, w.Body.String())
+		assert.Equal(t, "/?link_error=already_linked&return_to=monitors", w.Header().Get("Location"))
+		assert.Equal(t, map[string]string{"google": "g-me", "github": "gh-a"}, providersOf(t, f.pool, f.current.ID))
+		access, _ := storedToken(t, f.pool, f.current.ID, "github")
+		assert.Equal(t, "a-tok", access, "the first account's token must not be overwritten")
+	})
+
+	t.Run("identity claimed by two accounts at once links exactly one", func(t *testing.T) {
+		f, mux := setup(t)
+		other := createUser(t, f.pool, "other@example.test", "Other")
+		linkProvider(t, f.pool, other.ID, "google", "g-other")
+		otherCookies := sessionCookies(t, auth.SessionUser{UserID: other.ID.String(), Email: other.Email, Provider: "google"})
+
+		for i := range 20 {
+			id := fmt.Sprintf("gh-race-%d", i)
+			fakeOAuth(t, goth.User{Provider: "github", UserID: id, AccessToken: "tok"}, nil)
+			var wg sync.WaitGroup
+			locations := make([]string, 2)
+			for j, cookies := range [][]*http.Cookie{f.cookies, otherCookies} {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					locations[j] = serveCallback(mux, "github", cookies...).Header().Get("Location")
+				}()
+			}
+			wg.Wait()
+
+			assert.ElementsMatch(t, []string{"/?linked=github", "/?link_error=provider_taken"}, locations, "round %d", i)
+			for _, u := range []uuid.UUID{f.current.ID, other.ID} {
+				_, err := sqlc.New(f.pool).UnlinkProvider(context.Background(), sqlc.UnlinkProviderParams{UserID: u, Provider: "github"})
+				require.NoError(t, err)
+			}
+		}
 	})
 
 	t.Run("session for deleted user fails without linking", func(t *testing.T) {

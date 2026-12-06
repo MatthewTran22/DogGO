@@ -5,6 +5,19 @@ import { queryKeys } from '../queryKeys'
 
 const PENDING_MONITOR_KEY = 'wemgo_pending_monitor'
 
+// linkErrorMessage turns a ?link_error= code from the OAuth callback into
+// the text shown to the user, or undefined for no (or an unknown) code.
+export function linkErrorMessage(code: string | null | undefined): string | undefined {
+  switch (code) {
+    case 'provider_taken':
+      return 'That account is already linked to a different user.'
+    case 'already_linked':
+      return 'You already have an account from that provider linked. Disconnect it first to link a different one.'
+    default:
+      return undefined
+  }
+}
+
 // Handles ?linked=<provider>, ?link_error=<reason>, ?return_to=<route>
 // query params produced by the backend OAuth callback redirects:
 // invalidates the relevant React Query caches and navigates to the right

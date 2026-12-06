@@ -7,6 +7,7 @@ import UnlinkConfirmModal from './UnlinkConfirmModal'
 import { useUserProfile, useUpdateProfile, useDeleteAccount } from '../../api/hooks/useUser'
 import { useProviders, useUnlinkProvider } from '../../api/hooks/useProviders'
 import { ApiError } from '../../api/client'
+import { linkErrorMessage } from '../../api/hooks/useOAuthReturn'
 import type { Provider } from '../../types'
 import styles from './SettingsModal.module.css'
 
@@ -101,10 +102,7 @@ function SettingsModal({
         ? 'Failed to disconnect provider.'
         : undefined
 
-  const accountsLinkError =
-    linkError === 'provider_taken'
-      ? 'That account is already linked to a different user.'
-      : undefined
+  const accountsLinkError = linkErrorMessage(linkError)
 
   // Confirm against the saved address, not the profile form's (possibly
   // unsaved) email field.

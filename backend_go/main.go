@@ -396,8 +396,8 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store
 	}
 }
 
-// handleLinkProvider links an OAuth provider to the currently logged-in user.
-// If the provider is already linked to a different user, redirects with an error.
+// handleLinkProvider links an OAuth provider to the currently logged-in user,
+// or refreshes its tokens if the user already has this identity linked.
 func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, discord *handlers.DiscordHandler, sess auth.SessionUser, gothUser goth.User) {
 	ctx := r.Context()
 	q := sqlc.New(pool)
@@ -408,29 +408,6 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 		return
 	}
 
-	// Check if this provider identity is already linked to a user.
-	existing, err := q.FindUserByProvider(ctx, sqlc.FindUserByProviderParams{
-		Provider:   gothUser.Provider,
-		ProviderID: gothUser.UserID,
-	})
-	if err == nil {
-		// Provider is already linked to someone.
-		if existing.ID == userID {
-			// Already linked to this user — no-op, just redirect.
-			http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
-			return
-		}
-		// Linked to a different user — conflict.
-		http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?link_error=provider_taken"), http.StatusTemporaryRedirect)
-		return
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		log.Printf("handleLinkProvider: find user: %v", err)
-		http.Error(w, "database error", http.StatusInternalServerError)
-		return
-	}
-
-	// Provider is not linked to anyone — link it to the current user.
 	if err := q.LinkProvider(ctx, sqlc.LinkProviderParams{
 		UserID:     userID,
 		Provider:   gothUser.Provider,
@@ -438,6 +415,26 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 	}); err != nil {
 		log.Printf("handleLinkProvider: link provider: %v", err)
 		http.Error(w, "database error", http.StatusInternalServerError)
+		return
+	}
+
+	// LinkProvider is ON CONFLICT DO NOTHING, so look up who owns the identity
+	// now. Nobody means the user already has another account there. Relinking
+	// an identity the user already owns stores its fresh tokens (reconnect).
+	owner, err := q.FindUserByProvider(ctx, sqlc.FindUserByProviderParams{
+		Provider:   gothUser.Provider,
+		ProviderID: gothUser.UserID,
+	})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?link_error=already_linked"), http.StatusTemporaryRedirect)
+		return
+	case err != nil:
+		log.Printf("handleLinkProvider: confirm link: %v", err)
+		http.Error(w, "database error", http.StatusInternalServerError)
+		return
+	case owner.ID != userID:
+		http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?link_error=provider_taken"), http.StatusTemporaryRedirect)
 		return
 	}
 
