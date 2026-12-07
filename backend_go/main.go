@@ -100,9 +100,13 @@ func main() {
 
 	handler := newHandler(appDeps{
 		pool:          pool,
+		users:         &pgUserStore{pool: pool},
 		feats:         feats,
+		mock:          mockmode.Enabled(),
 		discordClient: discordClient,
 		slackClient:   slackClient,
+		discordOAuth:  oauthApp{ClientID: os.Getenv("DISCORD_CLIENT_ID"), ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET")},
+		slackOAuth:    oauthApp{ClientID: os.Getenv("SLACK_CLIENT_ID"), ClientSecret: os.Getenv("SLACK_CLIENT_SECRET"), CallbackURL: os.Getenv("SLACK_CALLBACK_URL")},
 		bgTasks:       &bgTasks,
 	})
 
@@ -185,34 +189,38 @@ func main() {
 	log.Println("Server stopped")
 }
 
-// appDeps are what the HTTP routes need from main's startup.
+// oauthApp is an OAuth application's credentials.
+type oauthApp struct{ ClientID, ClientSecret, CallbackURL string }
+
+// appDeps is everything the HTTP routes depend on; main reads it from the
+// environment once, so the router is built from its arguments alone.
 type appDeps struct {
 	pool          *pgxpool.Pool
+	users         auth.UserStore
 	feats         map[string]bool
+	mock          bool
 	discordClient *notify.DiscordClient
 	slackClient   *notify.SlackClient
+	discordOAuth  oauthApp
+	slackOAuth    oauthApp
 	bgTasks       *sync.WaitGroup // handler-spawned background work, drained at shutdown
 }
 
-// newHandler registers every route and wraps them in CSRF protection (and, in
-// mock mode, the block on external sign-in).
-func newHandler(d appDeps) http.Handler {
+// newMux registers every route.
+func newMux(d appDeps) *http.ServeMux {
 	queries := sqlc.New(d.pool)
-	hb := &handlers.HeartbeatHandler{Queries: queries, Pool: d.pool}
-
 	mux := http.NewServeMux()
 
 	// SPA + static assets are served by nginx (see nginx/nginx.conf).
 	// The Go server handles /api/*, /auth/*, and health checks only.
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /health/ready", readinessHandler(d.pool))
-	mux.HandleFunc("GET /api/config", configHandler(d.feats))
+	mux.HandleFunc("GET /api/config", configHandler(d))
 
-	// API routes
 	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
+	hb := &handlers.HeartbeatHandler{Queries: queries, Pool: d.pool}
 	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
 
-	// Server management routes (authenticated)
 	servers := &handlers.ServerHandler{Queries: queries, Pool: d.pool, Features: d.feats}
 	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
 	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
@@ -221,18 +229,25 @@ func newHandler(d appDeps) http.Handler {
 	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
 	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
 
+	// The monitor page and analytics data are read-only. Only the owner-scoped
+	// public-access setting has a mutation route.
 	monitorPage := &handlers.MonitorPageHandler{Queries: queries}
 	events := &handlers.EventsHandler{Queries: queries}
 	uptime := &handlers.UptimeHandler{Queries: queries}
-	registerMonitorRoutes(mux, auth.RequireUser, auth.OptionalUser, monitorPage, events, uptime)
+	mux.HandleFunc("GET /api/monitors/{id}", auth.OptionalUser(monitorPage.Show))
+	mux.HandleFunc("GET /api/monitors/{id}/events", auth.OptionalUser(events.List))
+	mux.HandleFunc("GET /api/monitors/{id}/uptime", auth.OptionalUser(uptime.Show))
+	mux.HandleFunc("GET /api/monitors/{id}/public-access", auth.RequireUser(monitorPage.GetPublicAccess))
+	mux.HandleFunc("PUT /api/monitors/{id}/public-access", auth.RequireUser(monitorPage.SetPublicAccess))
 
+	// The Discord handler exists even when the Discord channel is off: Discord
+	// login stores tokens through it.
 	discord := &handlers.DiscordHandler{
 		Client:       d.discordClient,
 		Queries:      queries,
-		ClientID:     os.Getenv("DISCORD_CLIENT_ID"),
-		ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
+		ClientID:     d.discordOAuth.ClientID,
+		ClientSecret: d.discordOAuth.ClientSecret,
 	}
-
 	providers := &handlers.ProviderHandler{Queries: queries, Pool: d.pool, Discord: discord, BgTasks: d.bgTasks}
 	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
 	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
@@ -240,46 +255,46 @@ func newHandler(d appDeps) http.Handler {
 	mux.HandleFunc("GET /api/user/providers", auth.RequireUser(providers.List))
 	mux.HandleFunc("DELETE /api/user/providers/{provider}", auth.RequireUser(providers.Unlink))
 
-	slack := &handlers.SlackHandler{
-		Client:       d.slackClient,
-		Queries:      queries,
-		ClientID:     os.Getenv("SLACK_CLIENT_ID"),
-		ClientSecret: os.Getenv("SLACK_CLIENT_SECRET"),
-		CallbackURL:  os.Getenv("SLACK_CALLBACK_URL"),
+	// A channel that is turned off has no routes (404).
+	if d.feats[notify.ChannelDiscord] {
+		mux.HandleFunc("GET /api/discord/channels", auth.RequireUser(discord.ListChannels))
 	}
-	registerChannelRoutes(mux, auth.RequireUser, d.feats, discord, slack)
+	if d.feats[notify.ChannelSlack] {
+		slack := &handlers.SlackHandler{
+			Client:       d.slackClient,
+			Queries:      queries,
+			ClientID:     d.slackOAuth.ClientID,
+			ClientSecret: d.slackOAuth.ClientSecret,
+			CallbackURL:  d.slackOAuth.CallbackURL,
+		}
+		mux.HandleFunc("GET /api/slack/install", auth.RequireUser(slack.Install))
+		mux.HandleFunc("GET /api/slack/callback", auth.RequireUser(slack.Callback))
+		mux.HandleFunc("GET /api/slack/channels", auth.RequireUser(slack.ListChannels))
+		mux.HandleFunc("GET /api/slack/workspaces", auth.RequireUser(slack.ListWorkspaces))
+		mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", auth.RequireUser(slack.Uninstall))
+	}
 
-	// Auth routes
-	login := callbackHandler(d.pool, discord, &pgUserStore{pool: d.pool})
+	login := callbackHandler(d.pool, discord, d.users)
 	mux.HandleFunc("/auth/{provider}/callback", login)
-	registerMockRoutes(mux, login)
 	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
 	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
-
-	// CSRF protection — exempt heartbeat (uses Bearer auth, not session cookies)
-	// and OAuth callbacks (cross-site redirects from providers).
-	handler := auth.CSRFProtect(mux, "/api/heartbeat", "/auth/")
-	if mockmode.Enabled() {
-		handler = mockExternalAuthDisabled(handler)
+	if d.mock {
+		mux.HandleFunc("POST /api/mock/login", login)
+		log.Println("MOCK MODE: local demo login enabled; external authentication is disabled")
 	}
-	return handler
+	return mux
 }
 
-func registerMonitorRoutes(
-	mux *http.ServeMux,
-	requireUser func(http.HandlerFunc) http.HandlerFunc,
-	optionalUser func(http.HandlerFunc) http.HandlerFunc,
-	monitorPage *handlers.MonitorPageHandler,
-	events *handlers.EventsHandler,
-	uptime *handlers.UptimeHandler,
-) {
-	// The monitor page and analytics data are read-only. Only the owner-scoped
-	// public-access setting has a mutation route.
-	mux.HandleFunc("GET /api/monitors/{id}", optionalUser(monitorPage.Show))
-	mux.HandleFunc("GET /api/monitors/{id}/events", optionalUser(events.List))
-	mux.HandleFunc("GET /api/monitors/{id}/uptime", optionalUser(uptime.Show))
-	mux.HandleFunc("GET /api/monitors/{id}/public-access", requireUser(monitorPage.GetPublicAccess))
-	mux.HandleFunc("PUT /api/monitors/{id}/public-access", requireUser(monitorPage.SetPublicAccess))
+// newHandler wraps every route in CSRF protection and, in mock mode, the
+// block on external sign-in.
+func newHandler(d appDeps) http.Handler {
+	// Heartbeats use Bearer auth, not session cookies, and OAuth callbacks are
+	// cross-site redirects from the providers.
+	h := auth.CSRFProtect(newMux(d), "/api/heartbeat", "/auth/")
+	if d.mock {
+		h = mockExternalAuthDisabled(h)
+	}
+	return h
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
@@ -504,13 +519,6 @@ func meHandler(w http.ResponseWriter, r *http.Request) {
 	handlers.WriteJSON(w, http.StatusOK, user)
 }
 
-func registerMockRoutes(mux *http.ServeMux, login http.HandlerFunc) {
-	if mockmode.Enabled() {
-		mux.HandleFunc("POST /api/mock/login", login)
-		log.Println("MOCK MODE: local demo login enabled; external authentication is disabled")
-	}
-}
-
 func mockExternalAuthDisabled(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (strings.HasPrefix(r.URL.Path, "/auth/") && !strings.HasSuffix(r.URL.Path, "/logout")) || strings.HasPrefix(r.URL.Path, "/api/slack/") || strings.HasPrefix(r.URL.Path, "/api/discord/") || (r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/user/providers/")) {
@@ -521,35 +529,18 @@ func mockExternalAuthDisabled(next http.Handler) http.Handler {
 	})
 }
 
-// registerChannelRoutes adds the routes of each alert channel that is on; a
-// turned-off channel's routes are not registered (404). The
-// Discord handler exists either way because Discord login stores tokens
-// through it.
-func registerChannelRoutes(mux *http.ServeMux, requireUser func(http.HandlerFunc) http.HandlerFunc, feats map[string]bool, discord *handlers.DiscordHandler, slack *handlers.SlackHandler) {
-	if feats[notify.ChannelDiscord] {
-		mux.HandleFunc("GET /api/discord/channels", requireUser(discord.ListChannels))
-	}
-	if feats[notify.ChannelSlack] {
-		mux.HandleFunc("GET /api/slack/install", requireUser(slack.Install))
-		mux.HandleFunc("GET /api/slack/callback", requireUser(slack.Callback))
-		mux.HandleFunc("GET /api/slack/channels", requireUser(slack.ListChannels))
-		mux.HandleFunc("GET /api/slack/workspaces", requireUser(slack.ListWorkspaces))
-		mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", requireUser(slack.Uninstall))
-	}
-}
-
 // configHandler serves public config, including the alert channels that are on.
-func configHandler(feats map[string]bool) http.HandlerFunc {
+func configHandler(d appDeps) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		cfg := map[string]any{"features": notify.ChannelsOn(feats)}
-		if mockmode.Enabled() {
+		cfg := map[string]any{"features": notify.ChannelsOn(d.feats)}
+		if d.mock {
 			cfg["mock_mode"] = "true"
 		}
-		if id := os.Getenv("DISCORD_CLIENT_ID"); id != "" {
-			cfg["discord_client_id"] = id
+		if d.discordOAuth.ClientID != "" {
+			cfg["discord_client_id"] = d.discordOAuth.ClientID
 		}
-		if id := os.Getenv("SLACK_CLIENT_ID"); id != "" {
-			cfg["slack_client_id"] = id
+		if d.slackOAuth.ClientID != "" {
+			cfg["slack_client_id"] = d.slackOAuth.ClientID
 		}
 		handlers.WriteJSON(w, http.StatusOK, cfg)
 	}

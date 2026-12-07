@@ -20,6 +20,7 @@ import (
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
 	"watchemgo/handlers"
+	"watchemgo/notify"
 )
 
 func serveCallback(mux *http.ServeMux, provider string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
@@ -171,8 +172,9 @@ func TestCallback_MockModeCreatesThenReusesDemoUser(t *testing.T) {
 		t.Error("mock mode must not contact an OAuth provider")
 		return goth.User{}, errors.New("unexpected")
 	}
-	mux := http.NewServeMux()
-	registerMockRoutes(mux, callbackHandler(pool, nil, &pgUserStore{pool: pool}))
+	d := testDeps(notify.ChannelEmail)
+	d.pool, d.users, d.mock = pool, &pgUserStore{pool: pool}, true
+	mux := newMux(d)
 
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, newRequest(http.MethodPost, "/api/mock/login"))
