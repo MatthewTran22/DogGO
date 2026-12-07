@@ -136,7 +136,7 @@ func findCookie(w *httptest.ResponseRecorder, name string) *http.Cookie {
 // authMux registers the auth routes with the same patterns main() uses.
 func authMux(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store auth.UserStore) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/auth/{provider}/callback", callbackHandler(pool, discord, store))
+	mux.HandleFunc("/auth/{provider}/callback", callbackHandler(pool, discord, store, false))
 	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
 	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
 	return mux

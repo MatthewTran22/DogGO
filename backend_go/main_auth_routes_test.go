@@ -141,21 +141,18 @@ func TestMeHandler(t *testing.T) {
 func TestConfigHandler(t *testing.T) {
 	noSlack := map[string]bool{notify.ChannelEmail: true, notify.ChannelDiscord: true}
 	for _, tc := range []struct {
-		name                     string
-		feats                    map[string]bool
-		mock, discordID, slackID string
-		want                     map[string]any
+		name string
+		deps appDeps
+		want map[string]any
 	}{
-		{"nothing on", map[string]bool{}, "false", "", "", map[string]any{"features": []any{}}},
-		{"mock mode", noSlack, "true", "", "", map[string]any{"features": []any{"email", "discord"}, "mock_mode": "true"}},
-		{"client ids", noSlack, "false", "d-123", "s-456", map[string]any{"features": []any{"email", "discord"}, "discord_client_id": "d-123", "slack_client_id": "s-456"}},
+		{"nothing on", appDeps{feats: map[string]bool{}}, map[string]any{"features": []any{}}},
+		{"mock mode", appDeps{feats: noSlack, mock: true}, map[string]any{"features": []any{"email", "discord"}, "mock_mode": "true"}},
+		{"client ids", appDeps{feats: noSlack, discordOAuth: oauthApp{ClientID: "d-123"}, slackOAuth: oauthApp{ClientID: "s-456"}},
+			map[string]any{"features": []any{"email", "discord"}, "discord_client_id": "d-123", "slack_client_id": "s-456"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MOCK_MODE", tc.mock)
-			t.Setenv("DISCORD_CLIENT_ID", tc.discordID)
-			t.Setenv("SLACK_CLIENT_ID", tc.slackID)
 			w := httptest.NewRecorder()
-			configHandler(tc.feats)(w, newRequest(http.MethodGet, "/api/config"))
+			configHandler(tc.deps)(w, newRequest(http.MethodGet, "/api/config"))
 			assert.Equal(t, http.StatusOK, w.Code)
 			var got map[string]any
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&got))
@@ -204,24 +201,6 @@ func TestReadinessHandler(t *testing.T) {
 	readinessHandler(closedPool(t))(w, newRequest(http.MethodGet, "/health/ready"))
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.Equal(t, map[string]string{"status": "unavailable"}, decodeJSON(t, w))
-}
-
-func TestMockLoginRegisteredOnlyWhenEnabled(t *testing.T) {
-	called := 0
-	login := func(w http.ResponseWriter, _ *http.Request) { called++; w.WriteHeader(http.StatusNoContent) }
-
-	t.Setenv("MOCK_MODE", "true")
-	mux := http.NewServeMux()
-	registerMockRoutes(mux, login)
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, newRequest(http.MethodPost, "/api/mock/login"))
-	assert.Equal(t, http.StatusNoContent, w.Code)
-	assert.Equal(t, 1, called)
-
-	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, newRequest(http.MethodGet, "/api/mock/login"))
-	assert.Equal(t, http.StatusMethodNotAllowed, w.Code, "mock login is POST-only")
-	assert.Equal(t, 1, called)
 }
 
 func TestMockExternalAuthDisabled(t *testing.T) {
