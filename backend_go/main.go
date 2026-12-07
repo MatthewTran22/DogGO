@@ -274,7 +274,7 @@ func newMux(d appDeps) *http.ServeMux {
 		mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", auth.RequireUser(slack.Uninstall))
 	}
 
-	login := callbackHandler(d.pool, discord, d.users)
+	login := callbackHandler(d.pool, discord, d.users, d.mock)
 	mux.HandleFunc("/auth/{provider}/callback", login)
 	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
 	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
@@ -369,10 +369,12 @@ func (s *pgUserStore) CleanupOrphan(ctx context.Context, id uuid.UUID) {
 	}
 }
 
-func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store auth.UserStore) http.HandlerFunc {
+// callbackHandler completes sign-in or account linking. With mock set it signs
+// in the local demo account instead of completing OAuth.
+func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store auth.UserStore, mock bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var gothUser goth.User
-		if mockmode.Enabled() {
+		if mock {
 			gothUser = goth.User{Provider: "google", UserID: "doggo-local-demo", Email: "demo@example.test", Name: "Local demo"}
 		} else {
 			var err error
@@ -402,7 +404,7 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store
 			return
 		}
 
-		if !mockmode.Enabled() {
+		if !mock {
 			storeOAuthTokens(r.Context(), pool, discord, dbUser.ID, gothUser)
 		}
 
@@ -421,7 +423,7 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store
 			return
 		}
 
-		if mockmode.Enabled() {
+		if mock {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

@@ -26,7 +26,7 @@ func TestCallbackRequiresOAuthWhenMockDisabled(t *testing.T) {
 	original := gothic.CompleteUserAuth
 	t.Cleanup(func() { gothic.CompleteUserAuth = original })
 	user := sqlc.User{ID: uuid.New(), Email: "saved@example.test"}
-	callback := callbackHandler(nil, nil, demoStore{user})
+	callback := callbackHandler(nil, nil, demoStore{user}, false)
 	for _, authenticated := range []bool{false, true} {
 		gothic.CompleteUserAuth = func(_ http.ResponseWriter, r *http.Request) (goth.User, error) {
 			assert.Equal(t, "github", r.URL.Query().Get("provider"))
