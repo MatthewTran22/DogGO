@@ -197,24 +197,23 @@ type appDeps struct {
 // newHandler registers every route and wraps them in CSRF protection (and, in
 // mock mode, the block on external sign-in).
 func newHandler(d appDeps) http.Handler {
-	pool, feats := d.pool, d.feats
-	queries := sqlc.New(pool)
-	hb := &handlers.HeartbeatHandler{Queries: queries, Pool: pool}
+	queries := sqlc.New(d.pool)
+	hb := &handlers.HeartbeatHandler{Queries: queries, Pool: d.pool}
 
 	mux := http.NewServeMux()
 
 	// SPA + static assets are served by nginx (see nginx/nginx.conf).
 	// The Go server handles /api/*, /auth/*, and health checks only.
 	mux.HandleFunc("GET /health", healthHandler)
-	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
-	mux.HandleFunc("GET /api/config", configHandler(feats))
+	mux.HandleFunc("GET /health/ready", readinessHandler(d.pool))
+	mux.HandleFunc("GET /api/config", configHandler(d.feats))
 
 	// API routes
 	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
 	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
 
 	// Server management routes (authenticated)
-	servers := &handlers.ServerHandler{Queries: queries, Pool: pool, Features: feats}
+	servers := &handlers.ServerHandler{Queries: queries, Pool: d.pool, Features: d.feats}
 	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
 	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
 	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
@@ -234,7 +233,7 @@ func newHandler(d appDeps) http.Handler {
 		ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
 	}
 
-	providers := &handlers.ProviderHandler{Queries: queries, Pool: pool, Discord: discord, BgTasks: d.bgTasks}
+	providers := &handlers.ProviderHandler{Queries: queries, Pool: d.pool, Discord: discord, BgTasks: d.bgTasks}
 	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
 	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
 	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))
@@ -248,10 +247,10 @@ func newHandler(d appDeps) http.Handler {
 		ClientSecret: os.Getenv("SLACK_CLIENT_SECRET"),
 		CallbackURL:  os.Getenv("SLACK_CALLBACK_URL"),
 	}
-	registerChannelRoutes(mux, auth.RequireUser, feats, discord, slack)
+	registerChannelRoutes(mux, auth.RequireUser, d.feats, discord, slack)
 
 	// Auth routes
-	login := callbackHandler(pool, discord, &pgUserStore{pool: pool})
+	login := callbackHandler(d.pool, discord, &pgUserStore{pool: d.pool})
 	mux.HandleFunc("/auth/{provider}/callback", login)
 	registerMockRoutes(mux, login)
 	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
