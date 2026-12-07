@@ -70,8 +70,6 @@ func main() {
 	}
 	defer pool.Close()
 
-	queries := sqlc.New(pool)
-
 	var discordClient *notify.DiscordClient
 	if discordToken := os.Getenv("DISCORD_BOT_TOKEN"); discordToken != "" && !mockmode.Enabled() {
 		discordHTTP := notify.NewDiscordHTTP(discordToken)
@@ -84,11 +82,6 @@ func main() {
 		slackHTTP := notify.NewSlackHTTP()
 		slackClient = notify.NewSlackClient(slackHTTP)
 		log.Println("Slack client configured")
-	}
-
-	hb := &handlers.HeartbeatHandler{
-		Queries: queries,
-		Pool:    pool,
 	}
 
 	// Server-scoped tracker for goroutines handlers spawn for fire-and-forget
@@ -105,68 +98,13 @@ func main() {
 	// firewall rules (UFW/iptables) on the VM to allow only Prometheus.
 	metricsSrv := metrics.ServeMetrics("watchemgo", "9090", "0.0.0.0:")
 
-	mux := http.NewServeMux()
-
-	// SPA + static assets are served by nginx (see nginx/nginx.conf).
-	// The Go server handles /api/*, /auth/*, and health checks only.
-	mux.HandleFunc("GET /health", healthHandler)
-	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
-	mux.HandleFunc("GET /api/config", configHandler(feats))
-
-	// API routes
-	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
-	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
-
-	// Server management routes (authenticated)
-	servers := &handlers.ServerHandler{Queries: queries, Pool: pool, Features: feats}
-	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
-	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
-	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
-	mux.HandleFunc("PUT /api/servers/{id}", auth.RequireUser(servers.Update))
-	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
-	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
-
-	monitorPage := &handlers.MonitorPageHandler{Queries: queries}
-	events := &handlers.EventsHandler{Queries: queries}
-	uptime := &handlers.UptimeHandler{Queries: queries}
-	registerMonitorRoutes(mux, auth.RequireUser, auth.OptionalUser, monitorPage, events, uptime)
-
-	discord := &handlers.DiscordHandler{
-		Client:       discordClient,
-		Queries:      queries,
-		ClientID:     os.Getenv("DISCORD_CLIENT_ID"),
-		ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
-	}
-
-	providers := &handlers.ProviderHandler{Queries: queries, Pool: pool, Discord: discord, BgTasks: &bgTasks}
-	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
-	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
-	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))
-	mux.HandleFunc("GET /api/user/providers", auth.RequireUser(providers.List))
-	mux.HandleFunc("DELETE /api/user/providers/{provider}", auth.RequireUser(providers.Unlink))
-
-	slack := &handlers.SlackHandler{
-		Client:       slackClient,
-		Queries:      queries,
-		ClientID:     os.Getenv("SLACK_CLIENT_ID"),
-		ClientSecret: os.Getenv("SLACK_CLIENT_SECRET"),
-		CallbackURL:  os.Getenv("SLACK_CALLBACK_URL"),
-	}
-	registerChannelRoutes(mux, auth.RequireUser, feats, discord, slack)
-
-	// Auth routes
-	login := callbackHandler(pool, discord, &pgUserStore{pool: pool})
-	mux.HandleFunc("/auth/{provider}/callback", login)
-	registerMockRoutes(mux, login)
-	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
-	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
-
-	// CSRF protection — exempt heartbeat (uses Bearer auth, not session cookies)
-	// and OAuth callbacks (cross-site redirects from providers).
-	handler := auth.CSRFProtect(mux, "/api/heartbeat", "/auth/")
-	if mockmode.Enabled() {
-		handler = mockExternalAuthDisabled(handler)
-	}
+	handler := newHandler(appDeps{
+		pool:          pool,
+		feats:         feats,
+		discordClient: discordClient,
+		slackClient:   slackClient,
+		bgTasks:       &bgTasks,
+	})
 
 	srv := &http.Server{
 		Addr:           ":" + port,
@@ -245,6 +183,87 @@ func main() {
 
 	shutdownCancel()
 	log.Println("Server stopped")
+}
+
+// appDeps are what the HTTP routes need from main's startup.
+type appDeps struct {
+	pool          *pgxpool.Pool
+	feats         map[string]bool
+	discordClient *notify.DiscordClient
+	slackClient   *notify.SlackClient
+	bgTasks       *sync.WaitGroup // handler-spawned background work, drained at shutdown
+}
+
+// newHandler registers every route and wraps them in CSRF protection (and, in
+// mock mode, the block on external sign-in).
+func newHandler(d appDeps) http.Handler {
+	pool, feats := d.pool, d.feats
+	queries := sqlc.New(pool)
+	hb := &handlers.HeartbeatHandler{Queries: queries, Pool: pool}
+
+	mux := http.NewServeMux()
+
+	// SPA + static assets are served by nginx (see nginx/nginx.conf).
+	// The Go server handles /api/*, /auth/*, and health checks only.
+	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
+	mux.HandleFunc("GET /api/config", configHandler(feats))
+
+	// API routes
+	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
+	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
+
+	// Server management routes (authenticated)
+	servers := &handlers.ServerHandler{Queries: queries, Pool: pool, Features: feats}
+	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
+	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
+	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
+	mux.HandleFunc("PUT /api/servers/{id}", auth.RequireUser(servers.Update))
+	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
+	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
+
+	monitorPage := &handlers.MonitorPageHandler{Queries: queries}
+	events := &handlers.EventsHandler{Queries: queries}
+	uptime := &handlers.UptimeHandler{Queries: queries}
+	registerMonitorRoutes(mux, auth.RequireUser, auth.OptionalUser, monitorPage, events, uptime)
+
+	discord := &handlers.DiscordHandler{
+		Client:       d.discordClient,
+		Queries:      queries,
+		ClientID:     os.Getenv("DISCORD_CLIENT_ID"),
+		ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
+	}
+
+	providers := &handlers.ProviderHandler{Queries: queries, Pool: pool, Discord: discord, BgTasks: d.bgTasks}
+	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
+	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
+	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))
+	mux.HandleFunc("GET /api/user/providers", auth.RequireUser(providers.List))
+	mux.HandleFunc("DELETE /api/user/providers/{provider}", auth.RequireUser(providers.Unlink))
+
+	slack := &handlers.SlackHandler{
+		Client:       d.slackClient,
+		Queries:      queries,
+		ClientID:     os.Getenv("SLACK_CLIENT_ID"),
+		ClientSecret: os.Getenv("SLACK_CLIENT_SECRET"),
+		CallbackURL:  os.Getenv("SLACK_CALLBACK_URL"),
+	}
+	registerChannelRoutes(mux, auth.RequireUser, feats, discord, slack)
+
+	// Auth routes
+	login := callbackHandler(pool, discord, &pgUserStore{pool: pool})
+	mux.HandleFunc("/auth/{provider}/callback", login)
+	registerMockRoutes(mux, login)
+	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
+	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
+
+	// CSRF protection — exempt heartbeat (uses Bearer auth, not session cookies)
+	// and OAuth callbacks (cross-site redirects from providers).
+	handler := auth.CSRFProtect(mux, "/api/heartbeat", "/auth/")
+	if mockmode.Enabled() {
+		handler = mockExternalAuthDisabled(handler)
+	}
+	return handler
 }
 
 func registerMonitorRoutes(
