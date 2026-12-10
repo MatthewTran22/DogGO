@@ -31,10 +31,10 @@ const monitor: Monitor = {
 }
 
 function renderModal({
-  service = monitor as Monitor | null,
+  service = monitor,
   onClose = vi.fn(),
 }: {
-  service?: Monitor | null
+  service?: Monitor
   onClose?: () => void
 } = {}) {
   const providers = [{ provider: 'google' as const, provider_id: 'google-1' }]
@@ -44,7 +44,7 @@ function renderModal({
   qc.setQueryData(queryKeys.config, { features: ['email', 'discord', 'slack'] })
   const utils = render(
     <Wrapper>
-      <EditServiceModal open onClose={onClose} service={service} />
+      <EditServiceModal onClose={onClose} service={service} />
     </Wrapper>,
   )
   return {
@@ -60,17 +60,6 @@ beforeEach(() => sessionStorage.clear())
 afterEach(() => sessionStorage.clear())
 
 describe('EditServiceModal', () => {
-  it('renders nothing when closed', () => {
-    vi.spyOn(endpoints, 'listProviders').mockResolvedValue([])
-    const { wrapper: Wrapper } = createQueryWrapper()
-    const { queryByRole } = render(
-      <Wrapper>
-        <EditServiceModal open={false} onClose={() => {}} service={monitor} />
-      </Wrapper>,
-    )
-    expect(queryByRole('dialog')).not.toBeInTheDocument()
-  })
-
   it('prefills the form from the service', () => {
     const { getByRole, nameInput, intervalInput, graceInput } = renderModal()
     expect(getByRole('dialog', { name: 'Edit Service' })).toBeInTheDocument()
@@ -110,13 +99,6 @@ describe('EditServiceModal', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
-  it('shows a generic message for non-API errors', async () => {
-    vi.spyOn(endpoints, 'updateServer').mockRejectedValue(new Error('boom'))
-    const { getByRole, findByText } = renderModal()
-    fireEvent.click(getByRole('button', { name: 'Save' }))
-    expect(await findByText('Failed to save changes.')).toBeInTheDocument()
-  })
-
   it('disables both buttons while saving', async () => {
     vi.spyOn(endpoints, 'updateServer').mockReturnValue(new Promise<Monitor>(() => {}))
     const { getByRole, findByRole } = renderModal()
@@ -132,19 +114,6 @@ describe('EditServiceModal', () => {
     fireEvent.click(getByRole('button', { name: 'Cancel' }))
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(2)
-    expect(spy).not.toHaveBeenCalled()
-  })
-
-  it('without a service, falls back to defaults and disables Save', () => {
-    const spy = vi.spyOn(endpoints, 'updateServer')
-    const { getByRole, nameInput, intervalInput, graceInput } = renderModal({ service: null })
-    expect(nameInput.value).toBe('')
-    expect(intervalInput.value).toBe('00:05:00')
-    expect(graceInput.value).toBe('3')
-    expect(getByRole('checkbox', { name: 'Email' })).toBeChecked()
-    const save = getByRole('button', { name: 'Save' })
-    expect(save).toBeDisabled()
-    fireEvent.click(save)
     expect(spy).not.toHaveBeenCalled()
   })
 })

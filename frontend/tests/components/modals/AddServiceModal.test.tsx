@@ -60,7 +60,7 @@ function renderModal({
   qc.setQueryData(queryKeys.config, { features: ['email', 'discord', 'slack'] })
   const utils = render(
     <Wrapper>
-      <AddServiceModal open onClose={onClose} />
+      <AddServiceModal onClose={onClose} />
     </Wrapper>,
   )
   const nameInput = utils.getByLabelText('Service Name') as HTMLInputElement
@@ -78,18 +78,6 @@ beforeEach(() => sessionStorage.clear())
 afterEach(() => sessionStorage.clear())
 
 describe('AddServiceModal', () => {
-  it('renders nothing when closed', () => {
-    vi.spyOn(endpoints, 'getMe').mockResolvedValue(meFor('github'))
-    vi.spyOn(endpoints, 'listProviders').mockResolvedValue([])
-    const { wrapper: Wrapper } = createQueryWrapper()
-    const { queryByRole } = render(
-      <Wrapper>
-        <AddServiceModal open={false} onClose={() => {}} />
-      </Wrapper>,
-    )
-    expect(queryByRole('dialog')).not.toBeInTheDocument()
-  })
-
   it('shows the form with default values', () => {
     const { getByRole, nameInput, intervalInput, graceInput } = renderModal()
     expect(getByRole('dialog', { name: 'Add monitor' })).toBeInTheDocument()
@@ -164,18 +152,6 @@ describe('AddServiceModal', () => {
     expect(dialog.querySelector('code')).toHaveTextContent('secret-key-abc')
   })
 
-  it('Done resets the modal back to an empty form', async () => {
-    vi.spyOn(endpoints, 'createServer').mockResolvedValue(created)
-    const { getByRole, findByRole, nameInput, queryByText } = renderModal()
-    fireEvent.change(nameInput, { target: { value: 'prod-api' } })
-    fireEvent.click(getByRole('button', { name: 'Create' }))
-    fireEvent.click(await findByRole('button', { name: 'Done' }))
-
-    expect(getByRole('dialog', { name: 'Add monitor' })).toBeInTheDocument()
-    expect((getByRole('textbox', { name: 'Service Name' }) as HTMLInputElement).value).toBe('')
-    expect(queryByText('secret-key-abc')).not.toBeInTheDocument()
-  })
-
   it('shows the API error and stays on the form when create fails', async () => {
     vi.spyOn(endpoints, 'createServer').mockRejectedValue(new ApiError(403, 'monitor limit reached'))
     const { getByRole, findByText, nameInput } = renderModal()
@@ -183,14 +159,6 @@ describe('AddServiceModal', () => {
     fireEvent.click(getByRole('button', { name: 'Create' }))
     expect(await findByText('monitor limit reached')).toBeInTheDocument()
     expect(getByRole('dialog', { name: 'Add monitor' })).toBeInTheDocument()
-  })
-
-  it('shows a generic message for non-API errors', async () => {
-    vi.spyOn(endpoints, 'createServer').mockRejectedValue(new TypeError('network down'))
-    const { getByRole, findByText, nameInput } = renderModal()
-    fireEvent.change(nameInput, { target: { value: 'api' } })
-    fireEvent.click(getByRole('button', { name: 'Create' }))
-    expect(await findByText('Failed to create service.')).toBeInTheDocument()
   })
 
   it('disables both buttons while the create is pending', async () => {
@@ -202,29 +170,24 @@ describe('AddServiceModal', () => {
     expect(getByRole('button', { name: 'Cancel' })).toBeDisabled()
   })
 
-  it('Cancel closes and resets the form', () => {
+  it('Cancel and Escape call onClose without creating', () => {
+    const spy = vi.spyOn(endpoints, 'createServer')
     const onClose = vi.fn()
-    const { getByRole, queryByText, nameInput, graceInput } = renderModal({ onClose })
-    fireEvent.change(nameInput, { target: { value: 'half-typed' } })
-    fireEvent.change(graceInput, { target: { value: '0' } })
-    fireEvent.click(getByRole('button', { name: 'Create' }))
-    expect(queryByText('Grace period must be at least 1.')).toBeInTheDocument()
-
+    const { getByRole } = renderModal({ onClose })
     fireEvent.click(getByRole('button', { name: 'Cancel' }))
-    expect(onClose).toHaveBeenCalledTimes(1)
-    expect(nameInput.value).toBe('')
-    expect(graceInput.value).toBe('3')
-    expect(queryByText('Grace period must be at least 1.')).toBeNull()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(2)
+    expect(spy).not.toHaveBeenCalled()
   })
 
-  it('Escape closes and resets the form', () => {
-    const onClose = vi.fn()
-    const { nameInput, intervalInput } = renderModal({ onClose })
-    fireEvent.change(nameInput, { target: { value: 'half-typed' } })
-    typeInterval(intervalInput, '30')
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(onClose).toHaveBeenCalledTimes(1)
-    expect(nameInput.value).toBe('')
-    expect(intervalInput.value).toBe('00:05:00')
+  it('names the Monitor as sent, not as edited while the create was pending', async () => {
+    let resolve: (m: MonitorWithKey) => void = () => {}
+    vi.spyOn(endpoints, 'createServer').mockReturnValue(new Promise((r) => (resolve = r)))
+    const { getByRole, findByText, nameInput } = renderModal()
+    fireEvent.change(nameInput, { target: { value: 'prod-api' } })
+    fireEvent.click(getByRole('button', { name: 'Create' }))
+    fireEvent.change(nameInput, { target: { value: 'typed-later' } })
+    resolve(created)
+    expect(await findByText('Service "prod-api" created')).toBeInTheDocument()
   })
 })

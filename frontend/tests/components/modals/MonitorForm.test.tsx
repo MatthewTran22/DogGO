@@ -1,20 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, waitFor } from '@testing-library/react'
-import MonitorForm from '@/components/modals/MonitorForm'
-import {
-  startingValues,
-  useMonitorForm,
-  type MonitorFormStart,
-} from '@/components/modals/useMonitorForm'
+import MonitorForm, { type MonitorFormStart } from '@/components/modals/MonitorForm'
 import * as endpoints from '@/api/endpoints'
 import { ApiError } from '@/api/client'
 import { queryKeys } from '@/api/queryKeys'
 import { createQueryWrapper } from '../../queryWrapper'
 import type { LinkedProvider, Monitor, ServerRequest } from '@/types'
 
-// Shared Add/Edit Monitor form behaviour, tested through a bare harness that
-// stands in for a shell: it reports the validated body instead of sending it.
-// Shell wiring (mutations, success steps) lives in the Add/Edit suites.
+// Shared Add/Edit Monitor form behaviour. onSubmit receives the validated
+// body instead of sending it; shell wiring (mutations, success steps) lives
+// in the Add/Edit suites.
 
 const PENDING_KEY = 'wemgo_pending_monitor'
 
@@ -39,46 +34,19 @@ const monitor: Monitor = {
 }
 
 const addStart = (signInProvider = 'github'): MonitorFormStart => ({ mode: 'add', signInProvider })
-const editStart = (m: Monitor | null = monitor): MonitorFormStart => ({ mode: 'edit', monitor: m })
-
-type HarnessProps = {
-  start: MonitorFormStart
-  linkError?: string | null
-  error?: unknown
-  isPending?: boolean
-  onSubmit: (body: ServerRequest) => void
-}
-
-function Harness({ start, linkError, error = null, isPending = false, onSubmit }: HarnessProps) {
-  const form = useMonitorForm(start, linkError)
-  return (
-    <MonitorForm
-      form={form}
-      idPrefix="srv"
-      isPending={isPending}
-      error={error}
-      errorFallback="Failed generically."
-      submitLabel="Submit"
-      pendingLabel="Submitting…"
-      onSubmit={onSubmit}
-      onCancel={() => {}}
-    />
-  )
-}
+const editStart = (m: Monitor = monitor): MonitorFormStart => ({ mode: 'edit', monitor: m })
 
 function renderForm({
   start = addStart(),
   linked = [] as LinkedProvider['provider'][],
   linkError,
-  error,
-  isPending,
+  error = null,
   features = ['email', 'discord', 'slack'] as string[] | null,
 }: {
   start?: MonitorFormStart
   linked?: LinkedProvider['provider'][]
   linkError?: string | null
   error?: unknown
-  isPending?: boolean
   // null leaves the config unloaded, so it arrives from getConfig later.
   features?: string[] | null
 } = {}) {
@@ -90,16 +58,16 @@ function renderForm({
   if (features) qc.setQueryData(queryKeys.config, { features })
   const utils = render(
     <Wrapper>
-      <Harness
+      <MonitorForm
         start={start}
         linkError={linkError}
-        error={error}
-        isPending={isPending}
+        mutation={{ isPending: false, error }}
         onSubmit={onSubmit}
+        onCancel={() => {}}
       />
     </Wrapper>,
   )
-  const submit = () => fireEvent.click(utils.getByRole('button', { name: 'Submit' }))
+  const submit = () => fireEvent.click(utils.getByRole('button', { name: /^(Create|Save)$/ }))
   return {
     ...utils,
     onSubmit,
@@ -269,21 +237,18 @@ describe('MonitorForm request body', () => {
   })
 })
 
-describe('MonitorForm errors and pending state', () => {
+describe('MonitorForm errors', () => {
   it('shows the API error message', () => {
     const { getByText } = renderForm({ error: new ApiError(403, 'monitor limit reached') })
     expect(getByText('monitor limit reached')).toBeInTheDocument()
   })
 
-  it('shows the fallback message for non-API errors', () => {
-    const { getByText } = renderForm({ error: new TypeError('network down') })
-    expect(getByText('Failed generically.')).toBeInTheDocument()
-  })
-
-  it('disables both buttons while pending', () => {
-    const { getByRole } = renderForm({ isPending: true })
-    expect(getByRole('button', { name: 'Submitting…' })).toBeDisabled()
-    expect(getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  it.each([
+    { start: addStart(), message: 'Failed to create service.' },
+    { start: editStart(), message: 'Failed to save changes.' },
+  ])('shows the $start.mode fallback message for non-API errors', ({ start, message }) => {
+    const { getByText } = renderForm({ start, error: new TypeError('network down') })
+    expect(getByText(message)).toBeInTheDocument()
   })
 
   it('shows a message when the OAuth link was taken by another user', () => {
@@ -317,14 +282,14 @@ describe('MonitorForm channel gating', () => {
     })
     expect(queryAllByRole('checkbox')).toEqual([])
     fireEvent.change(nameInput, { target: { value: 'api' } })
-    expect(getByRole('button', { name: 'Submit' })).toBeDisabled()
+    expect(getByRole('button', { name: /^(Create|Save)$/ })).toBeDisabled()
     submit()
     expect(onSubmit).not.toHaveBeenCalled()
 
     resolve({ features: ['email', 'discord'] })
     expect(await findByRole('checkbox', { name: 'Discord' })).toBeChecked()
     expect(getByRole('checkbox', { name: 'Email' })).not.toBeChecked()
-    expect(getByRole('button', { name: 'Submit' })).toBeEnabled()
+    expect(getByRole('button', { name: /^(Create|Save)$/ })).toBeEnabled()
   })
 
   it('checks Email instead of a default channel that is turned off', () => {
@@ -533,12 +498,6 @@ describe('MonitorForm Connect Google prompt', () => {
     })
   })
 
-  it('stashes nothing for an Edit form without a Monitor', () => {
-    const { getByRole } = renderForm({ start: editStart(null) })
-    fireEvent.click(getByRole('link', { name: /Connect Google/ }))
-    expect(sessionStorage.getItem(PENDING_KEY)).toBeNull()
-  })
-
   it('is hidden once Google is linked', () => {
     const { queryByRole } = renderForm({ start: addStart('google'), linked: ['google'] })
     expect(queryByRole('link', { name: /Connect Google/ })).toBeNull()
@@ -606,19 +565,5 @@ describe('MonitorForm resuming after an OAuth redirect', () => {
     const { getByRole } = renderForm({ start: editStart(offMonitor) })
     expect(getByRole('checkbox', { name: 'Slack' })).not.toBeChecked()
     expect(sessionStorage.getItem(PENDING_KEY)).not.toBeNull()
-  })
-})
-
-describe('startingValues', () => {
-  it('starts an Edit form without a Monitor from defaults', () => {
-    expect(startingValues(editStart(null), null)).toEqual({
-      name: '',
-      interval: '00:05:00',
-      grace: '3',
-      defaults: { email: true, discord: false, slack: false },
-      discordChannelId: null,
-      slackWorkspaceId: null,
-      slackChannelId: null,
-    })
   })
 })
