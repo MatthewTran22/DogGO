@@ -1,27 +1,11 @@
-import { useEffect, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import Modal, { ModalActions } from '../Modal'
 import Button from '../Button'
 import CodeBlock from '../CodeBlock'
-import ProviderIcon from '../ProviderIcon'
-import { Field, FormError, TextInput } from '../Field'
-import ChannelCheckboxes from './ChannelCheckboxes'
-import { restrictChannels, toNotifyChannels, useAvailableChannels, type Channels } from './channels'
-import DiscordPicker from './DiscordPicker'
-import SlackPicker from './SlackPicker'
+import MonitorForm from './MonitorForm'
+import { useMonitorForm } from './useMonitorForm'
 import { useCreateServer } from '../../api/hooks/useServers'
 import { useMe } from '../../api/hooks/useSession'
-import { useProviders } from '../../api/hooks/useProviders'
-import { queryKeys } from '../../api/queryKeys'
-import { ApiError } from '../../api/client'
-import {
-  clearPendingMonitor,
-  getPendingMonitor,
-  linkErrorMessage,
-  setPendingMonitor,
-} from '../../api/hooks/useOAuthReturn'
-import { MAX_GRACE_PERIOD, useIntervalMask, validateSchedule } from './intervalUtils'
-import pickerStyles from './ChannelPicker.module.css'
 import styles from './ResultModal.module.css'
 
 type Props = {
@@ -30,255 +14,34 @@ type Props = {
   linkError?: string | null
 }
 
-type Phase = 'form' | 'result'
-
-// Maps the user's signup provider to the channel that should be checked by
-// default. Slack is never default-checked because it's not a sign-in method.
-function defaultChannelsForProvider(provider: string | undefined): Channels {
-  switch (provider) {
-    case 'google':
-      return { email: true, discord: false, slack: false }
-    case 'discord':
-      return { email: false, discord: true, slack: false }
-    default:
-      return { email: false, discord: false, slack: false }
-  }
-}
-
+// Add shell: starts the Monitor form blank (with the sign-up provider's
+// channel), creates the Monitor, then shows its API key once.
 function AddServiceModal({ open, onClose, linkError }: Props) {
   const me = useMe()
-  const providersQuery = useProviders()
   const create = useCreateServer()
-  const qc = useQueryClient()
-  // null while the config loads: no channels are offered and Save is off.
-  const loaded = useAvailableChannels()
-  const available = loaded ?? []
-
-  // Mirror legacy `discordGuilds = null` reset on modal open: drop any cached
-  // 403 / empty workspace list so a freshly opened modal reflects the latest
-  // OAuth/install state, not a snapshot from before the user linked.
-  useEffect(() => {
-    qc.invalidateQueries({ queryKey: queryKeys.discord.channels })
-    qc.invalidateQueries({ queryKey: queryKeys.slack.workspaces })
-  }, [qc])
-
-  // Hydrate from a pending OAuth-flow stash, if any. Read-and-clear runs
-  // once at mount; Dashboard remounts this modal via a key prop on every
-  // open, so consuming the stash here is safe.
-  const [initialStash] = useState(() => {
-    const stash = getPendingMonitor()
-    if (stash) clearPendingMonitor()
-    return stash
-  })
-  const [phase, setPhase] = useState<Phase>('form')
-  const [name, setName] = useState(initialStash?.name ?? '')
-  const [interval, setInterval] = useState('00:05:00')
-  const intervalMask = useIntervalMask(interval, setInterval)
-  const [grace, setGrace] = useState('3')
-  // defaults + edited: see restrictChannels in ./channels.
-  const [defaults, setDefaults] = useState<Channels>(() => {
-    const base = defaultChannelsForProvider(me.data?.provider)
-    if (initialStash?.channel === 'discord') base.discord = true
-    if (initialStash?.channel === 'slack') base.slack = true
-    if (initialStash?.channel === 'google') base.email = true
-    return base
-  })
-  const [edited, setEdited] = useState<Channels | null>(null)
-  const channels = edited ?? restrictChannels(defaults, available)
-  const [discordChannelId, setDiscordChannelId] = useState<string | null>(null)
-  const [slackWorkspaceId, setSlackWorkspaceId] = useState<string | null>(null)
-  const [slackChannelId, setSlackChannelId] = useState<string | null>(null)
-  const [validationError, setValidationError] = useState<string | undefined>()
-  const [apiKey, setApiKey] = useState('')
-
-  const linkedSet = new Set(
-    (providersQuery.data ?? []).map((p) => p.provider),
+  const form = useMonitorForm(
+    { mode: 'add', signInProvider: me.data?.provider },
+    linkError,
   )
-  const googleLinked = linkedSet.has('google')
-
-  function reset() {
-    setPhase('form')
-    setName('')
-    setInterval('00:05:00')
-    setGrace('3')
-    setDefaults(defaultChannelsForProvider(me.data?.provider))
-    setEdited(null)
-    setDiscordChannelId(null)
-    setSlackWorkspaceId(null)
-    setSlackChannelId(null)
-    setValidationError(undefined)
-    setApiKey('')
-    create.reset()
-  }
+  // The new Monitor's API key, shown only once; null while on the form.
+  const [apiKey, setApiKey] = useState<string | null>(null)
 
   function handleClose() {
-    reset()
+    form.reset()
+    setApiKey(null)
+    create.reset()
     onClose()
   }
-
-  function handleConnectGoogle() {
-    setPendingMonitor({
-      add: true,
-      editId: null,
-      name,
-      channel: 'google',
-    })
-  }
-
-  function handleSubmit() {
-    if (!loaded) return
-    if (!name.trim()) {
-      setValidationError('Service name is required')
-      return
-    }
-    const schedule = validateSchedule(interval, grace)
-    if (!schedule.ok) {
-      setValidationError(schedule.error)
-      return
-    }
-    const { intervalSec, gracePeriod } = schedule
-    setValidationError(undefined)
-
-    const notifyChannels = toNotifyChannels(channels, available)
-
-    create.mutate(
-      {
-        name: name.trim(),
-        interval_sec: intervalSec,
-        grace_period: gracePeriod,
-        notify_channels: notifyChannels,
-        discord_channel_id: notifyChannels.includes('discord') ? discordChannelId : null,
-        slack_workspace_id: notifyChannels.includes('slack') ? slackWorkspaceId : null,
-        slack_channel_id: notifyChannels.includes('slack') ? slackChannelId : null,
-      },
-      {
-        onSuccess: (data) => {
-          setApiKey(data.api_key)
-          setPhase('result')
-        },
-      },
-    )
-  }
-
-  const submitError =
-    validationError ??
-    linkErrorMessage(linkError) ??
-    (create.error instanceof ApiError
-      ? create.error.message
-      : create.error
-        ? 'Failed to create service.'
-        : undefined)
 
   return (
     <Modal
       open={open}
       onClose={handleClose}
-      title={phase === 'form' ? 'Add monitor' : undefined}
+      title={apiKey === null ? 'Add monitor' : undefined}
     >
-      {phase === 'form' ? (
-        <>
-          <Field label="Service Name" htmlFor="srv-name">
-            <TextInput
-              id="srv-name"
-              placeholder="e.g. prod-api"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              required
-            />
-          </Field>
-          <Field
-            label="Heartbeat Interval"
-            htmlFor="srv-interval"
-            hint="Format: HH:MM:SS (minimum 10s)"
-          >
-            <TextInput
-              id="srv-interval"
-              value={interval}
-              onChange={() => {}}
-              {...intervalMask}
-              required
-            />
-          </Field>
-          <Field
-            label="Grace Period (missed intervals)"
-            htmlFor="srv-grace"
-            hint="Number of missed heartbeats before alerting"
-          >
-            <TextInput
-              id="srv-grace"
-              type="number"
-              min={1}
-              max={MAX_GRACE_PERIOD}
-              value={grace}
-              onChange={(e) => setGrace(e.target.value)}
-              required
-            />
-          </Field>
-          <Field label=" ">
-            <ChannelCheckboxes
-              value={channels}
-              onChange={setEdited}
-              idPrefix="srv"
-              available={available}
-            />
-            {channels.email && !googleLinked ? (
-              <div className={pickerStyles.picker}>
-                <div className={pickerStyles.hint}>
-                  Connect your Google account to send email alerts.
-                </div>
-                <a
-                  className={pickerStyles.connect}
-                  href="/auth/google?return_to=monitors"
-                  onClick={handleConnectGoogle}
-                >
-                  <ProviderIcon
-                    provider="google"
-                    className={pickerStyles.connectIcon}
-                  />
-                  Connect Google
-                </a>
-              </div>
-            ) : null}
-            {channels.discord ? (
-              <DiscordPicker
-                channelId={discordChannelId}
-                onChange={setDiscordChannelId}
-                pendingMonitorName={name}
-              />
-            ) : null}
-            {channels.slack ? (
-              <SlackPicker
-                workspaceId={slackWorkspaceId}
-                channelId={slackChannelId}
-                onChange={({ workspaceId, channelId }) => {
-                  setSlackWorkspaceId(workspaceId)
-                  setSlackChannelId(channelId)
-                }}
-                pendingMonitorName={name}
-              />
-            ) : null}
-          </Field>
-          <FormError message={submitError} />
-          <ModalActions>
-            <Button
-              variant="ghost"
-              onClick={handleClose}
-              disabled={create.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              onClick={handleSubmit}
-              disabled={create.isPending || !loaded}
-            >
-              {create.isPending ? 'Creating…' : 'Create'}
-            </Button>
-          </ModalActions>
-        </>
-      ) : (
+      {apiKey !== null ? (
         <div className={styles.result}>
-          <h3 className={styles.heading}>Service &quot;{name.trim()}&quot; created</h3>
+          <h3 className={styles.heading}>Service &quot;{form.name.trim()}&quot; created</h3>
           <div className={styles.label}>API Key</div>
           <CodeBlock value={apiKey} />
           <p className={styles.note}>
@@ -291,6 +54,21 @@ function AddServiceModal({ open, onClose, linkError }: Props) {
             </Button>
           </ModalActions>
         </div>
+      ) : (
+        <MonitorForm
+          form={form}
+          idPrefix="srv"
+          namePlaceholder="e.g. prod-api"
+          isPending={create.isPending}
+          error={create.error}
+          errorFallback="Failed to create service."
+          submitLabel="Create"
+          pendingLabel="Creating…"
+          onSubmit={(body) =>
+            create.mutate(body, { onSuccess: (data) => setApiKey(data.api_key) })
+          }
+          onCancel={handleClose}
+        />
       )}
     </Modal>
   )
