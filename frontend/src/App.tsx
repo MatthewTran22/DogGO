@@ -18,7 +18,6 @@ import { queryKeys } from './api/queryKeys'
 const Login = lazy(() => import('./routes/Login'))
 const Docs = lazy(() => import('./routes/Docs'))
 const Dashboard = lazy(() => import('./routes/Dashboard'))
-const AuthReturn = lazy(() => import('./routes/AuthReturn'))
 const MonitorEvents = lazy(() => import('./routes/MonitorEvents'))
 const Terms = lazy(() => import('./routes/legal/Terms'))
 const Privacy = lazy(() => import('./routes/legal/Privacy'))
@@ -69,7 +68,6 @@ export function AppRoutes() {
           <Route path="/docs/heartbeat-request" element={<DocsRedirect section="heartbeat-request" />} />
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/monitor/:id" element={<MonitorEvents />} />
-          <Route path="/auth/return" element={<AuthReturn />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>
