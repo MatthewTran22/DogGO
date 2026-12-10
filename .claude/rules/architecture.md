@@ -14,7 +14,7 @@
 ## Handler Pattern
 - Handler structs hold interface dependencies (e.g., `Querier`, `HeartbeatQuerier`, `DiscordQuerier`) — enables unit testing with mocks, no database or third-party mock library needed. Same pattern in workers: `AlertQuerier`, `StaleQuerier`, `Notifier` interfaces in alertworker/stalechecker.
 - Tests inject `auth.SessionUser` via `auth.ContextWithUser` and set path params via `r.SetPathValue()`.
-- `TxBeginner` interface (satisfied by `*pgxpool.Pool`) for transactional operations. When `Pool` is nil (unit tests), falls back to non-transactional mode.
+- **Transaction seam (`handlers/tx.go`):** `TxRunner[Q]` runs a unit of work atomically and hands it the handler's own querier interface `Q`. Production wires `NewPgTx(pool, bind)` (begin, run on a tx-bound `*sqlc.Queries`, commit; rollback on error or panic); handler unit tests use a pass-through `recordingTx` that runs the work on the mock querier and records commit vs rollback. Handlers always go through the seam (`ServerHandler.Create`, `ProviderHandler.Unlink`, `HeartbeatHandler` service messages; `pgUserStore.CreateUserTx` uses `PgTx` with `Q = *sqlc.Queries`) — there is no nil-pool fallback.
 
 ## User & Account Linking
 - `callbackHandler` branches on session state: existing session = account-linking flow; no session = login/signup.
@@ -58,7 +58,7 @@
 ## Service-Reported Messages (optional heartbeat body)
 - `POST /api/heartbeat` accepts an **optional** JSON body, `handlers.ServiceMonitorMSG` — `{"message": "...", "status": "..."}`. It lets a service report a problem inside itself (DB pool exhausted, upstream quota) while still pinging successfully.
 - **Both fields optional and independent:** either one non-empty triggers; neither does nothing. The predicate is `ServiceMonitorMSG.reported()` — a bare `!= ""` check with no trimming, so whitespace counts as reported.
-- **One transaction:** the `custom` event insert and `custom` alert enqueue run in a single transaction (`recordServiceMessage`, via `HeartbeatHandler.Pool`) — both commit or neither does. Still best-effort relative to the heartbeat: a failure is logged and counted (both failure metrics) but never rolls back the heartbeat or fails the response. Nil `Pool` (unit tests) runs the two writes sequentially without a transaction.
+- **One transaction:** the `custom` event insert and `custom` alert enqueue run in a single transaction (`recordServiceMessage`, via `HeartbeatHandler.Tx`) — both commit or neither does. Still best-effort relative to the heartbeat: a failure is logged and counted (both failure metrics) but never rolls back the heartbeat or fails the response.
 - **Fires independently of the transition switch**, `active`→`active` included — that is precisely the case a still-healthy monitor needs to report through. Additive: a heartbeat that both transitions *and* reports writes two event rows and enqueues two alerts.
 - **Content is never validated.** `status` is free text in the service's own vocabulary, deliberately not an enum — only the `event_type`/`alert_type` columns are CHECK-constrained, to the single canonical value `custom`. This keeps arbitrary user strings out of the constrained columns while still displaying them.
 - **Size:** each field truncated (never rejected) at 2000 bytes on a rune boundary via `truncateUTF8`; the body reader is capped at the shared `maxBodySize` (1 MB), which does reject. An absent body is not an error — `io.EOF` from the decoder means "nothing reported", so the decoder must not treat it as malformed.

@@ -26,26 +26,6 @@ import (
 // discordSnowflakeRe matches a valid Discord snowflake ID (17-21 digits).
 var discordSnowflakeRe = regexp.MustCompile(`^\d{17,21}$`)
 
-// TxBeginner abstracts transaction creation. *pgxpool.Pool satisfies this.
-type TxBeginner interface {
-	Begin(ctx context.Context) (pgx.Tx, error)
-}
-
-// WithTx runs fn with a transaction-bound *sqlc.Queries and commits only if fn
-// returns nil; any error rolls back and is returned unchanged.
-func WithTx(ctx context.Context, db TxBeginner, fn func(*sqlc.Queries) error) error {
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := fn(sqlc.New(tx)); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 // Querier defines the database methods used by ServerHandler.
 // *sqlc.Queries satisfies this interface.
 type Querier interface {
@@ -63,8 +43,8 @@ type Querier interface {
 // ServerHandler holds dependencies for server management endpoints.
 type ServerHandler struct {
 	Queries  Querier
-	Pool     TxBeginner      // nil-safe: if nil, Create runs without a transaction (tests).
-	Features map[string]bool // alert channels that are on
+	Tx       TxRunner[Querier] // runs Create's limit check and insert atomically
+	Features map[string]bool   // alert channels that are on
 }
 
 // monitorResponse is the public representation of a monitor.
@@ -342,17 +322,7 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var (
-		monitor  sqlc.MonitorsLive
-		limitHit bool
-		err      error
-	)
-	if h.Pool != nil {
-		monitor, limitHit, err = h.createInTx(r.Context(), uid, req)
-	} else {
-		monitor, limitHit, err = h.createMonitor(r.Context(), h.Queries, uid, req)
-	}
-
+	monitor, limitHit, err := h.createInTx(r.Context(), uid, req)
 	if err != nil {
 		log.Printf("failed to create monitor: %v", err)
 		http.Error(w, "failed to create monitor", http.StatusInternalServerError)
@@ -374,7 +344,7 @@ func (h *ServerHandler) Create(w http.ResponseWriter, r *http.Request) {
 func (h *ServerHandler) createInTx(ctx context.Context, uid uuid.UUID, req serverRequest) (sqlc.MonitorsLive, bool, error) {
 	var monitor sqlc.MonitorsLive
 	var limitHit bool
-	err := WithTx(ctx, h.Pool, func(q *sqlc.Queries) error {
+	err := h.Tx.RunInTx(ctx, func(q Querier) error {
 		var err error
 		monitor, limitHit, err = h.createMonitor(ctx, q, uid, req)
 		if err == nil && limitHit {
@@ -394,8 +364,8 @@ func (h *ServerHandler) createInTx(ctx context.Context, uid uuid.UUID, req serve
 // errLimitHit rolls back createInTx when the user is at their monitor limit.
 var errLimitHit = errors.New("monitor limit reached")
 
-// createMonitor checks the monitor limit and inserts a new monitor.
-// It works with any Querier (real *sqlc.Queries or a mock).
+// createMonitor checks the monitor limit and inserts a new monitor on q, the
+// transaction-bound querier createInTx hands it.
 func (h *ServerHandler) createMonitor(ctx context.Context, q Querier, uid uuid.UUID, req serverRequest) (sqlc.MonitorsLive, bool, error) {
 	// Lock the user row in its own statement first, so the count below sees any
 	// monitor a concurrent create committed while we waited (see LockUser).

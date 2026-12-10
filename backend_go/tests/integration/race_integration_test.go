@@ -81,8 +81,15 @@ func newRaceEnv(t *testing.T) *raceEnv {
 	// The real handlers, wired with the real pool as main() does. Requests are
 	// signed in as the test user by injecting the session user, the same value
 	// auth.RequireUser puts in the context.
-	servers := &handlers.ServerHandler{Queries: q, Pool: pool, Features: features.AlertChannels}
-	providers := &handlers.ProviderHandler{Queries: q, Pool: pool}
+	servers := &handlers.ServerHandler{
+		Queries:  q,
+		Tx:       handlers.NewPgTx(pool, func(q *sqlc.Queries) handlers.Querier { return q }),
+		Features: features.AlertChannels,
+	}
+	providers := &handlers.ProviderHandler{
+		Queries: q,
+		Tx:      handlers.NewPgTx(pool, func(q *sqlc.Queries) handlers.ProviderQuerier { return q }),
+	}
 	signedIn := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			ctx := auth.ContextWithUser(r.Context(), auth.SessionUser{UserID: user.ID.String()})
