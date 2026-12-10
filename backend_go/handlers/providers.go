@@ -42,9 +42,20 @@ type ProviderQuerier interface {
 // ProviderHandler holds dependencies for account provider management endpoints.
 type ProviderHandler struct {
 	Queries ProviderQuerier
-	Pool    TxBeginner      // nil-safe: if nil, unlink runs without a transaction (tests).
-	Discord *DiscordHandler // nil-safe: if nil, no Discord cache to invalidate.
-	BgTasks *sync.WaitGroup // nil-safe: if nil, skip tracking (tests).
+	Tx      TxRunner[ProviderQuerier] // runs Unlink's lock and guarded delete atomically
+	Discord *DiscordHandler           // nil-safe: if nil, no Discord cache to invalidate.
+	BgTasks *sync.WaitGroup           // nil-safe: if nil, skip tracking (tests).
+}
+
+// NewProviderHandler wires a ProviderHandler to db, running Unlink's
+// transaction on it too. discord and bgTasks may be nil (see ProviderHandler).
+func NewProviderHandler(db TxDB, discord *DiscordHandler, bgTasks *sync.WaitGroup) *ProviderHandler {
+	return &ProviderHandler{
+		Queries: sqlc.New(db),
+		Tx:      NewPgTx(db, func(q *sqlc.Queries) ProviderQuerier { return q }),
+		Discord: discord,
+		BgTasks: bgTasks,
+	}
 }
 
 // validProviders is the set of OAuth providers the system supports.
@@ -293,11 +304,8 @@ func (h *ProviderHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) 
 // transaction, so two concurrent unlinks cannot both pass the last-provider
 // guard and leave the user with no way to sign in.
 func (h *ProviderHandler) unlink(ctx context.Context, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
-	if h.Pool == nil {
-		return lockedUnlink(ctx, h.Queries, arg)
-	}
 	var result pgconn.CommandTag
-	err := WithTx(ctx, h.Pool, func(q *sqlc.Queries) error {
+	err := h.Tx.RunInTx(ctx, func(q ProviderQuerier) error {
 		var err error
 		result, err = lockedUnlink(ctx, q, arg)
 		return err

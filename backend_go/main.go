@@ -218,10 +218,10 @@ func newMux(d appDeps) *http.ServeMux {
 	mux.HandleFunc("GET /api/config", configHandler(d))
 
 	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
-	hb := &handlers.HeartbeatHandler{Queries: queries, Pool: d.pool}
+	hb := handlers.NewHeartbeatHandler(d.pool)
 	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
 
-	servers := &handlers.ServerHandler{Queries: queries, Pool: d.pool, Features: d.feats}
+	servers := handlers.NewServerHandler(d.pool, d.feats)
 	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
 	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
 	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
@@ -248,7 +248,7 @@ func newMux(d appDeps) *http.ServeMux {
 		ClientID:     d.discordOAuth.ClientID,
 		ClientSecret: d.discordOAuth.ClientSecret,
 	}
-	providers := &handlers.ProviderHandler{Queries: queries, Pool: d.pool, Discord: discord, BgTasks: d.bgTasks}
+	providers := handlers.NewProviderHandler(d.pool, discord, d.bgTasks)
 	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
 	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
 	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))

@@ -72,7 +72,16 @@ type HeartbeatQuerier interface {
 // HeartbeatHandler holds dependencies for the heartbeat endpoint.
 type HeartbeatHandler struct {
 	Queries HeartbeatQuerier
-	Pool    TxBeginner // nil-safe: if nil, service-message writes run without a transaction (tests).
+	Tx      TxRunner[HeartbeatQuerier] // writes a service message's event and alert atomically
+}
+
+// NewHeartbeatHandler wires a HeartbeatHandler to db, running the
+// service-message transaction on it too.
+func NewHeartbeatHandler(db TxDB) *HeartbeatHandler {
+	return &HeartbeatHandler{
+		Queries: sqlc.New(db),
+		Tx:      NewPgTx(db, func(q *sqlc.Queries) HeartbeatQuerier { return q }),
+	}
 }
 
 // Ping records a heartbeat for the monitor identified by the API key in the
@@ -201,12 +210,9 @@ func (h *HeartbeatHandler) recordServiceMessage(monitorID uuid.UUID, svcMsg Serv
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	var err error
-	if h.Pool != nil {
-		err = h.recordServiceMessageInTx(ctx, monitorID, svcMsg)
-	} else {
-		err = writeServiceMessage(ctx, h.Queries, monitorID, svcMsg)
-	}
+	err := h.Tx.RunInTx(ctx, func(q HeartbeatQuerier) error {
+		return writeServiceMessage(ctx, q, monitorID, svcMsg)
+	})
 	if err != nil {
 		log.Printf("ERROR heartbeat: failed to record %s event and alert for monitor %s — both rolled back: %v", sqlc.MonitorEventCustom, monitorID, err)
 		metrics.MonitorEventInsertFailedTotal.WithLabelValues(sqlc.MonitorEventCustom).Inc()
@@ -214,14 +220,8 @@ func (h *HeartbeatHandler) recordServiceMessage(monitorID uuid.UUID, svcMsg Serv
 	}
 }
 
-func (h *HeartbeatHandler) recordServiceMessageInTx(ctx context.Context, monitorID uuid.UUID, svcMsg ServiceMonitorMSG) error {
-	return WithTx(ctx, h.Pool, func(q *sqlc.Queries) error {
-		return writeServiceMessage(ctx, q, monitorID, svcMsg)
-	})
-}
-
 // writeServiceMessage inserts the 'custom' event and enqueues the 'custom'
-// alert on q, which is either a transaction-bound *sqlc.Queries or a mock.
+// alert on q, the transaction-bound querier from h.Tx.
 func writeServiceMessage(ctx context.Context, q HeartbeatQuerier, monitorID uuid.UUID, svcMsg ServiceMonitorMSG) error {
 	msg, status := nullableText(svcMsg.Message), nullableText(svcMsg.Status)
 	if err := q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{
