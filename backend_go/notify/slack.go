@@ -116,7 +116,7 @@ func slackError(errField string) error {
 
 // ── SlackAlerter ────────────────────────────────────────────────────────────
 
-// SlackAlerter sends alert notifications via the Slack Bot API.
+// SlackAlerter is the Slack Adapter: it sends alerts via the Slack Bot API.
 // Bot tokens are per-workspace and passed encrypted per-call.
 type SlackAlerter struct {
 	*SlackHTTP
@@ -144,35 +144,41 @@ const (
 // plain visible text. Down and recovery alerts keep their own <!channel>.
 var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-func slackAlertMessage(template, monitorName string) string {
+func slackAlertMessage(template string, ac AlertContext) string {
 	return fmt.Sprintf(template,
-		monitorName,
-		monitorName,
-		time.Now().UTC().Format("Mon, Jan 2 2006 at 3:04 PM UTC"),
+		ac.MonitorName,
+		ac.MonitorName,
+		formatAlertTime(ac.OccurredAt),
 	)
 }
 
-// SendDownAlert sends a down alert to the specified Slack channel.
-// The encryptedBotToken is decrypted before use.
-func (a *SlackAlerter) SendDownAlert(ctx context.Context, monitorName, channelID, encryptedBotToken string) error {
-	return a.send(ctx, channelID, encryptedBotToken, slackAlertMessage(slackDownTemplate, monitorName))
+// slackTemplates renders each alert kind for Slack. Only the down alert
+// carries <!channel>. A custom alert is a warning, not an outage (heartbeats
+// are still arriving); its monitor name, status and message pass through
+// slackEscaper so they cannot ping or link, and its :warning: header is
+// Slack-specific, the body underneath is shared via customAlertBody.
+var slackTemplates = byKind[func(ac AlertContext) string]{
+	func(ac AlertContext) string { return slackAlertMessage(slackDownTemplate, ac) },     // down
+	func(ac AlertContext) string { return slackAlertMessage(slackRecoveryTemplate, ac) }, // recovery
+	func(ac AlertContext) string { // custom
+		name, status, message := slackEscaper.Replace(ac.MonitorName), slackEscaper.Replace(ac.ServiceStatus), slackEscaper.Replace(ac.ServiceMessage)
+		header := fmt.Sprintf(":warning: *dogGO Notice: %s reported an issue*\n\n", name)
+		return header + customAlertBody(name, status, message, ac.OccurredAt, "\n\n")
+	},
+	func(ac AlertContext) string { return gapMessage(ac.MonitorName) }, // monitoring gap
 }
 
-// SendRecoveryAlert sends a recovery alert to the specified Slack channel.
-func (a *SlackAlerter) SendRecoveryAlert(ctx context.Context, monitorName, channelID, encryptedBotToken string) error {
-	return a.send(ctx, channelID, encryptedBotToken, slackAlertMessage(slackRecoveryTemplate, monitorName))
-}
+// Channel returns ChannelSlack.
+func (a *SlackAlerter) Channel() string { return ChannelSlack }
 
-// SendCustomAlert sends a service-reported status/message to the specified
-// Slack channel. Either status or message may be empty, but not both.
-// Heartbeats are still arriving, so this is a warning, not an outage. The header
-// (:warning: + italic markdown) is Slack-specific; the body underneath is
-// shared with Discord/SMTP via customAlertBody.
-func (a *SlackAlerter) SendCustomAlert(ctx context.Context, monitorName, channelID, encryptedBotToken, status, message string) error {
-	monitorName, status, message = slackEscaper.Replace(monitorName), slackEscaper.Replace(status), slackEscaper.Replace(message)
-	header := fmt.Sprintf(":warning: *dogGO Notice: %s reported an issue*\n\n", monitorName)
-	text := header + customAlertBody(monitorName, status, message, "\n\n")
-	return a.send(ctx, channelID, encryptedBotToken, text)
+// Deliver posts a kind alert to ac.SlackChannelID using the workspace's
+// encrypted bot token (ac.SlackBotToken), which is decrypted before use.
+func (a *SlackAlerter) Deliver(ctx context.Context, kind string, ac AlertContext) error {
+	render, err := slackTemplates.get(kind)
+	if err != nil {
+		return err
+	}
+	return a.send(ctx, ac.SlackChannelID, ac.SlackBotToken, render(ac))
 }
 
 func (a *SlackAlerter) send(ctx context.Context, channelID, encryptedBotToken, text string) error {

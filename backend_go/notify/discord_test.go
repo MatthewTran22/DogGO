@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchemgo/auth"
+
+	"watchemgo/db/sqlc"
 )
 
 func TestNewDiscordAlerter(t *testing.T) {
@@ -22,14 +24,12 @@ func TestNewDiscordAlerter(t *testing.T) {
 	assert.NotNil(t, a.client)
 }
 
-func TestDiscordAlerter_ImplementsInterface(t *testing.T) {
-	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
-	// Verify the methods exist and are callable.
-	assert.NotNil(t, a.SendDownAlert)
-	assert.NotNil(t, a.SendRecoveryAlert)
+func TestDiscordAlerter_IsAdapter(t *testing.T) {
+	var a Adapter = NewDiscordAlerter(NewDiscordHTTP("test-token"))
+	assert.Equal(t, ChannelDiscord, a.Channel())
 }
 
-func TestDiscordAlerter_SendDownAlert_DM(t *testing.T) {
+func TestDiscordAlerter_DeliverDown_DM(t *testing.T) {
 	var dmCreateBody map[string]string
 	var messageBody map[string]any
 	var dmChannelPath, messagePath string
@@ -58,7 +58,7 @@ func TestDiscordAlerter_SendDownAlert_DM(t *testing.T) {
 
 	a := newTestDiscordAlerter(server.URL)
 
-	err := a.SendDownAlert(context.Background(), "prod-api", "user-123", "")
+	err := a.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", DiscordUserID: "user-123"})
 	require.NoError(t, err)
 
 	assert.Equal(t, "/users/@me/channels", dmChannelPath)
@@ -68,7 +68,7 @@ func TestDiscordAlerter_SendDownAlert_DM(t *testing.T) {
 	assert.NotContains(t, messageBody["content"], "@here", "DM messages should not contain @here")
 }
 
-func TestDiscordAlerter_SendDownAlert_Channel(t *testing.T) {
+func TestDiscordAlerter_DeliverDown_Channel(t *testing.T) {
 	var messagePath string
 	var messageBody map[string]any
 
@@ -82,7 +82,7 @@ func TestDiscordAlerter_SendDownAlert_Channel(t *testing.T) {
 
 	a := newTestDiscordAlerter(server.URL)
 
-	err := a.SendDownAlert(context.Background(), "prod-api", "", "555666777888")
+	err := a.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", DiscordChannelID: "555666777888"})
 	require.NoError(t, err)
 
 	assert.Equal(t, "/channels/555666777888/messages", messagePath)
@@ -90,7 +90,7 @@ func TestDiscordAlerter_SendDownAlert_Channel(t *testing.T) {
 	assert.Contains(t, messageBody["content"], "@here", "channel messages should contain @here")
 }
 
-func TestDiscordAlerter_SendRecoveryAlert_DM(t *testing.T) {
+func TestDiscordAlerter_DeliverRecovery_DM(t *testing.T) {
 	var messageBody map[string]any
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -107,15 +107,15 @@ func TestDiscordAlerter_SendRecoveryAlert_DM(t *testing.T) {
 
 	a := newTestDiscordAlerter(server.URL)
 
-	err := a.SendRecoveryAlert(context.Background(), "prod-api", "user-123", "")
+	err := a.Deliver(context.Background(), sqlc.AlertTypeRecovery, AlertContext{MonitorName: "prod-api", DiscordUserID: "user-123"})
 	require.NoError(t, err)
 	assert.Contains(t, messageBody["content"], "prod-api is back online")
 }
 
-func TestDiscordAlerter_SendDownAlert_NoUserIDOrChannelID(t *testing.T) {
+func TestDiscordAlerter_DeliverDown_NoUserIDOrChannelID(t *testing.T) {
 	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
 
-	err := a.SendDownAlert(context.Background(), "prod-api", "", "")
+	err := a.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "no channel ID set and user has not linked Discord")
 }
@@ -126,7 +126,7 @@ func TestDiscordAlerter_CancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := a.SendDownAlert(ctx, "prod-api", "user-123", "")
+	err := a.Deliver(ctx, sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", DiscordUserID: "user-123"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "context cancelled")
 }
@@ -140,7 +140,7 @@ func TestDiscordAlerter_DMCreateFails(t *testing.T) {
 
 	a := newTestDiscordAlerter(server.URL)
 
-	err := a.SendDownAlert(context.Background(), "prod-api", "user-123", "")
+	err := a.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", DiscordUserID: "user-123"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "discord API error (status 403)")
 }
@@ -154,7 +154,7 @@ func TestDiscordAlerter_SendMessageFails(t *testing.T) {
 
 	a := newTestDiscordAlerter(server.URL)
 
-	err := a.SendDownAlert(context.Background(), "prod-api", "", "555666777888")
+	err := a.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", DiscordChannelID: "555666777888"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "discord API error (status 429)")
 }
@@ -177,7 +177,7 @@ func TestDiscordAlerter_ChannelPreferredOverDM(t *testing.T) {
 
 	a := newTestDiscordAlerter(server.URL)
 
-	err := a.SendDownAlert(context.Background(), "prod-api", "user-123", "555666777888")
+	err := a.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", DiscordUserID: "user-123", DiscordChannelID: "555666777888"})
 	require.NoError(t, err)
 
 	assert.False(t, dmCreateCalled, "DM channel creation should be skipped when channelID is provided")
@@ -536,7 +536,7 @@ func TestValidSnowflake(t *testing.T) {
 
 func TestDiscordAlerter_SendMessage_InvalidChannelID(t *testing.T) {
 	a := NewDiscordAlerter(NewDiscordHTTP("test-token"))
-	err := a.SendDownAlert(context.Background(), "prod-api", "", "../../admin")
+	err := a.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", DiscordChannelID: "../../admin"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid channel ID")
 }
@@ -634,10 +634,18 @@ func TestDiscordAlerter_DownAndRecoveryKeepOwnChannelPing(t *testing.T) {
 		wantHere  bool
 		wantParse []any
 	}{
-		{"channel down", func(a *DiscordAlerter) error { return a.SendDownAlert(ctx, "prod-api", "", "555666777888") }, true, []any{"everyone"}},
-		{"channel recovery", func(a *DiscordAlerter) error { return a.SendRecoveryAlert(ctx, "prod-api", "", "555666777888") }, true, []any{"everyone"}},
-		{"DM down", func(a *DiscordAlerter) error { return a.SendDownAlert(ctx, "prod-api", "user-123", "") }, false, []any{}},
-		{"DM recovery", func(a *DiscordAlerter) error { return a.SendRecoveryAlert(ctx, "prod-api", "user-123", "") }, false, []any{}},
+		{"channel down", func(a *DiscordAlerter) error {
+			return a.Deliver(ctx, sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", DiscordChannelID: "555666777888"})
+		}, true, []any{"everyone"}},
+		{"channel recovery", func(a *DiscordAlerter) error {
+			return a.Deliver(ctx, sqlc.AlertTypeRecovery, AlertContext{MonitorName: "prod-api", DiscordChannelID: "555666777888"})
+		}, true, []any{"everyone"}},
+		{"DM down", func(a *DiscordAlerter) error {
+			return a.Deliver(ctx, sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", DiscordUserID: "user-123"})
+		}, false, []any{}},
+		{"DM recovery", func(a *DiscordAlerter) error {
+			return a.Deliver(ctx, sqlc.AlertTypeRecovery, AlertContext{MonitorName: "prod-api", DiscordUserID: "user-123"})
+		}, false, []any{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -657,19 +665,19 @@ func TestDiscordAlerter_CustomAlertCannotPing(t *testing.T) {
 		send func(a *DiscordAlerter) error
 	}{
 		{"channel, clean text", func(a *DiscordAlerter) error {
-			return a.SendCustomAlert(ctx, "prod-api", "987654321", "555666777888", "degraded", "pool low")
+			return a.Deliver(ctx, sqlc.AlertTypeCustom, AlertContext{MonitorName: "prod-api", DiscordUserID: "987654321", DiscordChannelID: "555666777888", ServiceStatus: "degraded", ServiceMessage: "pool low"})
 		}},
 		{"channel, injected status", func(a *DiscordAlerter) error {
-			return a.SendCustomAlert(ctx, "prod-api", "987654321", "555666777888", injected, "")
+			return a.Deliver(ctx, sqlc.AlertTypeCustom, AlertContext{MonitorName: "prod-api", DiscordUserID: "987654321", DiscordChannelID: "555666777888", ServiceStatus: injected})
 		}},
 		{"channel, injected message", func(a *DiscordAlerter) error {
-			return a.SendCustomAlert(ctx, "prod-api", "987654321", "555666777888", "", injected)
+			return a.Deliver(ctx, sqlc.AlertTypeCustom, AlertContext{MonitorName: "prod-api", DiscordUserID: "987654321", DiscordChannelID: "555666777888", ServiceMessage: injected})
 		}},
 		{"channel, injected monitor name", func(a *DiscordAlerter) error {
-			return a.SendCustomAlert(ctx, injected, "987654321", "555666777888", "degraded", "pool low")
+			return a.Deliver(ctx, sqlc.AlertTypeCustom, AlertContext{MonitorName: injected, DiscordUserID: "987654321", DiscordChannelID: "555666777888", ServiceStatus: "degraded", ServiceMessage: "pool low"})
 		}},
 		{"DM, injected message", func(a *DiscordAlerter) error {
-			return a.SendCustomAlert(ctx, "prod-api", "987654321", "", "", injected)
+			return a.Deliver(ctx, sqlc.AlertTypeCustom, AlertContext{MonitorName: "prod-api", DiscordUserID: "987654321", ServiceMessage: injected})
 		}},
 	}
 	for _, tt := range tests {

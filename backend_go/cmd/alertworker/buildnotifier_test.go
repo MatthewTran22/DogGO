@@ -58,7 +58,6 @@ var skippedChannelRE = regexp.MustCompile(`notify: (\w+) down alert already sent
 // configuredChannels reports which channel alerters svc holds, in order,
 // without any network I/O: every channel is marked completed, so dispatch
 // logs a "skipping" line per configured alerter and sends nothing.
-// MOCK_MODE must be off when this runs (mock dispatch bypasses alerters).
 func configuredChannels(t *testing.T, svc *notify.NotificationService) []string {
 	t.Helper()
 	require.NotNil(t, svc)
@@ -150,7 +149,7 @@ func TestBuildNotifier_Channels(t *testing.T) {
 	}
 }
 
-func TestBuildNotifier_MockModeConfiguresNoRealChannels(t *testing.T) {
+func TestBuildNotifier_MockModeInstallsLogAdapters(t *testing.T) {
 	clearNotifierEnv(t)
 	setFullSMTP(t)
 	t.Setenv("DISCORD_BOT_TOKEN", "bot-token")
@@ -163,17 +162,25 @@ func TestBuildNotifier_MockModeConfiguresNoRealChannels(t *testing.T) {
 	assert.Contains(t, built, "MOCK MODE: alerts are logged locally")
 	assert.NotContains(t, built, "alerter configured")
 
-	// In mock mode dispatch logs and reports every enabled channel as sent.
+	// Every channel has an adapter, and dispatch logs and reports each enabled
+	// channel as sent.
+	assert.Equal(t, []string{"email", "discord", "slack"}, configuredChannels(t, svc))
+	buf = captureLogOutput(t)
 	succeeded, err := svc.Send(context.Background(), sqlc.AlertTypeDown, notify.AlertContext{
 		MonitorName: "m", NotifyEmail: true, NotifySlack: true,
 	}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"email", "slack"}, succeeded)
+	assert.Contains(t, buf.String(), `MOCK ALERT channel=email type=down monitor="m" status="" message="" (no external delivery)`)
+	assert.Contains(t, buf.String(), `MOCK ALERT channel=slack type=down monitor="m" status="" message="" (no external delivery)`)
 
-	// With mock mode turned off, the service built in mock mode holds no
-	// real alerters, despite every provider being configured.
-	t.Setenv("MOCK_MODE", "")
-	assert.Equal(t, []string{}, configuredChannels(t, svc))
+	// They are log adapters, not the configured providers: an alert with no
+	// address, Discord target or Slack token would fail every real adapter.
+	succeeded, err = svc.Send(context.Background(), sqlc.AlertTypeCustom, notify.AlertContext{
+		MonitorName: "m", NotifyEmail: true, NotifyDiscord: true, NotifySlack: true,
+	}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"email", "discord", "slack"}, succeeded)
 }
 
 const buildNotifierSubprocessEnv = "ALERTWORKER_BUILD_NOTIFIER_SUBPROCESS"

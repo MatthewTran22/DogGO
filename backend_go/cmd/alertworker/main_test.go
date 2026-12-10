@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -231,18 +232,91 @@ func TestDispatchAlert_GetUserNotificationInfoFailure(t *testing.T) {
 	assert.Equal(t, alert.ID, q.retryAlertCalls[0].ID)
 }
 
+// recordingAdapter is a notify.Adapter that records what it delivers. The
+// first failures attempts return an error.
+type recordingAdapter struct {
+	channel  string
+	failures int
+	kinds    []string
+	contexts []notify.AlertContext
+}
+
+func (r *recordingAdapter) Channel() string { return r.channel }
+
+func (r *recordingAdapter) Deliver(_ context.Context, kind string, ac notify.AlertContext) error {
+	r.kinds = append(r.kinds, kind)
+	r.contexts = append(r.contexts, ac)
+	if len(r.kinds) <= r.failures {
+		return errors.New("smtp: temporary failure")
+	}
+	return nil
+}
+
+// An unknown alert type is rejected by the real NotificationService before
+// any adapter runs, and then takes the normal retry/archive path.
 func TestDispatchAlert_UnknownAlertType(t *testing.T) {
+	email := &recordingAdapter{channel: notify.ChannelEmail}
+	svc := notify.NewNotificationService(allChannels, email)
+	for _, tc := range []struct {
+		name       string
+		retryCount int32
+		archived   bool
+	}{
+		{"retries left", 0, false},
+		{"last attempt archives", 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newMockAlertQuerier()
+			alert := makeAlert("invalid_type", tc.retryCount, 3)
+
+			dispatchAlert(context.Background(), q, svc, alert)
+
+			assert.Empty(t, email.kinds, "nothing is sent for an unknown type")
+			assert.Empty(t, q.completeAlertCalls, "should not complete unknown type")
+			assert.Empty(t, q.updateChannelsCompletedCalls)
+			if tc.archived {
+				require.Len(t, q.failAlertFinalCalls, 1)
+				assert.Contains(t, q.failAlertFinalCalls[0].ErrorDetail.String, `unknown alert type "invalid_type"`)
+			} else {
+				require.Len(t, q.retryAlertCalls, 1)
+				assert.Contains(t, q.retryAlertCalls[0].ErrorDetail.String, `unknown alert type "invalid_type"`)
+			}
+		})
+	}
+}
+
+// A retried alert is rendered with the time it was raised (the row's
+// created_at), not the time of the attempt.
+func TestDispatchAlert_RetryKeepsOriginalAlertTime(t *testing.T) {
+	email := &recordingAdapter{channel: notify.ChannelEmail, failures: 1}
+	svc := notify.NewNotificationService(allChannels, email)
 	q := newMockAlertQuerier()
-	n := newMockNotifier()
-	alert := makeAlert("invalid_type", 0, 3)
+	alert := makeAlert(sqlc.AlertTypeDown, 0, 3)
+	alert.CreatedAt = time.Now().Add(-3 * time.Hour).Truncate(time.Second)
 
-	dispatchAlert(context.Background(), q, n, alert)
+	dispatchAlert(context.Background(), q, svc, alert)
+	require.Len(t, q.retryAlertCalls, 1, "first attempt fails and is retried")
 
-	assert.Equal(t, 0, n.calls[sqlc.AlertTypeDown])
-	assert.Equal(t, 0, n.calls[sqlc.AlertTypeRecovery])
-	assert.Empty(t, q.completeAlertCalls, "should not complete unknown type")
-	// With retryCount=0, maxRetries=3: should retry
-	require.Len(t, q.retryAlertCalls, 1)
+	alert.RetryCount++
+	dispatchAlert(context.Background(), q, svc, alert)
+	assert.Equal(t, []uuid.UUID{alert.ID}, q.completeAlertCalls)
+
+	require.Len(t, email.contexts, 2)
+	for _, ac := range email.contexts {
+		assert.True(t, ac.OccurredAt.Equal(alert.CreatedAt), "rendered time is the alert's created_at")
+	}
+}
+
+// A known type reaches the adapter through the same real service.
+func TestDispatchAlert_RealServiceDeliversKnownType(t *testing.T) {
+	email := &recordingAdapter{channel: notify.ChannelEmail}
+	q := newMockAlertQuerier()
+	alert := makeAlert(sqlc.AlertTypeDown, 0, 3)
+
+	dispatchAlert(context.Background(), q, notify.NewNotificationService(allChannels, email), alert)
+
+	assert.Equal(t, []string{sqlc.AlertTypeDown}, email.kinds)
+	assert.Equal(t, []uuid.UUID{alert.ID}, q.completeAlertCalls)
 }
 
 func TestDispatchAlert_PartialFailure_MergesExistingChannels(t *testing.T) {
@@ -679,6 +753,7 @@ func TestAlertContext(t *testing.T) {
 			SlackBotToken:    pgtype.Text{String: "encrypted-token", Valid: true},
 		}
 		alert := makeCustomAlert("pool exhausted", "degraded")
+		alert.CreatedAt = time.Date(2026, time.March, 4, 13, 5, 0, 0, time.UTC)
 
 		assert.Equal(t, notify.AlertContext{
 			MonitorName:      "prod-api",
@@ -692,6 +767,7 @@ func TestAlertContext(t *testing.T) {
 			SlackBotToken:    "encrypted-token",
 			ServiceMessage:   "pool exhausted",
 			ServiceStatus:    "degraded",
+			OccurredAt:       alert.CreatedAt,
 		}, alertContext(info, alert))
 	})
 

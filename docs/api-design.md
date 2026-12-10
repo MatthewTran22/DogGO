@@ -450,15 +450,16 @@ backend_go/
 │   │   └── slack_installations.sql  # Slack workspace queries
 │   └── sqlc/                # Generated query code (models, queries)
 ├── notify/
-│   ├── notify.go            # Alerter interface (SMTP: down, recovery, custom, monitoring-gap)
-│   ├── smtp.go              # SMTPAlerter — sends email alerts via net/smtp with PlainAuth
+│   ├── notify.go            # Adapter interface (one per channel), byKind (the one list of alert kinds), shared alert text
+│   ├── smtp.go              # SMTPAlerter — email Adapter via net/smtp with PlainAuth
 │   ├── smtp_test.go         # SMTP alerter unit tests
 │   ├── discord.go           # DiscordAlerter (DM/channel alerts), DiscordClient (guild/channel listing with cache)
 │   ├── discord_test.go      # Discord alerter + client unit tests
 │   ├── slack.go             # SlackAlerter (channel alerts with per-workspace bot tokens), SlackClient (channel listing)
 │   ├── slack_test.go        # Slack alerter + client unit tests
-│   ├── service.go           # NotificationService — dispatches to email + Discord + Slack (instantiated by alertworker only)
-│   ├── service_test.go      # NotificationService unit tests
+│   ├── service.go           # NotificationService — dispatches to the channel adapters (instantiated by alertworker only); mock-mode LogAdapters
+│   ├── service_test.go      # NotificationService unit tests (fake adapters, mock-mode log adapters)
+│   ├── templates_test.go    # Per-channel template tests (alert time, Subject sanitizing, unknown kinds)
 │   └── testmain_test.go     # TestMain — initializes encrypt for notify tests
 ├── handlers/
 │   ├── servers.go           # Server CRUD + key rotation (ServerHandler struct, Querier interface)
@@ -541,7 +542,7 @@ Consumes the `alert_queue` table and dispatches notifications via `NotificationS
 
 ## Notifications
 
-Alerts are dispatched by `NotificationService` (in `notify/service.go`) to all configured channels. `NotificationService` is instantiated **only** by the `alertworker` process — the main HTTP server and stale checker do not send alerts directly; they enqueue alerts into `alert_queue` for the alertworker to consume. Each channel is independently nil-safe — if the alerter is not configured, that channel is silently skipped. Delivery errors are retried up to `max_retries` times via the alert queue (see Alert Worker above). After exhausting retries, the alert is moved to `alert_history` with status `failed`.
+Alerts are dispatched by `NotificationService` (in `notify/service.go`) to all configured channels. `NotificationService` is instantiated **only** by the `alertworker` process — the main HTTP server and stale checker do not send alerts directly; they enqueue alerts into `alert_queue` for the alertworker to consume. Each channel is one `notify.Adapter` (`Deliver(ctx, kind, ac)`) that owns its templates, mention rules and escaping; a channel with no configured adapter is silently skipped. An unknown alert type returns `notify.ErrUnknownAlertType` before anything is sent. In mock mode every channel gets a log adapter that logs a `MOCK ALERT` line instead of delivering. Templates render the alert's `created_at` (`AlertContext.OccurredAt`) as its "Detected at"/"Recovered at"/"Reported at" time, so retries keep the original time. Delivery errors are retried up to `max_retries` times via the alert queue (see Alert Worker above). After exhausting retries, the alert is moved to `alert_history` with status `failed`.
 
 ### Email (SMTP)
 
@@ -581,7 +582,7 @@ Implemented via `SlackAlerter` using the Slack Bot API. Unlike Discord (single g
 - **Installation flow:** `GET /api/slack/install` redirects to Slack's OAuth v2 authorize page with scopes `chat:write,channels:read,groups:read`. On callback, the authorization code is exchanged for a bot token, encrypted (AES-256-GCM), and stored in `slack_installations` via `UpsertSlackInstallation`. If the user reinstalls the same workspace, the existing entry is upserted. Users can install multiple workspaces.
 - **Workspace listing:** `GET /api/slack/workspaces` returns all installed workspaces for the user. `DELETE /api/slack/workspaces/{workspace_id}` removes a workspace installation.
 - **Channel picker:** `GET /api/slack/channels?workspace_id=T...` loads the encrypted bot token from `slack_installations` for the specified workspace, decrypts it, and calls `conversations.list` to return available channels. Returns 400 if `workspace_id` is missing, 404 if the workspace is not found.
-- **Alert delivery:** `SlackAlerter.SendDownAlert`/`SendRecoveryAlert` receive the encrypted bot token per-call (looked up via `slack_installations` using `monitors.slack_workspace_id`), decrypt it via `encrypt.DecryptNoTTL`, and POST to `chat.postMessage`. Messages use Slack mrkdwn formatting. Slack always returns HTTP 200, so the response body is parsed for `{"ok": false, "error": "..."}`.
+- **Alert delivery:** `SlackAlerter.Deliver` receives the encrypted bot token per-call (`AlertContext.SlackBotToken`, looked up via `slack_installations` using `monitors.slack_workspace_id`), decrypts it via `encrypt.DecryptNoTTL`, and POSTs to `chat.postMessage`. Messages use Slack mrkdwn formatting. Slack always returns HTTP 200, so the response body is parsed for `{"ok": false, "error": "..."}`.
 - **Validation:** Slack channel IDs are validated with regex `^[A-Z0-9]{9,15}$`. Workspace IDs are validated with regex `^[A-Z0-9]{1,20}$`.
 - Only sent if the monitor's `notify_slack` column is `true` (default false).
 - Configured via `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `SLACK_CALLBACK_URL` env vars. If `SLACK_CLIENT_ID` is not set, the `SlackAlerter`, `SlackClient`, and `SlackHandler` are all nil/not created.

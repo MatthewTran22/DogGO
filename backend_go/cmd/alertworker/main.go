@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -63,14 +62,15 @@ func main() {
 	})
 }
 
-// buildNotifier creates a sender for each configured channel; on restricts
-// every alert to the channels turned on.
+// buildNotifier creates an adapter for each configured channel; on restricts
+// every alert to the channels turned on. In mock mode every channel gets a
+// log adapter instead, and no provider configuration is read.
 func buildNotifier(on map[string]bool) *notify.NotificationService {
 	if mockmode.Enabled() {
 		log.Println("MOCK MODE: alerts are logged locally; no external notifications will be sent")
-		return notify.NewNotificationService(on, nil, nil, nil)
+		return notify.NewNotificationService(on, notify.LogAdapters()...)
 	}
-	var smtpAlerter notify.Alerter
+	var adapters []notify.Adapter
 	if host := os.Getenv("SMTP_HOST"); host != "" {
 		smtpPort := os.Getenv("SMTP_PORT")
 		smtpUser := os.Getenv("SMTP_USER")
@@ -92,25 +92,21 @@ func buildNotifier(on map[string]bool) *notify.NotificationService {
 		if len(missing) > 0 {
 			log.Fatalf("SMTP_HOST is set but missing required SMTP vars: %v", missing)
 		}
-		smtpAlerter = notify.NewSMTPAlerter(host, smtpPort, smtpUser, smtpPass, smtpFrom)
+		adapters = append(adapters, notify.NewSMTPAlerter(host, smtpPort, smtpUser, smtpPass, smtpFrom))
 		log.Println("alertworker: SMTP alerter configured")
 	}
 
-	var discordAlerter *notify.DiscordAlerter
 	if token := os.Getenv("DISCORD_BOT_TOKEN"); token != "" {
-		discordHTTP := notify.NewDiscordHTTP(token)
-		discordAlerter = notify.NewDiscordAlerter(discordHTTP)
+		adapters = append(adapters, notify.NewDiscordAlerter(notify.NewDiscordHTTP(token)))
 		log.Println("alertworker: Discord alerter configured")
 	}
 
-	var slackAlerter *notify.SlackAlerter
 	if os.Getenv("SLACK_CLIENT_ID") != "" {
-		slackHTTP := notify.NewSlackHTTP()
-		slackAlerter = notify.NewSlackAlerter(slackHTTP)
+		adapters = append(adapters, notify.NewSlackAlerter(notify.NewSlackHTTP()))
 		log.Println("alertworker: Slack alerter configured")
 	}
 
-	return notify.NewNotificationService(on, smtpAlerter, discordAlerter, slackAlerter)
+	return notify.NewNotificationService(on, adapters...)
 }
 
 func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier, batchSize int32) {
@@ -141,10 +137,11 @@ func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier,
 }
 
 // alertContext builds the channel-agnostic alert input. NULL text columns map
-// to empty strings. Unlike every other field, the service-reported text comes
-// from the alert row rather than the monitor's notification config: it is
-// per-alert data captured from the heartbeat that raised it, and empty for
-// down/recovery, where both columns are NULL.
+// to empty strings. The service-reported text and OccurredAt come from the
+// alert row rather than the monitor's notification config: they are per-alert
+// data. The service text is captured from the heartbeat that raised it (empty
+// for down/recovery, where both columns are NULL); OccurredAt is the row's
+// created_at, so a retried or backlogged alert shows when it happened.
 func alertContext(info sqlc.GetUserNotificationInfoRow, alert sqlc.AlertQueue) notify.AlertContext {
 	return notify.AlertContext{
 		MonitorName:      info.MonitorName,
@@ -158,6 +155,7 @@ func alertContext(info sqlc.GetUserNotificationInfoRow, alert sqlc.AlertQueue) n
 		SlackBotToken:    info.SlackBotToken.String,
 		ServiceMessage:   alert.ServiceMessage.String,
 		ServiceStatus:    alert.ServiceStatus.String,
+		OccurredAt:       alert.CreatedAt,
 	}
 }
 
@@ -178,12 +176,8 @@ func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier,
 	// re-send to them (prevents duplicate notifications on retry).
 	completed := parseChannelsCompleted(alert.ChannelsCompleted)
 
-	if !notify.KnownAlertType(alert.AlertType) {
-		unknownErr := fmt.Errorf("%w %q", notify.ErrUnknownAlertType, alert.AlertType)
-		log.Printf("alertworker: %v for alert %s", unknownErr, alert.ID)
-		failAlert(ctx, queries, alert, unknownErr)
-		return
-	}
+	// An unknown alert type fails here with notify.ErrUnknownAlertType before
+	// any channel is sent, and takes the normal retry/archive path below.
 	succeeded, dispatchErr := notifier.Send(ctx, alert.AlertType, ac, completed)
 
 	if dispatchErr != nil {
