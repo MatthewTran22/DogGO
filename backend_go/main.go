@@ -218,17 +218,10 @@ func newMux(d appDeps) *http.ServeMux {
 	mux.HandleFunc("GET /api/config", configHandler(d))
 
 	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
-	hb := &handlers.HeartbeatHandler{
-		Queries: queries,
-		Tx:      handlers.NewPgTx(d.pool, func(q *sqlc.Queries) handlers.HeartbeatQuerier { return q }),
-	}
+	hb := handlers.NewHeartbeatHandler(d.pool)
 	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
 
-	servers := &handlers.ServerHandler{
-		Queries:  queries,
-		Tx:       handlers.NewPgTx(d.pool, func(q *sqlc.Queries) handlers.Querier { return q }),
-		Features: d.feats,
-	}
+	servers := handlers.NewServerHandler(d.pool, d.feats)
 	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
 	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
 	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
@@ -255,12 +248,7 @@ func newMux(d appDeps) *http.ServeMux {
 		ClientID:     d.discordOAuth.ClientID,
 		ClientSecret: d.discordOAuth.ClientSecret,
 	}
-	providers := &handlers.ProviderHandler{
-		Queries: queries,
-		Tx:      handlers.NewPgTx(d.pool, func(q *sqlc.Queries) handlers.ProviderQuerier { return q }),
-		Discord: discord,
-		BgTasks: d.bgTasks,
-	}
+	providers := handlers.NewProviderHandler(d.pool, discord, d.bgTasks)
 	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
 	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
 	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))
@@ -358,8 +346,7 @@ func (s *pgUserStore) FindUserByProvider(ctx context.Context, arg sqlc.FindUserB
 
 func (s *pgUserStore) CreateUserTx(ctx context.Context, params sqlc.CreateUserParams, provider, providerID string) (sqlc.User, error) {
 	var user sqlc.User
-	tx := handlers.NewPgTx(s.pool, func(q *sqlc.Queries) *sqlc.Queries { return q })
-	err := tx.RunInTx(ctx, func(q *sqlc.Queries) error {
+	err := handlers.WithTx(ctx, s.pool, func(q *sqlc.Queries) error {
 		var err error
 		if user, err = q.CreateUser(ctx, params); err != nil {
 			return err

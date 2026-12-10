@@ -75,6 +75,15 @@ type HeartbeatHandler struct {
 	Tx      TxRunner[HeartbeatQuerier] // writes a service message's event and alert atomically
 }
 
+// NewHeartbeatHandler wires a HeartbeatHandler to db, running the
+// service-message transaction on it too.
+func NewHeartbeatHandler(db TxDB) *HeartbeatHandler {
+	return &HeartbeatHandler{
+		Queries: sqlc.New(db),
+		Tx:      NewPgTx(db, func(q *sqlc.Queries) HeartbeatQuerier { return q }),
+	}
+}
+
 // Ping records a heartbeat for the monitor identified by the API key in the
 // Authorization header. The header value must be "Bearer <uuid>".
 // This endpoint is unauthenticated — the API key itself is the credential.

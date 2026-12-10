@@ -673,11 +673,11 @@ func TestPing_ServiceMessage_Transaction(t *testing.T) {
 		wantCommit bool
 		wantAlerts int // enqueue attempts
 	}{
-		{"both writes succeed and commit", nil, nil, nil, true, 1},
-		{"event insert fails rolls back and skips enqueue", fmt.Errorf("insert failed"), nil, nil, false, 0},
-		{"enqueue fails rolls back the event", nil, fmt.Errorf("enqueue failed"), nil, false, 1},
-		{"both would fail, only event attempted", fmt.Errorf("insert failed"), fmt.Errorf("enqueue failed"), nil, false, 0},
-		{"commit fails", nil, nil, fmt.Errorf("commit failed"), false, 1},
+		{name: "both writes succeed and commit", wantCommit: true, wantAlerts: 1},
+		{name: "event insert fails rolls back and skips enqueue", eventErr: fmt.Errorf("insert failed")},
+		{name: "enqueue fails rolls back the event", enqueueErr: fmt.Errorf("enqueue failed"), wantAlerts: 1},
+		{name: "both would fail, only event attempted", eventErr: fmt.Errorf("insert failed"), enqueueErr: fmt.Errorf("enqueue failed")},
+		{name: "commit fails", commitErr: fmt.Errorf("commit failed"), wantAlerts: 1},
 	}
 
 	for _, tt := range tests {
@@ -745,16 +745,18 @@ func TestPing_ServiceMessage_BeginFailureWritesNothing(t *testing.T) {
 // opens a transaction.
 func TestPing_NoServiceMessage_NoTransaction(t *testing.T) {
 	apiKey := uuid.New()
-	hb := newHeartbeatHandler(&mockHeartbeatQuerier{
+	mock := &mockHeartbeatQuerier{
 		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
 			return activeHeartbeatRow(apiKey, "active"), nil
 		},
-	})
+	}
+	tx := txFor[HeartbeatQuerier](mock)
+	hb := &HeartbeatHandler{Queries: mock, Tx: tx}
 
 	w := serve(hb.Ping, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(), ""))
 
 	require.Equal(t, http.StatusOK, w.Code)
-	assert.Zero(t, hb.Tx.(*recordingTx[HeartbeatQuerier]).runs)
+	assert.Zero(t, tx.runs)
 }
 
 // TestPing_ServiceMessage_OversizedBodyRejected checks the 1 MB read guard.

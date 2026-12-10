@@ -47,6 +47,17 @@ type ProviderHandler struct {
 	BgTasks *sync.WaitGroup           // nil-safe: if nil, skip tracking (tests).
 }
 
+// NewProviderHandler wires a ProviderHandler to db, running Unlink's
+// transaction on it too. discord and bgTasks may be nil (see ProviderHandler).
+func NewProviderHandler(db TxDB, discord *DiscordHandler, bgTasks *sync.WaitGroup) *ProviderHandler {
+	return &ProviderHandler{
+		Queries: sqlc.New(db),
+		Tx:      NewPgTx(db, func(q *sqlc.Queries) ProviderQuerier { return q }),
+		Discord: discord,
+		BgTasks: bgTasks,
+	}
+}
+
 // validProviders is the set of OAuth providers the system supports.
 var validProviders = map[string]bool{
 	"google":  true,

@@ -49,21 +49,22 @@ type beginner struct {
 
 func (b beginner) Begin(context.Context) (pgx.Tx, error) { return b.tx, b.err }
 
-// lockUserTx is a PgTx whose work sees the ProviderQuerier interface, as
-// ProviderHandler's does; LockUser is a plain Exec, so it lands on fakeTx.
-func lockUserTx(db TxBeginner) *PgTx[ProviderQuerier] {
-	return NewPgTx(db, func(q *sqlc.Queries) ProviderQuerier { return q })
+// queriesTx is a PgTx with no narrowing: work gets the tx-bound *sqlc.Queries.
+func queriesTx(db TxBeginner) *PgTx[*sqlc.Queries] {
+	return NewPgTx(db, func(q *sqlc.Queries) *sqlc.Queries { return q })
 }
 
-func lockUser(ctx context.Context) func(ProviderQuerier) error {
-	return func(q ProviderQuerier) error { return q.LockUser(ctx, uuid.New()) }
+// oneExec is work that runs a single Exec statement (LockUser is an :exec
+// query), so it lands on fakeTx only if q is bound to the transaction.
+func oneExec(ctx context.Context) func(*sqlc.Queries) error {
+	return func(q *sqlc.Queries) error { return q.LockUser(ctx, uuid.New()) }
 }
 
 func TestPgTx_CommitsWhenWorkSucceeds(t *testing.T) {
 	ctx := context.Background()
 	tx := &fakeTx{}
 
-	require.NoError(t, lockUserTx(beginner{tx: tx}).RunInTx(ctx, lockUser(ctx)))
+	require.NoError(t, queriesTx(beginner{tx: tx}).RunInTx(ctx, oneExec(ctx)))
 
 	assert.Equal(t, 1, tx.execs, "work must run on the transaction-bound querier")
 	assert.True(t, tx.committed)
@@ -74,7 +75,7 @@ func TestPgTx_RollsBackAndReturnsWorkError(t *testing.T) {
 	ctx := context.Background()
 	tx := &fakeTx{execErr: errors.New("lock timeout")}
 
-	err := lockUserTx(beginner{tx: tx}).RunInTx(ctx, lockUser(ctx))
+	err := queriesTx(beginner{tx: tx}).RunInTx(ctx, oneExec(ctx))
 
 	assert.EqualError(t, err, "lock timeout")
 	assert.False(t, tx.committed)
@@ -83,7 +84,7 @@ func TestPgTx_RollsBackAndReturnsWorkError(t *testing.T) {
 
 func TestPgTx_BeginFailureSkipsWork(t *testing.T) {
 	ran := false
-	err := lockUserTx(beginner{err: errors.New("pool exhausted")}).RunInTx(context.Background(), func(ProviderQuerier) error {
+	err := queriesTx(beginner{err: errors.New("pool exhausted")}).RunInTx(context.Background(), func(*sqlc.Queries) error {
 		ran = true
 		return nil
 	})
@@ -96,7 +97,7 @@ func TestPgTx_ReturnsCommitError(t *testing.T) {
 	ctx := context.Background()
 	tx := &fakeTx{commitErr: errors.New("serialization failure")}
 
-	err := lockUserTx(beginner{tx: tx}).RunInTx(ctx, lockUser(ctx))
+	err := queriesTx(beginner{tx: tx}).RunInTx(ctx, oneExec(ctx))
 
 	assert.EqualError(t, err, "serialization failure")
 	assert.False(t, tx.committed)
@@ -107,7 +108,7 @@ func TestPgTx_RollsBackOnPanic(t *testing.T) {
 	tx := &fakeTx{}
 
 	assert.PanicsWithValue(t, "boom", func() {
-		_ = lockUserTx(beginner{tx: tx}).RunInTx(context.Background(), func(ProviderQuerier) error {
+		_ = queriesTx(beginner{tx: tx}).RunInTx(context.Background(), func(*sqlc.Queries) error {
 			panic("boom")
 		})
 	})

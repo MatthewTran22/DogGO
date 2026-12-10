@@ -190,18 +190,30 @@ func TestProviderUnlink_Transaction(t *testing.T) {
 		wantCalls  []string
 		wantCommit bool
 	}{
-		{"unlink commits", "github", nil, "DELETE 1", nil, nil,
-			http.StatusNoContent, "", []string{"lock", "unlink"}, true},
-		{"last-provider guard is a 409", "google", nil, "DELETE 0", nil, nil,
-			http.StatusConflict, "cannot unlink last provider", []string{"lock", "unlink"}, true},
-		{"provider not linked is a 404", "github", nil, "DELETE 0", nil, nil,
-			http.StatusNotFound, "provider not linked", []string{"lock", "unlink"}, true},
-		{"lock failure rolls back", "github", boom, "", nil, nil,
-			http.StatusInternalServerError, "database error", []string{"lock"}, false},
-		{"delete failure rolls back", "github", nil, "", boom, nil,
-			http.StatusInternalServerError, "database error", []string{"lock", "unlink"}, false},
-		{"commit failure is a 500", "github", nil, "DELETE 1", nil, boom,
-			http.StatusInternalServerError, "database error", []string{"lock", "unlink"}, false},
+		{
+			name: "unlink commits", provider: "github", unlinkTag: "DELETE 1",
+			wantStatus: http.StatusNoContent, wantCalls: []string{"lock", "unlink"}, wantCommit: true,
+		},
+		{
+			name: "last-provider guard is a 409", provider: "google", unlinkTag: "DELETE 0",
+			wantStatus: http.StatusConflict, wantBody: "cannot unlink last provider", wantCalls: []string{"lock", "unlink"}, wantCommit: true,
+		},
+		{
+			name: "provider not linked is a 404", provider: "github", unlinkTag: "DELETE 0",
+			wantStatus: http.StatusNotFound, wantBody: "provider not linked", wantCalls: []string{"lock", "unlink"}, wantCommit: true,
+		},
+		{
+			name: "lock failure rolls back", provider: "github", lockErr: boom,
+			wantStatus: http.StatusInternalServerError, wantBody: "database error", wantCalls: []string{"lock"},
+		},
+		{
+			name: "delete failure rolls back", provider: "github", unlinkErr: boom,
+			wantStatus: http.StatusInternalServerError, wantBody: "database error", wantCalls: []string{"lock", "unlink"},
+		},
+		{
+			name: "commit failure is a 500", provider: "github", unlinkTag: "DELETE 1", commitErr: boom,
+			wantStatus: http.StatusInternalServerError, wantBody: "database error", wantCalls: []string{"lock", "unlink"},
+		},
 	}
 
 	for _, tt := range tests {

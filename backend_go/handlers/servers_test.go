@@ -395,27 +395,39 @@ func TestCreate_Transaction(t *testing.T) {
 		lockErr    error
 		limit      func(context.Context, uuid.UUID) (sqlc.CheckMonitorLimitRow, error)
 		createErr  error
-		beginErr   error
 		commitErr  error
 		wantStatus int
 		wantBody   string
 		wantCalls  []string
 		wantCommit bool
 	}{
-		{"success commits", nil, limitedUser(5, 2), nil, nil, nil,
-			http.StatusCreated, "", []string{"lock", "limit", "create"}, true},
-		{"lock failure rolls back", boom, limitedUser(5, 2), nil, nil, nil,
-			http.StatusInternalServerError, "failed to create monitor", []string{"lock"}, false},
-		{"limit hit rolls back", nil, limitedUser(5, 5), nil, nil, nil,
-			http.StatusForbidden, "monitor limit reached", []string{"lock", "limit"}, false},
-		{"limit check error rolls back", nil, func(context.Context, uuid.UUID) (sqlc.CheckMonitorLimitRow, error) {
-			return sqlc.CheckMonitorLimitRow{}, boom
-		}, nil, nil, nil,
-			http.StatusInternalServerError, "failed to create monitor", []string{"lock", "limit"}, false},
-		{"insert error rolls back", nil, limitedUser(5, 2), boom, nil, nil,
-			http.StatusInternalServerError, "failed to create monitor", []string{"lock", "limit", "create"}, false},
-		{"commit failure is a 500", nil, limitedUser(5, 2), nil, nil, boom,
-			http.StatusInternalServerError, "failed to create monitor", []string{"lock", "limit", "create"}, false},
+		{
+			name: "success commits", limit: limitedUser(5, 2),
+			wantStatus: http.StatusCreated, wantCalls: []string{"lock", "limit", "create"}, wantCommit: true,
+		},
+		{
+			name: "lock failure rolls back", lockErr: boom, limit: limitedUser(5, 2),
+			wantStatus: http.StatusInternalServerError, wantBody: "failed to create monitor", wantCalls: []string{"lock"},
+		},
+		{
+			name: "limit hit rolls back", limit: limitedUser(5, 5),
+			wantStatus: http.StatusForbidden, wantBody: "monitor limit reached", wantCalls: []string{"lock", "limit"},
+		},
+		{
+			name: "limit check error rolls back",
+			limit: func(context.Context, uuid.UUID) (sqlc.CheckMonitorLimitRow, error) {
+				return sqlc.CheckMonitorLimitRow{}, boom
+			},
+			wantStatus: http.StatusInternalServerError, wantBody: "failed to create monitor", wantCalls: []string{"lock", "limit"},
+		},
+		{
+			name: "insert error rolls back", limit: limitedUser(5, 2), createErr: boom,
+			wantStatus: http.StatusInternalServerError, wantBody: "failed to create monitor", wantCalls: []string{"lock", "limit", "create"},
+		},
+		{
+			name: "commit failure is a 500", limit: limitedUser(5, 2), commitErr: boom,
+			wantStatus: http.StatusInternalServerError, wantBody: "failed to create monitor", wantCalls: []string{"lock", "limit", "create"},
+		},
 	}
 
 	for _, tt := range tests {

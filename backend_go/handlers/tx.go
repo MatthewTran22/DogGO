@@ -20,9 +20,32 @@ type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// PgTx is the PostgreSQL TxRunner: it begins a transaction on db, hands work
-// a transaction-bound querier, and commits only if work returns nil. Any error
-// or panic rolls back.
+// TxDB is a database that serves plain queries and begins transactions; the
+// handler constructors take one. *pgxpool.Pool satisfies this.
+type TxDB interface {
+	sqlc.DBTX
+	TxBeginner
+}
+
+// WithTx runs fn with a transaction-bound *sqlc.Queries and commits only if fn
+// returns nil. Any error or panic rolls back; fn's error is returned unchanged.
+func WithTx(ctx context.Context, db TxBeginner, fn func(*sqlc.Queries) error) error {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	// A no-op after a successful Commit; otherwise (error or panic) it
+	// discards everything fn wrote.
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if err := fn(sqlc.New(tx)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// PgTx is the PostgreSQL TxRunner: WithTx, with the transaction-bound
+// *sqlc.Queries narrowed to the handler's querier interface.
 type PgTx[Q any] struct {
 	db   TxBeginner
 	bind func(*sqlc.Queries) Q
@@ -36,16 +59,5 @@ func NewPgTx[Q any](db TxBeginner, bind func(*sqlc.Queries) Q) *PgTx[Q] {
 }
 
 func (p *PgTx[Q]) RunInTx(ctx context.Context, work func(q Q) error) error {
-	tx, err := p.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	// A no-op after a successful Commit; otherwise (error or panic) it
-	// discards everything work wrote.
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := work(p.bind(sqlc.New(tx))); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return WithTx(ctx, p.db, func(q *sqlc.Queries) error { return work(p.bind(q)) })
 }

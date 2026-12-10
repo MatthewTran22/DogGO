@@ -47,6 +47,16 @@ type ServerHandler struct {
 	Features map[string]bool   // alert channels that are on
 }
 
+// NewServerHandler wires a ServerHandler to db, running Create's transaction
+// on it too.
+func NewServerHandler(db TxDB, features map[string]bool) *ServerHandler {
+	return &ServerHandler{
+		Queries:  sqlc.New(db),
+		Tx:       NewPgTx(db, func(q *sqlc.Queries) Querier { return q }),
+		Features: features,
+	}
+}
+
 // monitorResponse is the public representation of a monitor.
 // api_key is deliberately omitted — it's only returned on Create and Rotate.
 type monitorResponse struct {
