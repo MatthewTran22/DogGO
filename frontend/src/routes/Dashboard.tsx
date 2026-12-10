@@ -248,7 +248,6 @@ function Dashboard() {
           dashboard load. Unmounting also resets each form on close. */}
       {addOpen && (
         <AddServiceModal
-          open
           onClose={() => {
             setAddOpen(false)
             setLinkErrorForMonitor(null)
@@ -259,7 +258,6 @@ function Dashboard() {
       {editTarget !== null && (
         <EditServiceModal
           key={editTarget.id}
-          open
           onClose={() => {
             setEditTarget(null)
             setLinkErrorForMonitor(null)

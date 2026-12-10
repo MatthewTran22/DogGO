@@ -26,7 +26,7 @@ export function toNotifyChannels(channels: Channels, available: readonly Channel
   return CHANNELS.filter((c) => channels[c] && available.includes(c))
 }
 
-// The Add and Edit forms keep two values: `defaults` (the saved channels, or
+// The Monitor form (MonitorForm) keeps two values: `defaults` (the saved channels, or
 // the sign-up provider's channel and any channel the user was enabling before
 // an OAuth redirect) and `edited` (null until the user touches a checkbox).
 // They show `edited ?? restrictChannels(defaults, available)`, so defaults
