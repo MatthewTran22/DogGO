@@ -119,7 +119,7 @@ func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier,
 		log.Printf("alertworker: alert %s was stuck in processing", alert.ID)
 		apply(ctx, queries, alert, decide(attempt{
 			prior:       priorOutcomes(alert),
-			abort:       &notify.Result{Outcome: notify.OutcomeTransient, Err: errStuck},
+			abort:       &notify.Result{Outcome: sqlc.ChannelOutcomeTransient, Err: errStuck},
 			retriesLeft: retriesLeft(alert),
 		}))
 	}
@@ -170,15 +170,16 @@ func dispatchAlert(ctx context.Context, queries AlertQuerier, notifier Notifier,
 	info, err := queries.GetUserNotificationInfo(ctx, alert.MonitorID)
 	if err != nil {
 		log.Printf("alertworker: failed to get notification info for monitor %s: %v", alert.MonitorID, err)
-		a.abort = &notify.Result{Outcome: notify.OutcomeTransient, Err: fmt.Errorf("load notification info: %w", err)}
+		a.abort = &notify.Result{Outcome: sqlc.ChannelOutcomeTransient, Err: fmt.Errorf("load notification info: %w", err)}
 		apply(ctx, queries, alert, decide(a))
 		return
 	}
 
 	results, err := notifier.Send(ctx, alert.AlertType, alertContext(info, alert), finalChannels(a.prior))
 	if err != nil {
-		// Only an unknown alert kind fails the whole send; it is permanent.
-		a.abort = &notify.Result{Outcome: notify.Classify(err), Err: err}
+		// Send fails as a whole only for an unknown alert kind: it can never
+		// be delivered, so the attempt is permanent.
+		a.abort = &notify.Result{Outcome: sqlc.ChannelOutcomePermanent, Err: err}
 	}
 	a.results = results
 	for ch, r := range results {
@@ -192,48 +193,52 @@ func retriesLeft(alert sqlc.AlertQueue) bool {
 	return alert.RetryCount+1 < alert.MaxRetries
 }
 
-// apply performs the one transition s chose. Each query only moves a row that
-// is still processing, so a row another worker already moved is left alone.
+// apply performs the one transition s chose and, if the row moved, that
+// transition's logging and metrics. Each query only moves a row that is still
+// processing, so a row another worker already moved is left alone.
 func apply(ctx context.Context, queries AlertQuerier, alert sqlc.AlertQueue, s step) {
 	detail := pgtype.Text{}
 	if s.detail != "" {
 		detail = pgtype.Text{String: sanitizeErrorDetail(s.detail), Valid: true}
 	}
-	results := toColumn(s.channelResults)
+	results := s.channelResults
 
-	var n int64
-	var err error
 	switch s.to {
 	case toRetry:
-		n, err = queries.RetryAlert(ctx, sqlc.RetryAlertParams{
+		n, err := queries.RetryAlert(ctx, sqlc.RetryAlertParams{
 			ID:                alert.ID,
 			ErrorDetail:       detail,
 			ChannelResults:    results,
-			ChannelsCompleted: sentChannels(s.channelResults),
+			ChannelsCompleted: sentChannels(results),
 		})
+		if moved(alert, "retry", n, err) {
+			log.Printf("alertworker: alert %s will be retried: %s", alert.ID, s.detail)
+		}
 	case toCompleted:
-		n, err = queries.CompleteAlert(ctx, sqlc.CompleteAlertParams{ID: alert.ID, ErrorDetail: detail, ChannelResults: results})
+		n, err := queries.CompleteAlert(ctx, sqlc.CompleteAlertParams{ID: alert.ID, ErrorDetail: detail, ChannelResults: results})
+		if moved(alert, "complete", n, err) {
+			metrics.AlertsProcessedTotal.WithLabelValues(alert.AlertType).Inc()
+		}
 	case toFailed:
-		n, err = queries.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{ID: alert.ID, ErrorDetail: detail, ChannelResults: results})
+		n, err := queries.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{ID: alert.ID, ErrorDetail: detail, ChannelResults: results})
+		if moved(alert, "fail", n, err) {
+			log.Printf("alertworker: alert %s failed: %s", alert.ID, s.detail)
+			metrics.AlertsFailedTotal.Inc()
+		}
 	}
+}
+
+// moved reports whether a transition query moved the alert, logging why not.
+func moved(alert sqlc.AlertQueue, what string, n int64, err error) bool {
 	switch {
 	case err != nil:
-		log.Printf("alertworker: failed to apply %s to alert %s: %v", s.to, alert.ID, err)
-		return
+		log.Printf("alertworker: failed to %s alert %s: %v", what, alert.ID, err)
+		return false
 	case n == 0:
-		log.Printf("alertworker: alert %s is no longer processing; %s skipped", alert.ID, s.to)
-		return
+		log.Printf("alertworker: alert %s is no longer processing; %s skipped", alert.ID, what)
+		return false
 	}
-
-	switch s.to {
-	case toRetry:
-		log.Printf("alertworker: alert %s will be retried: %s", alert.ID, s.detail)
-	case toCompleted:
-		metrics.AlertsProcessedTotal.WithLabelValues(alert.AlertType).Inc()
-	case toFailed:
-		log.Printf("alertworker: alert %s failed: %s", alert.ID, s.detail)
-		metrics.AlertsFailedTotal.Inc()
-	}
+	return true
 }
 
 // sanitizeErrorDetail returns a truncated error string safe for DB storage.

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log"
 	"time"
+
+	"watchemgo/db/sqlc"
 )
 
 // AlertContext holds all the information needed to dispatch alerts across
@@ -37,8 +39,7 @@ type AlertContext struct {
 }
 
 // ErrUnknownAlertType is returned by Send for an alert type with no channel
-// renderer, before anything is sent. It is classified permanent: no later
-// attempt can render the kind either.
+// renderer, before anything is sent: the alert can't be delivered at all.
 var ErrUnknownAlertType = errors.New("unknown alert type")
 
 // NotificationService dispatches alerts to all configured channels.
@@ -62,11 +63,12 @@ func NewNotificationService(on map[string]bool, adapters ...Adapter) *Notificati
 // enabled channels in Channels order, skipping any listed in skip (their
 // outcome is already final from a prior attempt). It returns this attempt's
 // Result for every channel it tried or found unavailable; a channel with no
-// configured adapter or that the monitor turned off is absent. An unknown kind
-// returns a permanent ErrUnknownAlertType before anything is sent.
+// configured adapter or that the monitor turned off is absent. Send's error is
+// only ever ErrUnknownAlertType, returned before anything is sent: this alert
+// kind cannot be delivered at all.
 func (s *NotificationService) Send(ctx context.Context, kind string, ac AlertContext, skip map[string]bool) (map[string]Result, error) {
 	if err := checkKind(kind); err != nil {
-		return nil, permanent(err)
+		return nil, err
 	}
 	ac = ac.Restrict(s.on)
 	sw := ac.switches()
@@ -87,9 +89,9 @@ func (s *NotificationService) Send(ctx context.Context, kind string, ac AlertCon
 		r := Result{Outcome: Classify(sendErr), Err: sendErr}
 		results[ch] = r
 		switch r.Outcome {
-		case OutcomeSent:
+		case sqlc.ChannelOutcomeSent:
 			log.Printf("notify: %s %s alert sent for %q", ch, kind, ac.MonitorName)
-		case OutcomeUnavailable:
+		case sqlc.ChannelOutcomeUnavailable:
 			log.Printf("notify: %s %s alert unavailable for %q (no target, skipped): %v", ch, kind, ac.MonitorName, sendErr)
 		default:
 			log.Printf("notify: %s %s alert failed (%s) for %q: %v", ch, kind, r.Outcome, ac.MonitorName, sendErr)

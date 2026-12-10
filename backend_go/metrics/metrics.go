@@ -39,7 +39,7 @@ var AlertsEnqueueFailedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 
 // AlertChannelOutcomesTotal counts per-channel delivery attempt outcomes,
 // labeled by channel (email/discord/slack) and outcome
-// (sent/transient/permanent/unavailable; see notify.Outcome).
+// (sent/transient/permanent/unavailable; see sqlc.ChannelOutcome).
 var AlertChannelOutcomesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "watchemgo",
 	Name:      "alert_channel_outcomes_total",

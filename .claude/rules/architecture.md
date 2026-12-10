@@ -107,7 +107,7 @@
     └────── retry ──────┘    └────fail──────▶ failed
 ```
 
-- **Per-channel outcomes** (`notify.Outcome`, classified by the sending adapter via `notify.Classify`; untagged errors default to transient):
+- **Per-channel outcomes** (`sqlc.ChannelOutcome` in `db/sqlc/constants.go`, defined once and mirrored by the `channel_results` domain CHECK). Each alerter tags its own errors at its call sites with the helpers in `notify/outcome.go` (`classifyDiscordStatus`, `classifySlack`, `classifySMTP`); `Send` reads the tag with `notify.Classify`, and untagged errors default to transient. Shared HTTP plumbing (`DiscordHTTP.do`, `SlackHTTP.call`, also used by the channel pickers) returns plain errors — `SlackHTTP.call` returns `*slackAPIError{Code}` / `*slackStatusError` — and only `SlackAlerter.send` classifies them:
 
 | Outcome | Email (SMTP) | Discord | Slack |
 |---|---|---|---|
@@ -116,7 +116,7 @@
 | `permanent` | 5xx reply, invalid address | 400/401/403/404, malformed channel ID | `channel_not_found`, `not_in_channel`, `is_archived`, `invalid_auth`, `not_authed`, `account_inactive`, `token_revoked`, `token_expired`, `missing_scope`, `no_permission`, malformed channel ID, undecryptable token |
 | `unavailable` | — | no channel and no linked Discord user | no bot token |
 
-  An unknown alert kind is permanent; a cancelled/timed-out context is transient. Mock-mode log adapters always report `sent`. A channel with no configured adapter (e.g. no SMTP) is not attempted and not recorded. Unavailable channels are recorded, counted and logged once, then skipped — there is no fallback to email.
+  A cancelled/timed-out context is transient. An unknown alert kind makes `Send` return `notify.ErrUnknownAlertType` before any adapter runs; the worker sets the attempt's abort to permanent directly. Mock-mode log adapters always report `sent`. A channel with no configured adapter (e.g. no SMTP) is not attempted and not recorded. Unavailable channels are recorded, counted and logged once, then skipped — there is no fallback to email.
 - **Transition table** (`decide`; retries left means `retry_count + 1 < max_retries`, default 3):
 
 | This attempt | Retries left | Next state |
@@ -126,9 +126,9 @@
 | otherwise, no channel applied at all (nothing attempted or unavailable) | — | `completed` |
 | otherwise (permanent / unavailable / transient out of retries / unknown kind) | — | `failed` |
 
-  Retry timing is unchanged: every poll tick, no backoff.
-- **`channel_results`** (JSONB domain `channel_results`, `{channel: outcome}`, on both `alert_queue` and `alert_history`) stores the merged outcomes. Channels whose outcome is final (`sent`, `permanent`, `unavailable`) are skipped on later attempts; transient ones are retried. Maps to `sqlc.ChannelResults` (sqlc override on the domain; the type implements `driver.Valuer`/`sql.Scanner` because pgx has no codec for the domain OID).
-- **`channels_completed` (legacy):** kept and still written (sent channels, comma-separated) by `RetryAlert` so a deploy rollback to a pre-000020 worker still skips sent channels; new workers also read it as `sent`. Follow-up: drop it once no rollback target predates 000020.
+  Retry timing is unchanged: every poll tick, no backoff. A channel stored as transient and then switched off on the monitor is not attempted again and does not keep the alert retrying: it ends `failed` unless another channel was sent.
+- **`channel_results`** (JSONB domain `channel_results`, `{channel: outcome}`, on both `alert_queue` and `alert_history`) stores the merged outcomes. Channels whose outcome is final (`sent`, `permanent`, `unavailable`) are skipped on later attempts; transient ones are retried. The domain CHECK requires an object whose values are all one of the four outcome strings (a `strict` jsonpath, since CHECK forbids subqueries). Maps to `sqlc.ChannelResults` (`map[string]sqlc.ChannelOutcome`; sqlc override on the domain; the type implements `driver.Valuer`/`sql.Scanner` because pgx has no codec for the domain OID).
+- **`channels_completed` (legacy):** kept and still written (sent channels, comma-separated) by `RetryAlert` so a deploy rollback to a pre-000020 worker still skips sent channels; new workers also read it as `sent`. Dropping it is tracked in a follow-up issue.
 - **`error_detail`** on retry and terminal transitions lists every non-sent channel as `channel (outcome): error` (abort reasons first), capped by `sanitizeErrorDetail` at 256 runes; NULL when everything was sent.
 - **Terminal-state archival:** `CompleteAlert` / `FailAlertFinal` atomically move the row from `alert_queue` to `alert_history` with a CTE (`WITH moved AS (DELETE ... RETURNING ...) INSERT INTO alert_history ...`). They enumerate columns, so a new column — `channel_results` included — must be listed in both (see gotchas).
 - **`alert_history` table:** Same columns as `alert_queue` (minus `channels_completed`) plus `moved_at`. `monitor_id` has no FK to monitors — history survives monitor deletion. Indexed on `(monitor_id, created_at DESC)` and `(alert_type, created_at DESC)`. Retention/cleanup of `alert_history` is a future concern (tracked separately).

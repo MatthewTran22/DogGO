@@ -153,7 +153,7 @@ func counterValue(c prometheus.Counter) float64 {
 func sentNames(results map[string]notify.Result) []string {
 	names := []string{}
 	for _, ch := range notify.Channels {
-		if r, ok := results[ch]; ok && r.Outcome == notify.OutcomeSent {
+		if r, ok := results[ch]; ok && r.Outcome == sqlc.ChannelOutcomeSent {
 			names = append(names, ch)
 		}
 	}
@@ -322,7 +322,7 @@ func TestDispatchAlert_RetryKeepsOriginalAlertTime(t *testing.T) {
 func TestDispatchAlert_RealServiceRetriesOnlyTransientChannels(t *testing.T) {
 	email := &recordingAdapter{channel: notify.ChannelEmail}
 	discord := &recordingAdapter{channel: notify.ChannelDiscord, failures: 1}
-	slack := &recordingAdapter{channel: notify.ChannelSlack, failures: 99, err: &notify.DeliveryError{Outcome: notify.OutcomePermanent, Err: errors.New("slack API error: channel_not_found")}}
+	slack := &recordingAdapter{channel: notify.ChannelSlack, failures: 99, err: &notify.DeliveryError{Outcome: sqlc.ChannelOutcomePermanent, Err: errors.New("slack API error: channel_not_found")}}
 	svc := notify.NewNotificationService(allChannels, email, discord, slack)
 	q := newMockAlertQuerier()
 	q.getUserNotificationInfoFn = func(context.Context, uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
@@ -378,7 +378,7 @@ func TestDispatchAlert_NoChannelApplicableCompletes(t *testing.T) {
 
 // Every channel outcome of an attempt is counted once.
 func TestDispatchAlert_CountsChannelOutcomes(t *testing.T) {
-	counter := func(ch string, o notify.Outcome) float64 {
+	counter := func(ch string, o sqlc.ChannelOutcome) float64 {
 		return counterValue(metrics.AlertChannelOutcomesTotal.WithLabelValues(ch, string(o)))
 	}
 	beforeSent, beforeUnavailable := counter("email", sent), counter("discord", unavailable)
@@ -448,7 +448,6 @@ func TestApply_ErrorDetail(t *testing.T) {
 	apply(context.Background(), q, makeAlert(sqlc.AlertTypeDown, 0, 3), step{to: toCompleted})
 	require.Len(t, q.completeAlertCalls, 1)
 	assert.False(t, q.completeAlertCalls[0].ErrorDetail.Valid)
-	assert.Equal(t, sqlc.ChannelResults{}, q.completeAlertCalls[0].ChannelResults, "never nil")
 }
 
 func TestRetriesLeft(t *testing.T) {

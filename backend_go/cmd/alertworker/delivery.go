@@ -38,22 +38,10 @@ const (
 	toFailed
 )
 
-func (t transition) String() string {
-	switch t {
-	case toRetry:
-		return "retry"
-	case toCompleted:
-		return "completed"
-	case toFailed:
-		return "failed"
-	}
-	return "unknown"
-}
-
 // attempt is everything decide needs about one delivery attempt.
 type attempt struct {
 	// prior holds each channel's outcome from earlier attempts.
-	prior map[string]notify.Outcome
+	prior sqlc.ChannelResults
 	// results holds this attempt's outcome per channel tried.
 	results map[string]notify.Result
 	// abort is set when the attempt failed before any channel could be tried:
@@ -69,7 +57,7 @@ type attempt struct {
 type step struct {
 	to transition
 	// channelResults is the merged channel_results to store.
-	channelResults map[string]notify.Outcome
+	channelResults sqlc.ChannelResults
 	// detail lists every channel that was not sent, and why; "" for none.
 	detail string
 }
@@ -84,20 +72,24 @@ type step struct {
 //	otherwise (permanent / unavailable /           —         failed
 //	  transient with no retries left)
 //
+// A channel that was transient and is then switched off on the monitor is not
+// attempted again; its stored transient outcome alone does not retry, so the
+// alert ends failed unless some other channel was sent.
+//
 // A channel whose prior outcome is final is never attempted again (Send skips
 // it), so its prior outcome carries through unchanged.
 func decide(a attempt) step {
 	merged := maps.Clone(a.prior)
 	if merged == nil {
-		merged = map[string]notify.Outcome{}
+		merged = sqlc.ChannelResults{}
 	}
 	for ch, r := range a.results {
 		merged[ch] = r.Outcome
 	}
 
-	transientNow := a.abort != nil && a.abort.Outcome == notify.OutcomeTransient
+	transientNow := a.abort != nil && a.abort.Outcome == sqlc.ChannelOutcomeTransient
 	for _, r := range a.results {
-		transientNow = transientNow || r.Outcome == notify.OutcomeTransient
+		transientNow = transientNow || r.Outcome == sqlc.ChannelOutcomeTransient
 	}
 
 	s := step{channelResults: merged, detail: problems(a, merged)}
@@ -114,9 +106,9 @@ func decide(a attempt) step {
 	return s
 }
 
-func anySent(m map[string]notify.Outcome) bool {
+func anySent(m sqlc.ChannelResults) bool {
 	for _, o := range m {
-		if o == notify.OutcomeSent {
+		if o == sqlc.ChannelOutcomeSent {
 			return true
 		}
 	}
@@ -127,14 +119,14 @@ func anySent(m map[string]notify.Outcome) bool {
 // not sent ("channel (outcome): error"), in notify.Channels order. A channel
 // left non-sent by an earlier attempt has no error text any more; it is listed
 // with its outcome only.
-func problems(a attempt, merged map[string]notify.Outcome) string {
+func problems(a attempt, merged sqlc.ChannelResults) string {
 	var parts []string
 	if a.abort != nil {
 		parts = append(parts, string(a.abort.Outcome)+": "+a.abort.Err.Error())
 	}
 	for _, ch := range channelOrder(merged) {
 		o := merged[ch]
-		if o == notify.OutcomeSent {
+		if o == sqlc.ChannelOutcomeSent {
 			continue
 		}
 		if r, ok := a.results[ch]; ok && r.Err != nil {
@@ -148,7 +140,7 @@ func problems(a attempt, merged map[string]notify.Outcome) string {
 
 // channelOrder returns m's channels in notify.Channels order, so output is
 // deterministic.
-func channelOrder(m map[string]notify.Outcome) []string {
+func channelOrder(m sqlc.ChannelResults) []string {
 	var order []string
 	for _, ch := range notify.Channels {
 		if _, ok := m[ch]; ok {
@@ -161,51 +153,43 @@ func channelOrder(m map[string]notify.Outcome) []string {
 // priorOutcomes reads an alert's stored channel_results. Channels listed in
 // the legacy channels_completed column (written by workers before migration
 // 000020, e.g. after a deploy rollback) count as sent.
-func priorOutcomes(alert sqlc.AlertQueue) map[string]notify.Outcome {
-	prior := map[string]notify.Outcome{}
-	for ch, o := range alert.ChannelResults {
-		prior[ch] = notify.Outcome(o)
+func priorOutcomes(alert sqlc.AlertQueue) sqlc.ChannelResults {
+	prior := maps.Clone(alert.ChannelResults)
+	if prior == nil {
+		prior = sqlc.ChannelResults{}
 	}
 	for _, ch := range strings.Split(alert.ChannelsCompleted, ",") {
 		if ch != "" {
-			prior[ch] = notify.OutcomeSent
+			prior[ch] = sqlc.ChannelOutcomeSent
 		}
 	}
 	return prior
 }
 
-// finalChannels is the set Send must skip: channels whose outcome is final.
-func finalChannels(prior map[string]notify.Outcome) map[string]bool {
+// finalChannels is the set Send must skip: channels whose outcome is final
+// (anything but transient).
+func finalChannels(prior sqlc.ChannelResults) map[string]bool {
 	skip := map[string]bool{}
 	for ch, o := range prior {
-		if o.Final() {
+		if o != sqlc.ChannelOutcomeTransient {
 			skip[ch] = true
 		}
 	}
 	return skip
 }
 
-// toColumn converts outcomes to the channel_results column type.
-func toColumn(m map[string]notify.Outcome) sqlc.ChannelResults {
-	c := sqlc.ChannelResults{}
-	for ch, o := range m {
-		c[ch] = string(o)
-	}
-	return c
-}
-
 // sentChannels renders the sent channels as the legacy channels_completed
 // value, kept for workers older than migration 000020.
-func sentChannels(m map[string]notify.Outcome) string {
+func sentChannels(m sqlc.ChannelResults) string {
 	var sent []string
 	for _, ch := range channelOrder(m) {
-		if m[ch] == notify.OutcomeSent {
+		if m[ch] == sqlc.ChannelOutcomeSent {
 			sent = append(sent, ch)
 		}
 	}
 	return strings.Join(sent, ",")
 }
 
-// errStuck is the abort reason for an alert claimed after sitting in
-// processing past the stale threshold (its worker died mid-attempt).
-var errStuck = errors.New("stuck in processing for over 5 minutes")
+// errStuck is the abort reason for an alert claimed by ClaimStaleProcessing
+// (its worker died mid-attempt).
+var errStuck = errors.New("stuck in processing past the stale-processing threshold")

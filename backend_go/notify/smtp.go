@@ -91,7 +91,7 @@ func (s *SMTPAlerter) Channel() string { return ChannelEmail }
 func (s *SMTPAlerter) Deliver(ctx context.Context, kind string, ac AlertContext) error {
 	render, err := smtpTemplates.get(kind)
 	if err != nil {
-		return permanent(err)
+		return err
 	}
 	m := render(ac)
 	return s.send(ctx, ac.Email, m.subject, m.body)

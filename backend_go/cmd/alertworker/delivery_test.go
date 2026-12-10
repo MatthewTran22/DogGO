@@ -12,18 +12,18 @@ import (
 
 // Shorthands for the table below.
 const (
-	sent        = notify.OutcomeSent
-	transient   = notify.OutcomeTransient
-	permanent   = notify.OutcomePermanent
-	unavailable = notify.OutcomeUnavailable
+	sent        = sqlc.ChannelOutcomeSent
+	transient   = sqlc.ChannelOutcomeTransient
+	permanent   = sqlc.ChannelOutcomePermanent
+	unavailable = sqlc.ChannelOutcomeUnavailable
 )
 
 func ok() notify.Result { return notify.Result{Outcome: sent} }
-func fail(o notify.Outcome, msg string) notify.Result {
+func fail(o sqlc.ChannelOutcome, msg string) notify.Result {
 	return notify.Result{Outcome: o, Err: errors.New(msg)}
 }
 
-type outcomes = map[string]notify.Outcome
+type outcomes = sqlc.ChannelResults
 type results = map[string]notify.Result
 
 // TestDecide covers every transition of the delivery state machine.
@@ -232,17 +232,14 @@ func TestFinalChannels(t *testing.T) {
 	)
 }
 
-func TestSentChannelsAndColumn(t *testing.T) {
-	m := outcomes{"slack": sent, "discord": transient, "email": sent}
-	assert.Equal(t, "email,slack", sentChannels(m), "notify.Channels order")
-	assert.Equal(t, sqlc.ChannelResults{"slack": "sent", "discord": "transient", "email": "sent"}, toColumn(m))
-	assert.Equal(t, sqlc.ChannelResults{}, toColumn(nil))
+func TestSentChannels(t *testing.T) {
+	assert.Equal(t, "email,slack", sentChannels(outcomes{"slack": sent, "discord": transient, "email": sent}), "notify.Channels order")
 	assert.Equal(t, "", sentChannels(nil))
 }
 
-func TestTransitionString(t *testing.T) {
-	assert.Equal(t, "retry", toRetry.String())
-	assert.Equal(t, "completed", toCompleted.String())
-	assert.Equal(t, "failed", toFailed.String())
-	assert.Equal(t, "unknown", transition(99).String())
+// A stored transient channel that this attempt didn't try (the monitor
+// switched it off) does not keep the alert retrying.
+func TestDecide_TransientChannelSwitchedOffFails(t *testing.T) {
+	got := decide(attempt{prior: outcomes{"discord": transient}, results: results{}, retriesLeft: true})
+	assert.Equal(t, toFailed, got.to)
 }

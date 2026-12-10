@@ -8,21 +8,20 @@ import (
 
 // ChannelResults is the channel_results column of alert_queue and
 // alert_history: channel name to the outcome of that channel's latest delivery
-// attempt ("sent", "transient", "permanent" or "unavailable"; see
-// notify.Outcome).
+// attempt.
 //
 // The column's type is the channel_results domain over jsonb (migration
 // 000020). pgx has no codec for the domain's OID, so the type converts itself
 // through JSON text with driver.Valuer and sql.Scanner. The column is NOT
 // NULL, so a nil map is stored as {}.
-type ChannelResults map[string]string
+type ChannelResults map[string]ChannelOutcome
 
 // Value encodes the map as a JSON object; nil becomes {}.
 func (c ChannelResults) Value() (driver.Value, error) {
 	if c == nil {
 		return "{}", nil
 	}
-	b, err := json.Marshal(map[string]string(c))
+	b, err := json.Marshal(map[string]ChannelOutcome(c))
 	if err != nil {
 		return nil, err
 	}

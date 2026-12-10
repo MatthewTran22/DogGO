@@ -2,14 +2,21 @@
 --
 -- channel_results is a JSON object mapping channel name to the outcome of the
 -- latest attempt on that channel: "sent", "transient", "permanent" or
--- "unavailable" (see cmd/alertworker/delivery.go). Channels whose outcome is
--- final (anything but "transient") are skipped on later attempts.
+-- "unavailable" (sqlc.ChannelOutcome; see cmd/alertworker/delivery.go).
+-- Channels whose outcome is final (anything but "transient") are skipped on
+-- later attempts.
 --
 -- The column type is a domain over jsonb so sqlc can map it, and every query
 -- parameter cast to it, to one Go type (sqlc.ChannelResults) without claiming
--- every future jsonb column. The CHECK keeps it an object.
+-- every future jsonb column. The CHECK keeps it an object whose values are
+-- all one of the four outcome strings (mirrors the sqlc.ChannelOutcome*
+-- constants; CHECK forbids subqueries, so it uses a jsonpath). strict mode
+-- matters: lax mode unwraps arrays, so {"email": ["sent"]} would pass.
 CREATE DOMAIN channel_results AS jsonb
-    CHECK (jsonb_typeof(VALUE) = 'object');
+    CHECK (
+        jsonb_typeof(VALUE) = 'object'
+        AND NOT (VALUE @? 'strict $.* ? (@.type() != "string" || (@ != "sent" && @ != "transient" && @ != "permanent" && @ != "unavailable"))')
+    );
 
 ALTER TABLE alert_queue
     ADD COLUMN channel_results channel_results NOT NULL DEFAULT '{}';
@@ -21,7 +28,7 @@ ALTER TABLE alert_history
 -- sent. channels_completed itself stays (and new workers keep writing the sent
 -- channels to it) so a deploy rollback, which swaps images but never runs down
 -- migrations, leaves older workers able to skip already-sent channels.
--- Follow-up: drop channels_completed once no rollback target reads it.
+-- Dropping channels_completed is tracked in a follow-up issue.
 UPDATE alert_queue
 SET channel_results = (
     SELECT COALESCE(jsonb_object_agg(ch, 'sent'::text), '{}'::jsonb)

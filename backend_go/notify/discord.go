@@ -201,7 +201,7 @@ func (d *DiscordAlerter) Channel() string { return ChannelDiscord }
 func (d *DiscordAlerter) Deliver(ctx context.Context, kind string, ac AlertContext) error {
 	render, err := discordTemplates.get(kind)
 	if err != nil {
-		return permanent(err)
+		return err
 	}
 	m := render(ac)
 	return d.send(ctx, ac.DiscordUserID, ac.DiscordChannelID, m.content, m.ping)

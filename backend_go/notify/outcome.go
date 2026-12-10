@@ -4,67 +4,47 @@ import (
 	"errors"
 	"net/http"
 	"net/textproto"
+
+	"watchemgo/db/sqlc"
 )
 
-// Outcome is how one channel's attempt to deliver one alert ended. The
-// alertworker's delivery state machine (cmd/alertworker/delivery.go) decides
-// the alert's next state from these; the values are also what
-// alert_queue/alert_history.channel_results store.
-type Outcome string
-
-const (
-	// OutcomeSent: the provider accepted the alert.
-	OutcomeSent Outcome = "sent"
-	// OutcomeTransient: the provider is unavailable right now (network error,
-	// timeout, HTTP 5xx or 429, SMTP 4xx reply); a later attempt may work.
-	// Errors nobody classified are transient too.
-	OutcomeTransient Outcome = "transient"
-	// OutcomePermanent: the alert can never be delivered as configured
-	// (Discord 400/401/403/404, Slack channel_not_found/invalid_auth/...,
-	// SMTP 5xx reply, unknown alert kind). Retrying cannot help.
-	OutcomePermanent Outcome = "permanent"
-	// OutcomeUnavailable: the monitor has no target on this channel (Discord
-	// with no channel and no linked Discord user, Slack with no bot token).
-	// Nothing was attempted.
-	OutcomeUnavailable Outcome = "unavailable"
-)
-
-// Final reports whether o ends the channel's delivery: every outcome except
-// transient. A channel with a final outcome is skipped on later attempts.
-func (o Outcome) Final() bool { return o != OutcomeTransient }
+// Delivery outcomes are sqlc.ChannelOutcome values, defined once next to the
+// other CHECK-mirroring constants because they are also what
+// channel_results stores. Adapters tag their errors with one here; Send
+// reports one per channel.
 
 // Result is one channel's outcome for one attempt. Err is nil when sent.
 type Result struct {
-	Outcome Outcome
+	Outcome sqlc.ChannelOutcome
 	Err     error
 }
 
 // DeliveryError is an adapter error tagged with its outcome. Its message is
 // the underlying error's, so error_detail reads as before classification.
 type DeliveryError struct {
-	Outcome Outcome
+	Outcome sqlc.ChannelOutcome
 	Err     error
 }
 
 func (e *DeliveryError) Error() string { return e.Err.Error() }
 func (e *DeliveryError) Unwrap() error { return e.Err }
 
-func transient(err error) error   { return &DeliveryError{OutcomeTransient, err} }
-func permanent(err error) error   { return &DeliveryError{OutcomePermanent, err} }
-func unavailable(err error) error { return &DeliveryError{OutcomeUnavailable, err} }
+func transient(err error) error   { return &DeliveryError{sqlc.ChannelOutcomeTransient, err} }
+func permanent(err error) error   { return &DeliveryError{sqlc.ChannelOutcomePermanent, err} }
+func unavailable(err error) error { return &DeliveryError{sqlc.ChannelOutcomeUnavailable, err} }
 
 // Classify returns the outcome of a delivery that ended with err: sent for
 // nil, the tagged outcome for a DeliveryError anywhere in the chain, and
 // transient for anything else.
-func Classify(err error) Outcome {
+func Classify(err error) sqlc.ChannelOutcome {
 	if err == nil {
-		return OutcomeSent
+		return sqlc.ChannelOutcomeSent
 	}
 	var de *DeliveryError
 	if errors.As(err, &de) {
 		return de.Outcome
 	}
-	return OutcomeTransient
+	return sqlc.ChannelOutcomeTransient
 }
 
 // classifyDiscordStatus tags an error from a Discord API call by its HTTP
@@ -75,6 +55,34 @@ func Classify(err error) Outcome {
 func classifyDiscordStatus(status int, err error) error {
 	switch status {
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return permanent(err)
+	}
+	return transient(err)
+}
+
+// slackPermanentErrors are the Slack API error codes for an alert that can
+// never be delivered as configured: the channel is gone or the bot can't post
+// to it, or the workspace token is no longer valid. Every other code,
+// including "ratelimited", is transient.
+var slackPermanentErrors = map[string]bool{
+	"channel_not_found": true,
+	"not_in_channel":    true,
+	"is_archived":       true,
+	"invalid_auth":      true,
+	"not_authed":        true,
+	"account_inactive":  true,
+	"token_revoked":     true,
+	"token_expired":     true,
+	"missing_scope":     true,
+	"no_permission":     true,
+}
+
+// classifySlack tags an error from a Slack API call: a slackAPIError whose
+// code is in slackPermanentErrors is permanent; everything else (other codes,
+// non-200 HTTP such as 429/5xx, network and decode errors) is transient.
+func classifySlack(err error) error {
+	var apiErr *slackAPIError
+	if errors.As(err, &apiErr) && slackPermanentErrors[apiErr.Code] {
 		return permanent(err)
 	}
 	return transient(err)

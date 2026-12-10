@@ -1286,6 +1286,38 @@ func TestAlertQueueStatusCheckNarrowed(t *testing.T) {
 	assert.Error(t, err, "channel_results must be a JSON object")
 }
 
+// The channel_results domain only admits the four sqlc.ChannelOutcome values,
+// on both tables and through the generated queries.
+func TestChannelResultsDomainRejectsUnknownOutcomes(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "outcome-check@example.com")
+	m := createTestMonitor(t, q, user.ID, "outcome-check-svc")
+
+	good := `{"email":"sent","discord":"transient","slack":"permanent","x":"unavailable"}`
+	_, err := pool.Exec(ctx, "INSERT INTO alert_queue (monitor_id, alert_type, channel_results) VALUES ($1, 'down', $2)", m.ID, good)
+	require.NoError(t, err, "all four outcomes are accepted")
+	for _, bad := range []string{
+		`{"email":"bogus"}`,
+		`{"email":"Sent"}`,
+		`{"email":1}`,
+		`{"email":null}`,
+		`{"email":["sent"]}`,
+		`{"email":{"a":"sent"}}`,
+		`{"email":"sent","slack":"nope"}`,
+	} {
+		_, err := pool.Exec(ctx, "INSERT INTO alert_queue (monitor_id, alert_type, channel_results) VALUES ($1, 'down', $2)", m.ID, bad)
+		assert.Error(t, err, "alert_queue must reject %s", bad)
+		_, err = pool.Exec(ctx, "INSERT INTO alert_history (id, monitor_id, alert_type, status, created_at, channel_results) VALUES (gen_random_uuid(), $1, 'down', 'failed', now(), $2)", m.ID, bad)
+		assert.Error(t, err, "alert_history must reject %s", bad)
+	}
+
+	_, alert := processingDownAlert(t, q, "outcome-check-2@example.com", "outcome-check-2-svc")
+	_, err = q.RetryAlert(ctx, sqlc.RetryAlertParams{ID: alert.ID, ChannelResults: sqlc.ChannelResults{"email": "bogus"}})
+	assert.Error(t, err, "generated queries hit the same CHECK")
+}
+
 // ClaimStaleProcessing claims only alerts stuck in processing past the
 // threshold, leaves them processing with a fresh processed_at, and does not
 // claim them again until the threshold passes once more.
