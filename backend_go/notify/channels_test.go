@@ -38,8 +38,8 @@ func TestRestrict(t *testing.T) {
 // Send applies the restriction itself: with Slack off, a Slack-only monitor's
 // alert goes out by email instead of completing with no channel.
 func TestSend_TurnedOffChannelFallsBack(t *testing.T) {
-	smtp := &mockSMTPAlerter{}
-	svc := NewNotificationService(map[string]bool{ChannelEmail: true, ChannelDiscord: true}, smtp, nil, nil)
+	smtp := newFakeEmail()
+	svc := NewNotificationService(map[string]bool{ChannelEmail: true, ChannelDiscord: true}, smtp)
 
 	sent, err := svc.Send(context.Background(), sqlc.AlertTypeDown, AlertContext{
 		MonitorName: "slack-only", Email: "u@example.com", NotifySlack: true,
@@ -47,7 +47,7 @@ func TestSend_TurnedOffChannelFallsBack(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.Equal(t, []string{ChannelEmail}, sent)
-	assert.Len(t, smtp.downCalls, 1)
+	assert.Len(t, smtp.of(sqlc.AlertTypeDown), 1)
 }
 
 func TestChannelsOn(t *testing.T) {

@@ -110,7 +110,7 @@ func (d *DiscordHTTP) readError(resp *http.Response) error {
 
 // ── DiscordAlerter ──────────────────────────────────────────────────────────
 
-// DiscordAlerter sends alert notifications via the Discord Bot API.
+// DiscordAlerter is the Discord Adapter: it sends alerts via the Discord Bot API.
 // It supports both DMs (via discord user ID) and channel messages.
 type DiscordAlerter struct {
 	*DiscordHTTP
@@ -142,14 +142,14 @@ func allowedMentions(pingChannel bool) map[string]any {
 	return map[string]any{"parse": parse}
 }
 
-// formatMessage builds a Discord alert message with an optional @here prefix
-// (added when sending to a channel rather than a DM).
-func formatMessage(channelID, template, monitorName string) string {
+// outageMessage builds a Discord down/recovery message with an optional @here
+// prefix (added when sending to a channel rather than a DM).
+func outageMessage(template string, ac AlertContext) string {
 	return fmt.Sprintf(template,
-		herePrefix(channelID),
-		monitorName,
-		monitorName,
-		time.Now().UTC().Format("Mon, Jan 2 2006 at 3:04 PM UTC"),
+		herePrefix(ac.DiscordChannelID),
+		ac.MonitorName,
+		ac.MonitorName,
+		formatAlertTime(ac.OccurredAt),
 	)
 }
 
@@ -164,28 +164,46 @@ const (
 		"Recovered at: %s"
 )
 
-// SendDownAlert sends a down alert to the specified Discord target.
-// If channelID is non-empty, it sends to that channel. Otherwise, it DMs the
-// user identified by discordUserID. Returns an error if neither is provided.
-func (d *DiscordAlerter) SendDownAlert(ctx context.Context, monitorName, discordUserID, channelID string) error {
-	return d.send(ctx, discordUserID, channelID, formatMessage(channelID, downTemplate, monitorName), channelID != "")
+// discordMessage is one rendered Discord alert. ping lets the message's own
+// @here notify the channel (see allowedMentions).
+type discordMessage struct {
+	content string
+	ping    bool
 }
 
-// SendRecoveryAlert sends a recovery alert to the specified Discord target.
-func (d *DiscordAlerter) SendRecoveryAlert(ctx context.Context, monitorName, discordUserID, channelID string) error {
-	return d.send(ctx, discordUserID, channelID, formatMessage(channelID, recoveryTemplate, monitorName), channelID != "")
+// discordTemplates renders each alert kind for Discord. Only down and recovery
+// alerts to a channel carry @here and may ping. A custom alert deliberately
+// does not claim the monitor is down — heartbeats are still arriving — and its
+// text is service-reported, so nothing in it may ping; its bold header is
+// Discord-specific, the body underneath is shared via customAlertBody.
+var discordTemplates = byKind[func(ac AlertContext) discordMessage]{
+	func(ac AlertContext) discordMessage { // down
+		return discordMessage{outageMessage(downTemplate, ac), ac.DiscordChannelID != ""}
+	},
+	func(ac AlertContext) discordMessage { // recovery
+		return discordMessage{outageMessage(recoveryTemplate, ac), ac.DiscordChannelID != ""}
+	},
+	func(ac AlertContext) discordMessage { // custom
+		header := fmt.Sprintf("**dogGO Notice: %s reported an issue**\n\n", ac.MonitorName)
+		return discordMessage{header + customAlertBody(ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage, ac.OccurredAt, "\n\n"), false}
+	},
+	func(ac AlertContext) discordMessage { // monitoring gap
+		return discordMessage{gapMessage(ac.MonitorName), false}
+	},
 }
 
-// SendCustomAlert sends a service-reported status/message to the specified
-// Discord target. Either status or message may be empty, but not both.
-// It deliberately does not claim the monitor is down — heartbeats are still
-// arriving; the service is reporting a problem the dead-man's-switch cannot
-// see. No @here: the text is service-reported, so nothing in the message may
-// ping. The header (bold markdown) is Discord-specific; the body underneath is shared with Slack/SMTP via customAlertBody.
-func (d *DiscordAlerter) SendCustomAlert(ctx context.Context, monitorName, discordUserID, channelID, status, message string) error {
-	header := fmt.Sprintf("**dogGO Notice: %s reported an issue**\n\n", monitorName)
-	content := header + customAlertBody(monitorName, status, message, "\n\n")
-	return d.send(ctx, discordUserID, channelID, content, false)
+// Channel returns ChannelDiscord.
+func (d *DiscordAlerter) Channel() string { return ChannelDiscord }
+
+// Deliver sends a kind alert to ac.DiscordChannelID, or, when that is empty,
+// as a DM to ac.DiscordUserID. Returns an error if neither is set.
+func (d *DiscordAlerter) Deliver(ctx context.Context, kind string, ac AlertContext) error {
+	render, err := discordTemplates.get(kind)
+	if err != nil {
+		return err
+	}
+	m := render(ac)
+	return d.send(ctx, ac.DiscordUserID, ac.DiscordChannelID, m.content, m.ping)
 }
 
 // send delivers a message to the given channel or DM. If channelID is empty,

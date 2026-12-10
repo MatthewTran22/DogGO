@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchemgo/encrypt"
+
+	"watchemgo/db/sqlc"
 )
 
 // encryptToken encrypts a plaintext token for use in tests.
@@ -36,7 +38,7 @@ func newTestSlackClient(serverURL string) *SlackClient {
 	return c
 }
 
-func TestSlackAlerter_SendDownAlert_Success(t *testing.T) {
+func TestSlackAlerter_DeliverDown_Success(t *testing.T) {
 	var gotAuth string
 	var gotBody map[string]string
 
@@ -51,7 +53,7 @@ func TestSlackAlerter_SendDownAlert_Success(t *testing.T) {
 	alerter := newTestSlackAlerter(srv.URL)
 	token := encryptToken(t, "xoxb-test-token")
 
-	err := alerter.SendDownAlert(context.Background(), "prod-api", "C01234ABCDE", token)
+	err := alerter.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", SlackChannelID: "C01234ABCDE", SlackBotToken: token})
 	require.NoError(t, err)
 
 	assert.Equal(t, "Bearer xoxb-test-token", gotAuth)
@@ -59,7 +61,7 @@ func TestSlackAlerter_SendDownAlert_Success(t *testing.T) {
 	assert.Contains(t, gotBody["text"], "prod-api is DOWN")
 }
 
-func TestSlackAlerter_SendRecoveryAlert_Success(t *testing.T) {
+func TestSlackAlerter_DeliverRecovery_Success(t *testing.T) {
 	var gotBody map[string]string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +74,7 @@ func TestSlackAlerter_SendRecoveryAlert_Success(t *testing.T) {
 	alerter := newTestSlackAlerter(srv.URL)
 	token := encryptToken(t, "xoxb-test-token")
 
-	err := alerter.SendRecoveryAlert(context.Background(), "prod-api", "C01234ABCDE", token)
+	err := alerter.Deliver(context.Background(), sqlc.AlertTypeRecovery, AlertContext{MonitorName: "prod-api", SlackChannelID: "C01234ABCDE", SlackBotToken: token})
 	require.NoError(t, err)
 
 	assert.Contains(t, gotBody["text"], "prod-api is back online")
@@ -82,7 +84,7 @@ func TestSlackAlerter_EmptyChannel(t *testing.T) {
 	alerter := newTestSlackAlerter("http://unused")
 	token := encryptToken(t, "xoxb-test-token")
 
-	err := alerter.SendDownAlert(context.Background(), "prod-api", "", token)
+	err := alerter.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", SlackBotToken: token})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid channel ID")
 }
@@ -90,7 +92,7 @@ func TestSlackAlerter_EmptyChannel(t *testing.T) {
 func TestSlackAlerter_EmptyToken(t *testing.T) {
 	alerter := newTestSlackAlerter("http://unused")
 
-	err := alerter.SendDownAlert(context.Background(), "prod-api", "C01234ABCDE", "")
+	err := alerter.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", SlackChannelID: "C01234ABCDE"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "no bot token")
 }
@@ -105,7 +107,7 @@ func TestSlackAlerter_APIError(t *testing.T) {
 	alerter := newTestSlackAlerter(srv.URL)
 	token := encryptToken(t, "xoxb-test-token")
 
-	err := alerter.SendDownAlert(context.Background(), "prod-api", "C01234ABCDE", token)
+	err := alerter.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", SlackChannelID: "C01234ABCDE", SlackBotToken: token})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "channel_not_found")
 }
@@ -117,7 +119,7 @@ func TestSlackAlerter_ContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := alerter.SendDownAlert(ctx, "prod-api", "C01234ABCDE", token)
+	err := alerter.Deliver(ctx, sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", SlackChannelID: "C01234ABCDE", SlackBotToken: token})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "context cancelled")
 }
@@ -125,7 +127,7 @@ func TestSlackAlerter_ContextCancelled(t *testing.T) {
 func TestSlackAlerter_DecryptError(t *testing.T) {
 	alerter := newTestSlackAlerter("http://unused")
 
-	err := alerter.SendDownAlert(context.Background(), "prod-api", "C01234ABCDE", "not-valid-encrypted-data")
+	err := alerter.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", SlackChannelID: "C01234ABCDE", SlackBotToken: "not-valid-encrypted-data"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "decrypt")
 }
@@ -305,13 +307,13 @@ func TestSlackAlerter_SenderMarkupEscaped(t *testing.T) {
 		send func(a *SlackAlerter, token string) error
 	}{
 		{"custom status", func(a *SlackAlerter, token string) error {
-			return a.SendCustomAlert(ctx, "prod-api", "C01234ABCDE", token, injected, "")
+			return a.Deliver(ctx, sqlc.AlertTypeCustom, AlertContext{MonitorName: "prod-api", SlackChannelID: "C01234ABCDE", SlackBotToken: token, ServiceStatus: injected})
 		}},
 		{"custom message", func(a *SlackAlerter, token string) error {
-			return a.SendCustomAlert(ctx, "prod-api", "C01234ABCDE", token, "", injected)
+			return a.Deliver(ctx, sqlc.AlertTypeCustom, AlertContext{MonitorName: "prod-api", SlackChannelID: "C01234ABCDE", SlackBotToken: token, ServiceMessage: injected})
 		}},
 		{"custom monitor name", func(a *SlackAlerter, token string) error {
-			return a.SendCustomAlert(ctx, injected, "C01234ABCDE", token, "degraded", "pool low")
+			return a.Deliver(ctx, sqlc.AlertTypeCustom, AlertContext{MonitorName: injected, SlackChannelID: "C01234ABCDE", SlackBotToken: token, ServiceStatus: "degraded", ServiceMessage: "pool low"})
 		}},
 	}
 	for _, tt := range tests {
@@ -328,14 +330,14 @@ func TestSlackAlerter_SenderMarkupEscaped(t *testing.T) {
 
 func TestSlackAlerter_DownAlertKeepsOwnChannelPing(t *testing.T) {
 	text := captureSlackText(t, func(a *SlackAlerter, token string) error {
-		return a.SendDownAlert(context.Background(), "prod-api", "C01234ABCDE", token)
+		return a.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "prod-api", SlackChannelID: "C01234ABCDE", SlackBotToken: token})
 	})
 	assert.True(t, strings.HasPrefix(text, "<!channel>"))
 }
 
 func TestSlackAlerter_RecoveryAlertHasNoPing(t *testing.T) {
 	text := captureSlackText(t, func(a *SlackAlerter, token string) error {
-		return a.SendRecoveryAlert(context.Background(), "prod-api", "C01234ABCDE", token)
+		return a.Deliver(context.Background(), sqlc.AlertTypeRecovery, AlertContext{MonitorName: "prod-api", SlackChannelID: "C01234ABCDE", SlackBotToken: token})
 	})
 	assert.NotContains(t, text, "<!channel>")
 }
