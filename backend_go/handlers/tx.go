@@ -20,8 +20,7 @@ type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
-// TxDB is a database that serves plain queries and begins transactions; the
-// handler constructors take one. *pgxpool.Pool satisfies this.
+// TxDB serves queries and begins transactions, as *pgxpool.Pool does.
 type TxDB interface {
 	sqlc.DBTX
 	TxBeginner
