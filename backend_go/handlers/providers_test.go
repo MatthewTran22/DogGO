@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
@@ -84,6 +83,13 @@ func (m *mockProviderQuerier) DeleteUser(ctx context.Context, id uuid.UUID) erro
 	return nil
 }
 
+// newProviderHandler wires q as the handler's querier and, through the test
+// TxRunner, as the querier Unlink's transaction sees — as main.go does with
+// the real pool.
+func newProviderHandler(q ProviderQuerier) *ProviderHandler {
+	return &ProviderHandler{Queries: q, Tx: txFor(q)}
+}
+
 // --- List tests ---
 
 func TestProviderList_Success(t *testing.T) {
@@ -92,12 +98,12 @@ func TestProviderList_Success(t *testing.T) {
 		{Provider: "github", ProviderID: "gh-456"},
 	}
 
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		getProvidersFn: func(_ context.Context, userID uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error) {
 			assert.Equal(t, testUserID, userID)
 			return providers, nil
 		},
-	}}
+	})
 
 	req := authReq(http.MethodGet, "/api/user/providers", nil)
 	rec := serve(h.List, req)
@@ -112,7 +118,7 @@ func TestProviderList_Success(t *testing.T) {
 }
 
 func TestProviderList_Empty(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	h := newProviderHandler(&mockProviderQuerier{})
 
 	req := authReq(http.MethodGet, "/api/user/providers", nil)
 	rec := serve(h.List, req)
@@ -125,7 +131,7 @@ func TestProviderList_Empty(t *testing.T) {
 }
 
 func TestProviderList_Unauthenticated(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	h := newProviderHandler(&mockProviderQuerier{})
 
 	req := unauthReq(http.MethodGet, "/api/user/providers")
 	rec := serve(h.List, req)
@@ -134,11 +140,11 @@ func TestProviderList_Unauthenticated(t *testing.T) {
 }
 
 func TestProviderList_DBError(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		getProvidersFn: func(context.Context, uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error) {
 			return nil, fmt.Errorf("connection refused")
 		},
-	}}
+	})
 
 	req := authReq(http.MethodGet, "/api/user/providers", nil)
 	rec := serve(h.List, req)
@@ -149,13 +155,13 @@ func TestProviderList_DBError(t *testing.T) {
 // --- Unlink tests ---
 
 func TestProviderUnlink_Success(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		unlinkProviderFn: func(_ context.Context, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
 			assert.Equal(t, testUserID, arg.UserID)
 			assert.Equal(t, "github", arg.Provider)
 			return pgconn.NewCommandTag("DELETE 1"), nil
 		},
-	}}
+	})
 
 	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
 	req.SetPathValue("provider", "github")
@@ -164,106 +170,119 @@ func TestProviderUnlink_Success(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, rec.Code)
 }
 
-// The last-provider guard is only safe if the user row is locked, in its own
-// statement, before the guarded delete runs.
-func TestProviderUnlink_LocksUserBeforeDeleting(t *testing.T) {
-	var order []string
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
-		lockUserFn: func(_ context.Context, id uuid.UUID) error {
-			assert.Equal(t, testUserID, id)
-			order = append(order, "lock")
-			return nil
+// TestProviderUnlink_Transaction drives Unlink through the test TxRunner. The
+// last-provider guard is only safe if the user row is locked, in its own
+// statement, before the guarded delete runs, both inside one transaction; the
+// token read before it and the 0-row disambiguation after it stay on
+// h.Queries, outside the transaction.
+func TestProviderUnlink_Transaction(t *testing.T) {
+	boom := errors.New("boom")
+	google := []sqlc.GetProvidersByUserIDRow{{Provider: "google", ProviderID: "g-123"}}
+	tests := []struct {
+		name       string
+		provider   string
+		lockErr    error
+		unlinkTag  string
+		unlinkErr  error
+		commitErr  error
+		wantStatus int
+		wantBody   string
+		wantCalls  []string
+		wantCommit bool
+	}{
+		{
+			name: "unlink commits", provider: "github", unlinkTag: "DELETE 1",
+			wantStatus: http.StatusNoContent, wantCalls: []string{"lock", "unlink"}, wantCommit: true,
 		},
-		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
-			order = append(order, "unlink")
-			return pgconn.NewCommandTag("DELETE 1"), nil
+		{
+			name: "last-provider guard is a 409", provider: "google", unlinkTag: "DELETE 0",
+			wantStatus: http.StatusConflict, wantBody: "cannot unlink last provider", wantCalls: []string{"lock", "unlink"}, wantCommit: true,
 		},
+		{
+			name: "provider not linked is a 404", provider: "github", unlinkTag: "DELETE 0",
+			wantStatus: http.StatusNotFound, wantBody: "provider not linked", wantCalls: []string{"lock", "unlink"}, wantCommit: true,
+		},
+		{
+			name: "lock failure rolls back", provider: "github", lockErr: boom,
+			wantStatus: http.StatusInternalServerError, wantBody: "database error", wantCalls: []string{"lock"},
+		},
+		{
+			name: "delete failure rolls back", provider: "github", unlinkErr: boom,
+			wantStatus: http.StatusInternalServerError, wantBody: "database error", wantCalls: []string{"lock", "unlink"},
+		},
+		{
+			name: "commit failure is a 500", provider: "github", unlinkTag: "DELETE 1", commitErr: boom,
+			wantStatus: http.StatusInternalServerError, wantBody: "database error", wantCalls: []string{"lock", "unlink"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls []string
+			inTx := &mockProviderQuerier{
+				lockUserFn: func(_ context.Context, id uuid.UUID) error {
+					assert.Equal(t, testUserID, id)
+					calls = append(calls, "lock")
+					return tt.lockErr
+				},
+				unlinkProviderFn: func(_ context.Context, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+					assert.Equal(t, sqlc.UnlinkProviderParams{UserID: testUserID, Provider: tt.provider}, arg)
+					calls = append(calls, "unlink")
+					return pgconn.NewCommandTag(tt.unlinkTag), tt.unlinkErr
+				},
+			}
+			outside := &mockProviderQuerier{
+				lockUserFn: func(context.Context, uuid.UUID) error {
+					t.Error("LockUser must run inside the transaction")
+					return nil
+				},
+				unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+					t.Error("UnlinkProvider must run inside the transaction")
+					return pgconn.CommandTag{}, nil
+				},
+				getProvidersFn: func(context.Context, uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error) {
+					return google, nil
+				},
+			}
+			tx := txFor[ProviderQuerier](inTx)
+			tx.commitErr = tt.commitErr
+			h := &ProviderHandler{Queries: outside, Tx: tx}
+
+			req := authReq(http.MethodDelete, "/api/user/providers/"+tt.provider, nil)
+			req.SetPathValue("provider", tt.provider)
+			rec := serve(h.Unlink, req)
+
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			assert.Contains(t, rec.Body.String(), tt.wantBody)
+			assert.Equal(t, tt.wantCalls, calls)
+			if tt.wantCommit {
+				tx.assertCommitted(t)
+			} else {
+				tx.assertRolledBack(t)
+			}
+		})
+	}
+}
+
+func TestProviderUnlink_BeginFailureIs500(t *testing.T) {
+	q := &mockProviderQuerier{lockUserFn: func(context.Context, uuid.UUID) error {
+		t.Error("no statement may run when the transaction cannot begin")
+		return nil
 	}}
+	tx := txFor[ProviderQuerier](q)
+	tx.beginErr = errors.New("no connections")
+	h := &ProviderHandler{Queries: q, Tx: tx}
 
 	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
 	req.SetPathValue("provider", "github")
 	rec := serve(h.Unlink, req)
 
-	assert.Equal(t, http.StatusNoContent, rec.Code)
-	assert.Equal(t, []string{"lock", "unlink"}, order)
-}
-
-func TestProviderUnlink_TxPath_LocksThenDeletesThenCommits(t *testing.T) {
-	var sqls []string
-	tx := &fakeTx{execFn: func(sql string) error { sqls = append(sqls, sql); return nil }}
-	h := &ProviderHandler{
-		Queries: &mockProviderQuerier{getProvidersFn: func(context.Context, uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error) {
-			return nil, nil
-		}},
-		Pool: &mockTxBeginner{beginFn: func(context.Context) (pgx.Tx, error) { return tx, nil }},
-	}
-
-	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
-	req.SetPathValue("provider", "github")
-	h.Unlink(httptest.NewRecorder(), req)
-
-	require.Len(t, sqls, 2)
-	assert.Contains(t, sqls[0], "FOR UPDATE", "first statement must lock the user row")
-	assert.Contains(t, sqls[1], "DELETE FROM user_providers", "the guarded delete must run after the lock")
-	assert.True(t, tx.committed)
-}
-
-func TestProviderUnlink_TxPath_BeginFails(t *testing.T) {
-	h := &ProviderHandler{
-		Queries: &mockProviderQuerier{},
-		Pool:    &mockTxBeginner{beginFn: func(context.Context) (pgx.Tx, error) { return nil, errors.New("no connections") }},
-	}
-	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
-	req.SetPathValue("provider", "github")
-	rec := serve(h.Unlink, req)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
-}
-
-func TestProviderUnlink_LastProvider(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
-		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
-			// Atomic query returns 0 rows because it's the last provider.
-			return pgconn.NewCommandTag("DELETE 0"), nil
-		},
-		getProvidersFn: func(context.Context, uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error) {
-			// The provider IS in the list — so it must be the last-provider guard.
-			return []sqlc.GetProvidersByUserIDRow{
-				{Provider: "google", ProviderID: "g-123"},
-			}, nil
-		},
-	}}
-
-	req := authReq(http.MethodDelete, "/api/user/providers/google", nil)
-	req.SetPathValue("provider", "google")
-	rec := serve(h.Unlink, req)
-
-	assert.Equal(t, http.StatusConflict, rec.Code)
-	assert.Contains(t, rec.Body.String(), "cannot unlink last provider")
-}
-
-func TestProviderUnlink_NotLinked(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
-		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
-			return pgconn.NewCommandTag("DELETE 0"), nil
-		},
-		getProvidersFn: func(context.Context, uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error) {
-			// The user has google, but they tried to unlink github.
-			return []sqlc.GetProvidersByUserIDRow{
-				{Provider: "google", ProviderID: "g-123"},
-			}, nil
-		},
-	}}
-
-	req := authReq(http.MethodDelete, "/api/user/providers/github", nil)
-	req.SetPathValue("provider", "github")
-	rec := serve(h.Unlink, req)
-
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-	assert.Contains(t, rec.Body.String(), "provider not linked")
+	assert.Zero(t, tx.runs)
 }
 
 func TestProviderUnlink_InvalidProvider(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	h := newProviderHandler(&mockProviderQuerier{})
 
 	req := authReq(http.MethodDelete, "/api/user/providers/twitter", nil)
 	req.SetPathValue("provider", "twitter")
@@ -274,7 +293,7 @@ func TestProviderUnlink_InvalidProvider(t *testing.T) {
 }
 
 func TestProviderUnlink_Unauthenticated(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	h := newProviderHandler(&mockProviderQuerier{})
 
 	req := unauthReq(http.MethodDelete, "/api/user/providers/google")
 	req.SetPathValue("provider", "google")
@@ -284,11 +303,11 @@ func TestProviderUnlink_Unauthenticated(t *testing.T) {
 }
 
 func TestProviderUnlink_DBError(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
 			return pgconn.CommandTag{}, fmt.Errorf("connection refused")
 		},
-	}}
+	})
 
 	req := authReq(http.MethodDelete, "/api/user/providers/google", nil)
 	req.SetPathValue("provider", "google")
@@ -299,14 +318,14 @@ func TestProviderUnlink_DBError(t *testing.T) {
 
 func TestProviderUnlink_DisambiguateDBError(t *testing.T) {
 	// UnlinkProvider returns 0 rows, then GetProvidersByUserID also fails.
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
 			return pgconn.NewCommandTag("DELETE 0"), nil
 		},
 		getProvidersFn: func(context.Context, uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error) {
 			return nil, fmt.Errorf("connection reset")
 		},
-	}}
+	})
 
 	req := authReq(http.MethodDelete, "/api/user/providers/google", nil)
 	req.SetPathValue("provider", "google")
@@ -322,14 +341,12 @@ func TestProviderUnlink_InvalidatesDiscordCache(t *testing.T) {
 	// Seed the cache so we can verify it's cleared.
 	discord.cacheUserGuilds(testUserID, nil)
 
-	h := &ProviderHandler{
-		Queries: &mockProviderQuerier{
-			unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
-				return pgconn.NewCommandTag("DELETE 1"), nil
-			},
+	h := newProviderHandler(&mockProviderQuerier{
+		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("DELETE 1"), nil
 		},
-		Discord: discord,
-	}
+	})
+	h.Discord = discord
 
 	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
 	req.SetPathValue("provider", "discord")
@@ -343,14 +360,12 @@ func TestProviderUnlink_InvalidatesDiscordCache(t *testing.T) {
 }
 
 func TestProviderUnlink_NilDiscord_NoPanic(t *testing.T) {
-	h := &ProviderHandler{
-		Queries: &mockProviderQuerier{
-			unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
-				return pgconn.NewCommandTag("DELETE 1"), nil
-			},
+	h := newProviderHandler(&mockProviderQuerier{
+		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("DELETE 1"), nil
 		},
-		Discord: nil,
-	}
+	})
+	h.Discord = nil
 
 	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
 	req.SetPathValue("provider", "discord")
@@ -382,7 +397,7 @@ func TestProviderUnlink_RevokesUpstreamToken(t *testing.T) {
 	ciphertext, err := encrypt.Encrypt([]byte("real-access-token"))
 	require.NoError(t, err)
 
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		getProviderTokensFn: func(_ context.Context, arg sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error) {
 			assert.Equal(t, "discord", arg.Provider)
 			return sqlc.GetProviderTokensRow{
@@ -392,7 +407,7 @@ func TestProviderUnlink_RevokesUpstreamToken(t *testing.T) {
 		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
 			return pgconn.NewCommandTag("DELETE 1"), nil
 		},
-	}}
+	})
 
 	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
 	req.SetPathValue("provider", "discord")
@@ -420,14 +435,14 @@ func TestProviderUnlink_NoStoredToken_SkipsRevoke(t *testing.T) {
 	restore := auth.SetRevokeEndpoints(srv.URL, "http://unused/%s", "http://unused")
 	defer restore()
 
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		getProviderTokensFn: func(context.Context, sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error) {
 			return sqlc.GetProviderTokensRow{}, nil // AccessToken.Valid == false
 		},
 		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
 			return pgconn.NewCommandTag("DELETE 1"), nil
 		},
-	}}
+	})
 
 	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
 	req.SetPathValue("provider", "discord")
@@ -454,7 +469,7 @@ func TestProviderUnlink_RevokeFailure_StillSucceeds(t *testing.T) {
 	ciphertext, err := encrypt.Encrypt([]byte("tok"))
 	require.NoError(t, err)
 
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		getProviderTokensFn: func(context.Context, sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error) {
 			return sqlc.GetProviderTokensRow{
 				AccessToken: pgtype.Text{String: ciphertext, Valid: true},
@@ -463,7 +478,7 @@ func TestProviderUnlink_RevokeFailure_StillSucceeds(t *testing.T) {
 		unlinkProviderFn: func(context.Context, sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
 			return pgconn.NewCommandTag("DELETE 1"), nil
 		},
-	}}
+	})
 
 	req := authReq(http.MethodDelete, "/api/user/providers/discord", nil)
 	req.SetPathValue("provider", "discord")
@@ -483,7 +498,7 @@ func TestProviderUnlink_RevokeFailure_StillSucceeds(t *testing.T) {
 // --- GetProfile tests ---
 
 func TestGetProfile_Success(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		getUserByIDFn: func(_ context.Context, id uuid.UUID) (sqlc.User, error) {
 			assert.Equal(t, testUserID, id)
 			return sqlc.User{
@@ -492,7 +507,7 @@ func TestGetProfile_Success(t *testing.T) {
 				Name:  pgtype.Text{String: "Alice", Valid: true},
 			}, nil
 		},
-	}}
+	})
 
 	req := authReq(http.MethodGet, "/api/user", nil)
 	rec := serve(h.GetProfile, req)
@@ -506,7 +521,7 @@ func TestGetProfile_Success(t *testing.T) {
 }
 
 func TestGetProfile_Unauthenticated(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	h := newProviderHandler(&mockProviderQuerier{})
 
 	req := unauthReq(http.MethodGet, "/api/user")
 	rec := serve(h.GetProfile, req)
@@ -515,11 +530,11 @@ func TestGetProfile_Unauthenticated(t *testing.T) {
 }
 
 func TestGetProfile_DBError(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		getUserByIDFn: func(context.Context, uuid.UUID) (sqlc.User, error) {
 			return sqlc.User{}, fmt.Errorf("connection refused")
 		},
-	}}
+	})
 
 	req := authReq(http.MethodGet, "/api/user", nil)
 	rec := serve(h.GetProfile, req)
@@ -530,7 +545,7 @@ func TestGetProfile_DBError(t *testing.T) {
 // --- UpdateProfile tests ---
 
 func TestUpdateProfile_Success(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		updateUserProfileFn: func(_ context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error) {
 			assert.Equal(t, testUserID, arg.ID)
 			assert.Equal(t, "Bob", arg.Name.String)
@@ -541,7 +556,7 @@ func TestUpdateProfile_Success(t *testing.T) {
 				Name:  arg.Name,
 			}, nil
 		},
-	}}
+	})
 
 	req := authReq(http.MethodPut, "/api/user", map[string]string{
 		"name":  "Bob",
@@ -558,7 +573,7 @@ func TestUpdateProfile_Success(t *testing.T) {
 }
 
 func TestUpdateProfile_ValidationErrors(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	h := newProviderHandler(&mockProviderQuerier{})
 
 	for _, tc := range []struct {
 		name, nameField, email, wantMsg string
@@ -582,7 +597,7 @@ func TestUpdateProfile_ValidationErrors(t *testing.T) {
 }
 
 func TestUpdateProfile_Unauthenticated(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	h := newProviderHandler(&mockProviderQuerier{})
 
 	req := unauthReq(http.MethodPut, "/api/user")
 	rec := serve(h.UpdateProfile, req)
@@ -591,7 +606,7 @@ func TestUpdateProfile_Unauthenticated(t *testing.T) {
 }
 
 func TestUpdateProfile_InvalidBody(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	h := newProviderHandler(&mockProviderQuerier{})
 
 	req := authReq(http.MethodPut, "/api/user", nil)
 	req.Body = http.NoBody
@@ -601,11 +616,11 @@ func TestUpdateProfile_InvalidBody(t *testing.T) {
 }
 
 func TestUpdateProfile_DBError(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		updateUserProfileFn: func(context.Context, sqlc.UpdateUserProfileParams) (sqlc.User, error) {
 			return sqlc.User{}, fmt.Errorf("connection refused")
 		},
-	}}
+	})
 
 	req := authReq(http.MethodPut, "/api/user", map[string]string{
 		"name":  "Bob",
@@ -620,13 +635,13 @@ func TestUpdateProfile_DBError(t *testing.T) {
 
 func TestDeleteAccount_Success(t *testing.T) {
 	deleted := false
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		deleteUserFn: func(_ context.Context, id uuid.UUID) error {
 			assert.Equal(t, testUserID, id)
 			deleted = true
 			return nil
 		},
-	}}
+	})
 
 	req := authReq(http.MethodDelete, "/api/user", nil)
 	rec := serve(h.DeleteAccount, req)
@@ -636,7 +651,7 @@ func TestDeleteAccount_Success(t *testing.T) {
 }
 
 func TestDeleteAccount_Unauthenticated(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	h := newProviderHandler(&mockProviderQuerier{})
 
 	req := unauthReq(http.MethodDelete, "/api/user")
 	rec := serve(h.DeleteAccount, req)
@@ -645,11 +660,11 @@ func TestDeleteAccount_Unauthenticated(t *testing.T) {
 }
 
 func TestDeleteAccount_DBError(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{
+	h := newProviderHandler(&mockProviderQuerier{
 		deleteUserFn: func(context.Context, uuid.UUID) error {
 			return fmt.Errorf("connection refused")
 		},
-	}}
+	})
 
 	req := authReq(http.MethodDelete, "/api/user", nil)
 	rec := serve(h.DeleteAccount, req)
@@ -660,7 +675,7 @@ func TestDeleteAccount_DBError(t *testing.T) {
 // Every provider endpoint shares the userID helper, so a session whose user_id
 // isn't a UUID is rejected the same way as on every other authenticated route.
 func TestProviderHandlers_MalformedSessionUserID(t *testing.T) {
-	h := &ProviderHandler{Queries: &mockProviderQuerier{}}
+	h := newProviderHandler(&mockProviderQuerier{})
 	endpoints := []struct {
 		name   string
 		method string

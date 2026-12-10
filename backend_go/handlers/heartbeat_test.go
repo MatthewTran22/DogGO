@@ -76,6 +76,13 @@ var _ HeartbeatQuerier = (*sqlc.Queries)(nil)
 
 // --- helpers ---
 
+// newHeartbeatHandler wires q as the handler's querier and, through the test
+// TxRunner, as the querier the service-message transaction sees — as main.go
+// does with the real pool.
+func newHeartbeatHandler(q HeartbeatQuerier) *HeartbeatHandler {
+	return &HeartbeatHandler{Queries: q, Tx: txFor(q)}
+}
+
 func bearerReq(method, target, apiKey string) *http.Request {
 	req := httptest.NewRequest(method, target, nil)
 	if apiKey != "" {
@@ -245,7 +252,7 @@ func TestPing_DoesNotWriteEventsOutsideHeartbeatTransaction(t *testing.T) {
 					return monitor, nil
 				},
 			}
-			w := serve((&HeartbeatHandler{Queries: mock}).Ping, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
+			w := serve((newHeartbeatHandler(mock)).Ping, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
 			require.Equal(t, http.StatusOK, w.Code)
 			require.Len(t, mock.recordedHeartbeats, 1)
 			require.Empty(t, mock.insertedEvents, "event insertion must be atomic inside RecordHeartbeat")
@@ -270,7 +277,7 @@ func TestPing_AtomicRecoveryFailure_SucceedsOnFifthRetry(t *testing.T) {
 			return monitor, nil
 		},
 	}
-	hb := &HeartbeatHandler{Queries: mock}
+	hb := newHeartbeatHandler(mock)
 
 	w := serve(hb.Ping, bearerReq(http.MethodPost, "/api/heartbeat", apiKey.String()))
 
@@ -298,7 +305,7 @@ func TestPing_AtomicRecoveryFailure_Returns500AfterFiveRetries(t *testing.T) {
 			return sqlc.RecordHeartbeatRow{}, fmt.Errorf("simulated atomic recovery failure")
 		},
 	}
-	hb := &HeartbeatHandler{Queries: mock}
+	hb := newHeartbeatHandler(mock)
 
 	w := serve(hb.Ping, bearerReq(http.MethodPost, "/api/heartbeat", uuid.New().String()))
 
@@ -385,7 +392,7 @@ func TestPing_ServiceMessage_TriggerMatrix(t *testing.T) {
 					return monitor, nil
 				},
 			}
-			hb := &HeartbeatHandler{Queries: mock}
+			hb := newHeartbeatHandler(mock)
 
 			w := serve(hb.Ping, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(), tt.body))
 
@@ -431,7 +438,7 @@ func TestPing_ServiceMessage_NilBodyDoesNotTrigger(t *testing.T) {
 			return monitor, nil
 		},
 	}
-	hb := &HeartbeatHandler{Queries: mock}
+	hb := newHeartbeatHandler(mock)
 
 	w := serve(hb.Ping, bearerReq(http.MethodGet, "/api/heartbeat", apiKey.String()))
 
@@ -464,7 +471,7 @@ func TestPing_ServiceMessage_MalformedJSON(t *testing.T) {
 					return activeHeartbeatRow(apiKey, "active"), nil
 				},
 			}
-			hb := &HeartbeatHandler{Queries: mock}
+			hb := newHeartbeatHandler(mock)
 
 			w := serve(hb.Ping, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(), tt.body))
 
@@ -489,7 +496,7 @@ func TestPing_ServiceMessage_TrailingDataAccepted(t *testing.T) {
 			return monitor, nil
 		},
 	}
-	hb := &HeartbeatHandler{Queries: mock}
+	hb := newHeartbeatHandler(mock)
 
 	w := serve(hb.Ping, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(), `{"message":"ok"}trailing`))
 
@@ -530,7 +537,7 @@ func TestPing_ServiceMessage_Truncation(t *testing.T) {
 					return monitor, nil
 				},
 			}
-			hb := &HeartbeatHandler{Queries: mock}
+			hb := newHeartbeatHandler(mock)
 
 			body, err := json.Marshal(ServiceMonitorMSG{Message: tt.message})
 			require.NoError(t, err)
@@ -561,7 +568,7 @@ func TestPing_ServiceMessage_StatusTruncated(t *testing.T) {
 			return monitor, nil
 		},
 	}
-	hb := &HeartbeatHandler{Queries: mock}
+	hb := newHeartbeatHandler(mock)
 
 	body, err := json.Marshal(ServiceMonitorMSG{Status: strings.Repeat("s", 5000)})
 	require.NoError(t, err)
@@ -599,7 +606,7 @@ func TestPing_ServiceMessage_TransitionInteraction(t *testing.T) {
 					return monitor, nil
 				},
 			}
-			hb := &HeartbeatHandler{Queries: mock}
+			hb := newHeartbeatHandler(mock)
 
 			w := httptest.NewRecorder()
 			hb.Ping(w, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(),
@@ -639,7 +646,7 @@ func TestPing_ServiceMessage_NotAttemptedOnHeartbeatFailure(t *testing.T) {
 					return sqlc.RecordHeartbeatRow{}, tt.err
 				},
 			}
-			hb := &HeartbeatHandler{Queries: mock}
+			hb := newHeartbeatHandler(mock)
 
 			w := httptest.NewRecorder()
 			hb.Ping(w, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(),
@@ -652,30 +659,36 @@ func TestPing_ServiceMessage_NotAttemptedOnHeartbeatFailure(t *testing.T) {
 	}
 }
 
-// TestPing_ServiceMessage_PersistenceFailuresStillReturn200 keeps the custom
-// path best-effort, matching how transition events and alerts already behave:
-// losing the log row must never fail a heartbeat that actually arrived. With a
-// nil Pool the two writes run in order and stop at the first failure.
-func TestPing_ServiceMessage_PersistenceFailuresStillReturn200(t *testing.T) {
+// TestPing_ServiceMessage_Transaction verifies the event insert and alert
+// enqueue run as one unit of work on the transaction's querier: both commit
+// together or the whole unit rolls back. Either way the write is best-effort,
+// matching how transition events and alerts already behave — losing the log
+// row must never fail a heartbeat that actually arrived.
+func TestPing_ServiceMessage_Transaction(t *testing.T) {
 	tests := []struct {
 		name       string
 		eventErr   error
 		enqueueErr error
-		wantAlerts int
+		commitErr  error
+		wantCommit bool
+		wantAlerts int // enqueue attempts
 	}{
-		{"event insert fails skips enqueue", fmt.Errorf("insert failed"), nil, 0},
-		{"alert enqueue fails", nil, fmt.Errorf("enqueue failed"), 1},
-		{"both would fail, only event attempted", fmt.Errorf("insert failed"), fmt.Errorf("enqueue failed"), 0},
+		{name: "both writes succeed and commit", wantCommit: true, wantAlerts: 1},
+		{name: "event insert fails rolls back and skips enqueue", eventErr: fmt.Errorf("insert failed")},
+		{name: "enqueue fails rolls back the event", enqueueErr: fmt.Errorf("enqueue failed"), wantAlerts: 1},
+		{name: "both would fail, only event attempted", eventErr: fmt.Errorf("insert failed"), enqueueErr: fmt.Errorf("enqueue failed")},
+		{name: "commit fails", commitErr: fmt.Errorf("commit failed"), wantAlerts: 1},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			apiKey := uuid.New()
-			monitor := activeHeartbeatRow(apiKey, "active")
-			mock := &mockHeartbeatQuerier{
+			plain := &mockHeartbeatQuerier{
 				recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-					return monitor, nil
+					return activeHeartbeatRow(apiKey, "active"), nil
 				},
+			}
+			inTx := &mockHeartbeatQuerier{
 				insertMonitorEventFn: func(_ context.Context, _ sqlc.InsertMonitorEventParams) error {
 					return tt.eventErr
 				},
@@ -683,95 +696,67 @@ func TestPing_ServiceMessage_PersistenceFailuresStillReturn200(t *testing.T) {
 					return sqlc.AlertQueue{}, tt.enqueueErr
 				},
 			}
-			hb := &HeartbeatHandler{Queries: mock}
+			tx := txFor[HeartbeatQuerier](inTx)
+			tx.commitErr = tt.commitErr
+			hb := &HeartbeatHandler{Queries: plain, Tx: tx}
 
-			w := httptest.NewRecorder()
-			hb.Ping(w, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(),
+			w := serve(hb.Ping, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(),
 				`{"message":"upstream slow","status":"warning"}`))
 
-			require.Equal(t, http.StatusOK, w.Code)
-			assert.Len(t, eventsOfType(mock.insertedEvents, sqlc.MonitorEventCustom), 1)
-			assert.Len(t, alertsOfType(mock.enqueuedAlerts, sqlc.AlertTypeCustom), tt.wantAlerts)
-
+			require.Equal(t, http.StatusOK, w.Code, "heartbeat itself must still succeed")
 			var body map[string]string
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&body))
 			assert.Equal(t, "active", body["status"])
+
+			assert.Len(t, eventsOfType(inTx.insertedEvents, sqlc.MonitorEventCustom), 1)
+			assert.Len(t, alertsOfType(inTx.enqueuedAlerts, sqlc.AlertTypeCustom), tt.wantAlerts)
+			assert.Empty(t, plain.insertedEvents, "service-message writes must go through the tx, not h.Queries")
+			assert.Empty(t, plain.enqueuedAlerts, "service-message writes must go through the tx, not h.Queries")
+			if tt.wantCommit {
+				tx.assertCommitted(t)
+			} else {
+				tx.assertRolledBack(t)
+			}
 		})
 	}
 }
 
-// TestPing_ServiceMessage_Transaction verifies the event insert and alert
-// enqueue share one transaction: both commit together, or neither does.
-func TestPing_ServiceMessage_Transaction(t *testing.T) {
-	tests := []struct {
-		name          string
-		tx            fakeTx
-		beginErr      error
-		wantCommitted bool
-		wantQueryRows int // enqueue attempts
-		wantExecs     int // event insert attempts
-	}{
-		{"both writes succeed and commit", fakeTx{}, nil, true, 1, 1},
-		{"event insert fails rolls back and skips enqueue", fakeTx{execErr: fmt.Errorf("insert failed")}, nil, false, 0, 1},
-		{"enqueue fails rolls back the event", fakeTx{scanErr: fmt.Errorf("enqueue failed")}, nil, false, 1, 1},
-		{"commit fails", fakeTx{commitErr: fmt.Errorf("commit failed")}, nil, false, 1, 1},
-		{"begin fails writes nothing", fakeTx{}, fmt.Errorf("no connections"), false, 0, 0},
+func TestPing_ServiceMessage_BeginFailureWritesNothing(t *testing.T) {
+	apiKey := uuid.New()
+	mock := &mockHeartbeatQuerier{
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return activeHeartbeatRow(apiKey, "active"), nil
+		},
 	}
+	tx := txFor[HeartbeatQuerier](mock)
+	tx.beginErr = fmt.Errorf("no connections")
+	hb := &HeartbeatHandler{Queries: mock, Tx: tx}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			apiKey := uuid.New()
-			mock := &mockHeartbeatQuerier{
-				recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-					return activeHeartbeatRow(apiKey, "active"), nil
-				},
-			}
-			tx := tt.tx
-			hb := &HeartbeatHandler{
-				Queries: mock,
-				Pool: &mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) {
-					if tt.beginErr != nil {
-						return nil, tt.beginErr
-					}
-					return &tx, nil
-				}},
-			}
+	w := serve(hb.Ping, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(),
+		`{"message":"upstream slow","status":"warning"}`))
 
-			w := httptest.NewRecorder()
-			hb.Ping(w, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(),
-				`{"message":"upstream slow","status":"warning"}`))
-
-			require.Equal(t, http.StatusOK, w.Code, "heartbeat itself must still succeed")
-			assert.Equal(t, tt.wantExecs, tx.execs)
-			assert.Equal(t, tt.wantQueryRows, tx.queryRows)
-			assert.Equal(t, tt.wantCommitted, tx.committed)
-			assert.Empty(t, mock.insertedEvents, "service-message writes must go through the tx, not h.Queries")
-			assert.Empty(t, mock.enqueuedAlerts, "service-message writes must go through the tx, not h.Queries")
-		})
-	}
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Zero(t, tx.runs)
+	assert.Empty(t, mock.insertedEvents)
+	assert.Empty(t, mock.enqueuedAlerts)
 }
 
 // TestPing_NoServiceMessage_NoTransaction checks that a plain heartbeat never
 // opens a transaction.
 func TestPing_NoServiceMessage_NoTransaction(t *testing.T) {
 	apiKey := uuid.New()
-	began := false
-	hb := &HeartbeatHandler{
-		Queries: &mockHeartbeatQuerier{
-			recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
-				return activeHeartbeatRow(apiKey, "active"), nil
-			},
+	mock := &mockHeartbeatQuerier{
+		recordHeartbeatFn: func(_ context.Context, _ uuid.UUID) (sqlc.RecordHeartbeatRow, error) {
+			return activeHeartbeatRow(apiKey, "active"), nil
 		},
-		Pool: &mockTxBeginner{beginFn: func(_ context.Context) (pgx.Tx, error) {
-			began = true
-			return &fakeTx{}, nil
-		}},
 	}
+	tx := txFor[HeartbeatQuerier](mock)
+	hb := &HeartbeatHandler{Queries: mock, Tx: tx}
 
 	w := serve(hb.Ping, bearerReqBody(http.MethodPost, "/api/heartbeat", apiKey.String(), ""))
 
 	require.Equal(t, http.StatusOK, w.Code)
-	assert.False(t, began)
+	assert.Zero(t, tx.runs)
 }
 
 // TestPing_ServiceMessage_OversizedBodyRejected checks the 1 MB read guard.
@@ -784,7 +769,7 @@ func TestPing_ServiceMessage_OversizedBodyRejected(t *testing.T) {
 			return activeHeartbeatRow(apiKey, "active"), nil
 		},
 	}
-	hb := &HeartbeatHandler{Queries: mock}
+	hb := newHeartbeatHandler(mock)
 
 	body, err := json.Marshal(ServiceMonitorMSG{Message: strings.Repeat("a", (1<<20)+1)})
 	require.NoError(t, err)
