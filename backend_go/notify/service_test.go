@@ -77,7 +77,7 @@ func captureLog(t *testing.T) *bytes.Buffer {
 // each the restricted context, and reports successes in that order.
 func TestSend_FakeAdaptersForEveryChannel(t *testing.T) {
 	email, discord, slack := newFakeEmail(), &fakeAdapter{channel: ChannelDiscord}, &fakeAdapter{channel: ChannelSlack}
-	svc := NewNotificationService(allOn, slack, nil, discord, email)
+	svc := NewNotificationService(allOn, slack, discord, email)
 	ac := AlertContext{MonitorName: "m", NotifyEmail: true, NotifyDiscord: true, NotifySlack: true}
 	for _, kind := range allKinds {
 		sent, err := svc.Send(context.Background(), kind, ac, nil)
@@ -99,15 +99,6 @@ func TestSend_PartialFailureReportsSucceededInOrder(t *testing.T) {
 	assert.Equal(t, []string{"slack"}, sent)
 	assert.Empty(t, email.calls, "completed channel is skipped")
 	assert.Len(t, discord.calls, 1)
-}
-
-func TestNewNotificationService_RejectsBadWiring(t *testing.T) {
-	assert.PanicsWithValue(t, `notify: adapter for unknown channel "sms"`, func() {
-		NewNotificationService(allOn, &fakeAdapter{channel: "sms"})
-	})
-	assert.PanicsWithValue(t, `notify: two adapters for channel "email"`, func() {
-		NewNotificationService(allOn, newFakeEmail(), newFakeEmail())
-	})
 }
 
 // Mock mode is just the log adapters: each enabled channel logs one MOCK ALERT

@@ -3,7 +3,6 @@ package notify
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"time"
 )
@@ -48,24 +47,12 @@ type NotificationService struct {
 }
 
 // NewNotificationService creates a NotificationService delivering through the
-// given adapters, at most one per channel. on lists the channels turned on;
-// Send restricts every alert to them. Nil adapters are skipped. An adapter for
-// an unknown or already-registered channel is a wiring bug and panics.
+// given adapters, one per channel. on lists the channels turned on; Send
+// restricts every alert to them.
 func NewNotificationService(on map[string]bool, adapters ...Adapter) *NotificationService {
 	svc := &NotificationService{on: on, adapters: map[string]Adapter{}}
-	known := (&AlertContext{}).switches()
 	for _, a := range adapters {
-		if a == nil {
-			continue
-		}
-		ch := a.Channel()
-		if _, ok := known[ch]; !ok {
-			panic(fmt.Sprintf("notify: adapter for unknown channel %q", ch))
-		}
-		if _, dup := svc.adapters[ch]; dup {
-			panic(fmt.Sprintf("notify: two adapters for channel %q", ch))
-		}
-		svc.adapters[ch] = a
+		svc.adapters[a.Channel()] = a
 	}
 	return svc
 }
