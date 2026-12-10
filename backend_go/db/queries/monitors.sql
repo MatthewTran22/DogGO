@@ -50,7 +50,8 @@ WHERE m.user_id = @user_id
 ORDER BY
   CASE WHEN @sort::text = 'name' THEN m.name END ASC,
   CASE WHEN @sort::text = 'status' THEN
-    CASE m.status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END
+    -- The status users see (effective_status), needing attention first.
+    CASE m.effective_status WHEN 'down' THEN 0 WHEN 'unknown' THEN 1 WHEN 'active' THEN 2 ELSE 3 END
   END ASC,
   m.created_at DESC
 LIMIT @page_limit OFFSET @page_offset;

@@ -377,6 +377,9 @@ func TestListMonitorsByUserID_SortStatus(t *testing.T) {
 
 	user := createTestUser(t, q, "mon-list-status@example.com")
 	pending := createTestMonitor(t, q, user.ID, "pending-svc")
+	// Created before active-svc, so a stored-status sort (where it ties with
+	// active-svc, newest first) would put it after active-svc.
+	unknown := createTestMonitor(t, q, user.ID, "unknown-svc")
 	active := createTestMonitor(t, q, user.ID, "active-svc")
 	down := createTestMonitor(t, q, user.ID, "down-svc")
 
@@ -390,6 +393,15 @@ func TestListMonitorsByUserID_SortStatus(t *testing.T) {
 	_, err = pool.Exec(ctx, "UPDATE monitors SET status = 'down' WHERE id = $1", down.ID)
 	require.NoError(t, err)
 
+	// unknown-svc: stored active, grace over, inside an unresolved monitoring
+	// gap, so its effective status is unknown.
+	_, err = recordHeartbeatNow(ctx, q, unknown.ApiKey)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE monitors SET trigger_at = now() - interval '1 minute',
+		monitoring_gap_started_at = now() - interval '5 minutes',
+		monitoring_gap_ended_at = now() - interval '4 minutes' WHERE id = $1`, unknown.ID)
+	require.NoError(t, err)
+
 	rows, err := q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{
 		UserID:     user.ID,
 		Sort:       "status",
@@ -397,12 +409,13 @@ func TestListMonitorsByUserID_SortStatus(t *testing.T) {
 		PageOffset: 0,
 	})
 	require.NoError(t, err)
-	require.Len(t, rows, 3)
+	require.Len(t, rows, 4)
 
-	// ORDER BY: down(0) → active(1) → pending(2)
-	assert.Equal(t, down.ID, rows[0].MonitorsLive.ID)
-	assert.Equal(t, active.ID, rows[1].MonitorsLive.ID)
-	assert.Equal(t, pending.ID, rows[2].MonitorsLive.ID)
+	// The status users see, needing attention first:
+	// down → unknown → active → pending.
+	require.Equal(t, "unknown", rows[1].MonitorsLive.EffectiveStatus)
+	assert.Equal(t, []uuid.UUID{down.ID, unknown.ID, active.ID, pending.ID},
+		[]uuid.UUID{rows[0].MonitorsLive.ID, rows[1].MonitorsLive.ID, rows[2].MonitorsLive.ID, rows[3].MonitorsLive.ID})
 }
 
 func TestListMonitorsByUserID_SortCreated_Search(t *testing.T) {

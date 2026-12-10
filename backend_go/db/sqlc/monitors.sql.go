@@ -403,7 +403,8 @@ WHERE m.user_id = $1
 ORDER BY
   CASE WHEN $3::text = 'name' THEN m.name END ASC,
   CASE WHEN $3::text = 'status' THEN
-    CASE m.status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END
+    -- The status users see (effective_status), needing attention first.
+    CASE m.effective_status WHEN 'down' THEN 0 WHEN 'unknown' THEN 1 WHEN 'active' THEN 2 ELSE 3 END
   END ASC,
   m.created_at DESC
 LIMIT $5 OFFSET $4
@@ -662,7 +663,7 @@ type UpdateMonitorParams struct {
 
 // Through monitors_live so RETURNING carries the recomputed liveness values
 // in the same statement. A channel that is turned off keeps its stored
-// settings (the form can't show them), so turning it back on restores them.
+// settings, since the form can't show them.
 func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (MonitorsLive, error) {
 	row := q.db.QueryRow(ctx, updateMonitor,
 		arg.Name,
