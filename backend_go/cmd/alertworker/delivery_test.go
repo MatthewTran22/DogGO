@@ -233,9 +233,9 @@ func TestFinalChannels(t *testing.T) {
 }
 
 func TestSentChannelsAndColumn(t *testing.T) {
-	m := outcomes{"slack": sent, "discord": transient, "email": sent, "zz": sent}
-	assert.Equal(t, "email,slack,zz", sentChannels(m), "notify.Channels order, then unknown names sorted")
-	assert.Equal(t, sqlc.ChannelResults{"slack": "sent", "discord": "transient", "email": "sent", "zz": "sent"}, toColumn(m))
+	m := outcomes{"slack": sent, "discord": transient, "email": sent}
+	assert.Equal(t, "email,slack", sentChannels(m), "notify.Channels order")
+	assert.Equal(t, sqlc.ChannelResults{"slack": "sent", "discord": "transient", "email": "sent"}, toColumn(m))
 	assert.Equal(t, sqlc.ChannelResults{}, toColumn(nil))
 	assert.Equal(t, "", sentChannels(nil))
 }

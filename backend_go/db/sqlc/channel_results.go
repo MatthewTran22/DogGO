@@ -37,9 +37,6 @@ func (c *ChannelResults) Scan(src any) error {
 		b = []byte(v)
 	case []byte:
 		b = v
-	case nil:
-		*c = ChannelResults{}
-		return nil
 	default:
 		return fmt.Errorf("channel_results: cannot scan %T", src)
 	}

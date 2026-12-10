@@ -26,7 +26,6 @@ func TestChannelResultsScan(t *testing.T) {
 		{"string", `{"email":"sent"}`, ChannelResults{"email": "sent"}},
 		{"bytes", []byte(`{"slack":"permanent"}`), ChannelResults{"slack": "permanent"}},
 		{"empty object", `{}`, ChannelResults{}},
-		{"NULL", nil, ChannelResults{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var c ChannelResults

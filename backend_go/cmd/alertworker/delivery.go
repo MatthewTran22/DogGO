@@ -19,7 +19,7 @@ package main
 
 import (
 	"errors"
-	"slices"
+	"maps"
 	"strings"
 
 	"watchemgo/db/sqlc"
@@ -87,9 +87,9 @@ type step struct {
 // A channel whose prior outcome is final is never attempted again (Send skips
 // it), so its prior outcome carries through unchanged.
 func decide(a attempt) step {
-	merged := map[string]notify.Outcome{}
-	for ch, o := range a.prior {
-		merged[ch] = o
+	merged := maps.Clone(a.prior)
+	if merged == nil {
+		merged = map[string]notify.Outcome{}
 	}
 	for ch, r := range a.results {
 		merged[ch] = r.Outcome
@@ -146,22 +146,16 @@ func problems(a attempt, merged map[string]notify.Outcome) string {
 	return strings.Join(parts, "; ")
 }
 
-// channelOrder returns m's channels in notify.Channels order, then any
-// unrecognised names sorted, so output is deterministic.
+// channelOrder returns m's channels in notify.Channels order, so output is
+// deterministic.
 func channelOrder(m map[string]notify.Outcome) []string {
-	var known, other []string
+	var order []string
 	for _, ch := range notify.Channels {
 		if _, ok := m[ch]; ok {
-			known = append(known, ch)
+			order = append(order, ch)
 		}
 	}
-	for ch := range m {
-		if !slices.Contains(notify.Channels, ch) {
-			other = append(other, ch)
-		}
-	}
-	slices.Sort(other)
-	return append(known, other...)
+	return order
 }
 
 // priorOutcomes reads an alert's stored channel_results. Channels listed in
