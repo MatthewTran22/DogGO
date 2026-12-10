@@ -610,14 +610,6 @@ describe('MonitorForm resuming after an OAuth redirect', () => {
 })
 
 describe('startingValues', () => {
-  it('never pre-checks Slack for the sign-in provider', () => {
-    expect(startingValues(addStart('slack'), null).defaults).toEqual({
-      email: false,
-      discord: false,
-      slack: false,
-    })
-  })
-
   it('starts an Edit form without a Monitor from defaults', () => {
     expect(startingValues(editStart(null), null)).toEqual({
       name: '',

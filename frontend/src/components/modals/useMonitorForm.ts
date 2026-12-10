@@ -67,8 +67,7 @@ function takeStash(start: MonitorFormStart): Partial<PendingStash> | null {
 }
 
 // startingValues builds the form's first values. The Add form starts with
-// the sign-up provider's channel checked (Slack is never a sign-in method,
-// so only Google and Discord sign-ups get one) and restores the stashed name;
+// the sign-in provider's channel checked and restores the stashed name;
 // the Edit form starts from the saved Monitor. Either way the channel the
 // user was enabling before an OAuth redirect is checked.
 export function startingValues(
@@ -78,7 +77,7 @@ export function startingValues(
   let values: StartingValues
   if (start.mode === 'add') {
     const defaults: Channels = { email: false, discord: false, slack: false }
-    const signIn = start.signInProvider === 'slack' ? null : channelForProvider(start.signInProvider)
+    const signIn = channelForProvider(start.signInProvider)
     if (signIn) defaults[signIn] = true
     values = {
       name: stash?.name ?? '',
@@ -121,9 +120,8 @@ export function useMonitorForm(start: MonitorFormStart, linkError?: string | nul
   const loaded = useAvailableChannels()
   const available = loaded ?? []
 
-  // Mirror legacy `discordGuilds = null` reset on modal open: drop any cached
-  // 403 / empty workspace list so a freshly opened modal reflects the latest
-  // OAuth/install state, not a snapshot from before the user linked.
+  // Drop cached channel and workspace lists on open, so the form reflects an
+  // account linked since they were fetched.
   useEffect(() => {
     qc.invalidateQueries({ queryKey: queryKeys.discord.channels })
     qc.invalidateQueries({ queryKey: queryKeys.slack.workspaces })

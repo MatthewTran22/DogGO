@@ -15,7 +15,6 @@ type Props = {
   // Prefix for the field and checkbox ids (`srv` in Add, `edit` in Edit).
   idPrefix: string
   namePlaceholder?: string
-  // The shell's mutation: its state drives the buttons and error text.
   isPending: boolean
   error: unknown
   // Shown for a mutation error that isn't an ApiError.
@@ -24,7 +23,6 @@ type Props = {
   pendingLabel: string
   // False when there is nothing to submit (Edit without a Monitor).
   canSubmit?: boolean
-  // Called with a validated body; the shell sends it.
   onSubmit: (body: ServerRequest) => void
   onCancel: () => void
 }
