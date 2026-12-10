@@ -142,9 +142,9 @@ func allowedMentions(pingChannel bool) map[string]any {
 	return map[string]any{"parse": parse}
 }
 
-// formatMessage builds a Discord down/recovery message with an optional @here
+// outageMessage builds a Discord down/recovery message with an optional @here
 // prefix (added when sending to a channel rather than a DM).
-func formatMessage(template string, ac AlertContext) string {
+func outageMessage(template string, ac AlertContext) string {
 	return fmt.Sprintf(template,
 		herePrefix(ac.DiscordChannelID),
 		ac.MonitorName,
@@ -178,10 +178,10 @@ type discordMessage struct {
 // Discord-specific, the body underneath is shared via customAlertBody.
 var discordTemplates = byKind[func(ac AlertContext) discordMessage]{
 	func(ac AlertContext) discordMessage { // down
-		return discordMessage{formatMessage(downTemplate, ac), ac.DiscordChannelID != ""}
+		return discordMessage{outageMessage(downTemplate, ac), ac.DiscordChannelID != ""}
 	},
 	func(ac AlertContext) discordMessage { // recovery
-		return discordMessage{formatMessage(recoveryTemplate, ac), ac.DiscordChannelID != ""}
+		return discordMessage{outageMessage(recoveryTemplate, ac), ac.DiscordChannelID != ""}
 	},
 	func(ac AlertContext) discordMessage { // custom
 		header := fmt.Sprintf("**dogGO Notice: %s reported an issue**\n\n", ac.MonitorName)

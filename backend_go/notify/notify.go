@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,10 +21,13 @@ type Adapter interface {
 	Deliver(ctx context.Context, kind string, ac AlertContext) error
 }
 
-// byKind holds one value per alert kind, and is the only place the set of
-// known alert kinds is defined. Each channel builds its templates as a
-// positional (unkeyed) byKind literal, so adding a field here fails to compile
-// until every channel renders the new kind. Keep those literals positional.
+// kinds lists every alert kind Send can deliver.
+var kinds = []string{sqlc.AlertTypeDown, sqlc.AlertTypeRecovery, sqlc.AlertTypeCustom, sqlc.AlertTypeMonitoringGap}
+
+// byKind holds one value per alert kind. Each channel builds its templates as
+// a positional (unkeyed) byKind literal, so adding a field here fails to
+// compile until every channel renders the new kind. Keep those literals
+// positional; TestByKindMapsEveryKind checks get covers every entry in kinds.
 type byKind[T any] struct {
 	down, recovery, custom, monitoringGap T
 }
@@ -46,8 +50,10 @@ func (b byKind[T]) get(kind string) (T, error) {
 
 // checkKind returns ErrUnknownAlertType unless kind is a known alert kind.
 func checkKind(kind string) error {
-	_, err := byKind[struct{}]{}.get(kind)
-	return err
+	if !slices.Contains(kinds, kind) {
+		return fmt.Errorf("%w %q", ErrUnknownAlertType, kind)
+	}
+	return nil
 }
 
 // formatAlertTime renders when an alert happened. Templates use the alert's

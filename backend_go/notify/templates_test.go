@@ -96,7 +96,7 @@ func TestRetriedAlertShowsOriginalTime(t *testing.T) {
 // headers; every kind's Subject is a single line.
 func TestSMTPTemplatesSanitizeSubject(t *testing.T) {
 	ac := AlertContext{MonitorName: "evil\r\nBcc: x@example.com", ServiceStatus: "s"}
-	for _, kind := range allKinds {
+	for _, kind := range kinds {
 		render, err := smtpTemplates.get(kind)
 		require.NoError(t, err)
 		subject := render(ac).subject
@@ -118,4 +118,17 @@ func TestAdaptersRejectUnknownKind(t *testing.T) {
 		require.ErrorIs(t, err, ErrUnknownAlertType, a.Channel())
 		assert.ErrorContains(t, err, `"bogus"`, a.Channel())
 	}
+}
+
+// get must map every kind to its own field: a missing case would make that
+// kind undeliverable on every channel without failing to compile.
+func TestByKindMapsEveryKind(t *testing.T) {
+	b := byKind[string]{sqlc.AlertTypeDown, sqlc.AlertTypeRecovery, sqlc.AlertTypeCustom, sqlc.AlertTypeMonitoringGap}
+	for _, k := range kinds {
+		got, err := b.get(k)
+		require.NoError(t, err, k)
+		assert.Equal(t, k, got)
+	}
+	_, err := b.get("bogus")
+	assert.ErrorIs(t, err, ErrUnknownAlertType)
 }

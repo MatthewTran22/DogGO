@@ -31,7 +31,8 @@ type AlertContext struct {
 
 	// OccurredAt is when the alert was raised (the alert row's created_at).
 	// Templates render it as "Detected at"/"Recovered at"/"Reported at", so a
-	// retried or backlogged alert keeps its original time.
+	// retried or backlogged alert keeps its original time. Required: the zero
+	// value renders as year 1.
 	OccurredAt time.Time
 }
 

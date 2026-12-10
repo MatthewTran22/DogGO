@@ -60,8 +60,6 @@ func (f *fakeAdapter) kinds() []string {
 
 func newFakeEmail() *fakeAdapter { return &fakeAdapter{channel: ChannelEmail} }
 
-var allKinds = []string{sqlc.AlertTypeDown, sqlc.AlertTypeRecovery, sqlc.AlertTypeCustom, sqlc.AlertTypeMonitoringGap}
-
 // captureLog redirects the standard logger for the rest of the test.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
@@ -79,13 +77,13 @@ func TestSend_FakeAdaptersForEveryChannel(t *testing.T) {
 	email, discord, slack := newFakeEmail(), &fakeAdapter{channel: ChannelDiscord}, &fakeAdapter{channel: ChannelSlack}
 	svc := NewNotificationService(allOn, slack, discord, email)
 	ac := AlertContext{MonitorName: "m", NotifyEmail: true, NotifyDiscord: true, NotifySlack: true}
-	for _, kind := range allKinds {
+	for _, kind := range kinds {
 		sent, err := svc.Send(context.Background(), kind, ac, nil)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"email", "discord", "slack"}, sent)
 	}
 	for _, f := range []*fakeAdapter{email, discord, slack} {
-		assert.Equal(t, allKinds, f.kinds(), f.channel)
+		assert.Equal(t, kinds, f.kinds(), f.channel)
 		assert.Equal(t, "m", f.calls[0].ac.MonitorName)
 	}
 }
@@ -122,7 +120,7 @@ func TestMockLogAdaptersLogPerEnabledChannel(t *testing.T) {
 func TestMockLogAdaptersRespectCompletedChannels(t *testing.T) {
 	svc := NewNotificationService(allOn, LogAdapters()...)
 	ac := AlertContext{MonitorName: "Demo", NotifyEmail: true, NotifyDiscord: true, NotifySlack: true}
-	for _, kind := range allKinds {
+	for _, kind := range kinds {
 		buf := captureLog(t)
 		sent, err := svc.Send(context.Background(), kind, ac, map[string]bool{"email": true})
 		require.NoError(t, err)
@@ -139,7 +137,7 @@ func TestMockLogAdaptersRespectCompletedChannels(t *testing.T) {
 // Discord target or Slack token would fail every real adapter, yet succeeds.
 func TestMockLogAdaptersSendNothingExternally(t *testing.T) {
 	for _, a := range LogAdapters() {
-		for _, kind := range allKinds {
+		for _, kind := range kinds {
 			require.NoError(t, a.Deliver(context.Background(), kind, AlertContext{MonitorName: "m"}), a.Channel())
 		}
 	}
@@ -724,7 +722,7 @@ func TestNotificationService_Send_UnknownTypeSendsNothing(t *testing.T) {
 	assert.Empty(t, sent)
 	assert.Empty(t, smtp.of(sqlc.AlertTypeDown))
 	assert.Empty(t, smtp.calls)
-	for _, kind := range allKinds {
+	for _, kind := range kinds {
 		assert.NoError(t, checkKind(kind), kind)
 	}
 }
