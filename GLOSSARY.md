@@ -27,7 +27,7 @@ When a **Monitor**'s grace period runs out after **Due**.
 _Avoid_: trigger time, timeout
 
 **Deadline**:
-The moment a **Monitor** becomes **Down** without a **Heartbeat**: its **Grace end**, or 24 minutes after a **Monitoring gap** ends if that is later.
+The moment a **Monitor** becomes **Down** without a **Heartbeat**: its **Grace end**, or, after a **Monitoring gap**, 24 minutes after the later of its **Grace end** and the gap's end.
 _Avoid_: due date, timeout
 
 **Down**:
