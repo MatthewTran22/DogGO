@@ -35,14 +35,14 @@ beforeEach(() => {
 
 describe('useOAuthReturn', () => {
   it('does nothing when neither linked nor link_error is present', async () => {
-    const { getByTestId, invalidate } = setup('/auth/return')
+    const { getByTestId, invalidate } = setup('/start')
     await new Promise((r) => setTimeout(r, 10))
-    expect(getByTestId('path').textContent).toBe('/auth/return')
+    expect(getByTestId('path').textContent).toBe('/start')
     expect(invalidate).not.toHaveBeenCalled()
   })
 
   it('invalidates providers + me + discord.channels on ?linked=discord', async () => {
-    const { invalidate } = setup('/auth/return?linked=discord')
+    const { invalidate } = setup('/start?linked=discord')
 
     await waitFor(() => {
       expect(invalidate).toHaveBeenCalledWith({
@@ -56,7 +56,7 @@ describe('useOAuthReturn', () => {
   })
 
   it('invalidates providers + me + slack.workspaces on ?linked=slack', async () => {
-    const { invalidate } = setup('/auth/return?linked=slack')
+    const { invalidate } = setup('/start?linked=slack')
 
     await waitFor(() => {
       expect(invalidate).toHaveBeenCalledWith({
@@ -68,7 +68,7 @@ describe('useOAuthReturn', () => {
   })
 
   it('does not invalidate channel caches for non-channel providers', async () => {
-    const { invalidate } = setup('/auth/return?linked=google')
+    const { invalidate } = setup('/start?linked=google')
 
     await waitFor(() => {
       expect(invalidate).toHaveBeenCalledWith({
@@ -85,7 +85,7 @@ describe('useOAuthReturn', () => {
 
   it('navigates to /dashboard with reopenMonitor when return_to=monitors', async () => {
     const { getByTestId } = setup(
-      '/auth/return?linked=discord&return_to=monitors',
+      '/start?linked=discord&return_to=monitors',
     )
 
     await waitFor(() => {
@@ -96,7 +96,7 @@ describe('useOAuthReturn', () => {
   })
 
   it('navigates to /dashboard with openSettings:accounts by default', async () => {
-    const { getByTestId } = setup('/auth/return?linked=google')
+    const { getByTestId } = setup('/start?linked=google')
 
     await waitFor(() => {
       expect(getByTestId('path').textContent).toBe('/dashboard')
@@ -107,7 +107,7 @@ describe('useOAuthReturn', () => {
 
   it('forwards link_error into navigation state', async () => {
     const { getByTestId } = setup(
-      '/auth/return?link_error=already_linked&return_to=monitors',
+      '/start?link_error=already_linked&return_to=monitors',
     )
 
     await waitFor(() => {
