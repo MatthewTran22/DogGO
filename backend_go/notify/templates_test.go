@@ -81,11 +81,11 @@ func TestRetriedAlertShowsOriginalTime(t *testing.T) {
 	svc := NewNotificationService(allOn, newTestDiscordAlerter(server.URL))
 	ac := AlertContext{MonitorName: "prod-api", NotifyDiscord: true, DiscordChannelID: "555666777888", OccurredAt: raisedAt}
 
-	sent, err := svc.Send(context.Background(), sqlc.AlertTypeDown, ac, nil)
+	sent, err := sendFlat(svc, sqlc.AlertTypeDown, ac, nil)
 	require.Error(t, err)
 	assert.Empty(t, sent)
 
-	sent, err = svc.Send(context.Background(), sqlc.AlertTypeDown, ac, nil)
+	sent, err = sendFlat(svc, sqlc.AlertTypeDown, ac, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{ChannelDiscord}, sent)
 	assert.Contains(t, lastContent.Load(), "Detected at: "+raisedAtText)

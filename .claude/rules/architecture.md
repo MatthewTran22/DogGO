@@ -65,7 +65,7 @@
 - **Discord's 2000-char message cap** is enforced separately in `notify.sendMessage` (`truncateRunes`), since the ingest cap plus template overhead can exceed it. This also protects the pre-existing down/recovery templates.
 - **Service-reported text cannot ping (custom alerts only).** Down/recovery alerts are unchanged: Discord channel alerts keep their `@here` prefix and Slack down alerts keep `<!channel>`. The custom alert has no ping prefix on either channel, and its monitor name, status and message are untrusted. Discord: `allowed_mentions` parses `everyone` only for down/recovery to a channel (our own `@here`); custom alerts and DMs send `parse: []`, so `@everyone`, `@here`, `<@user>`, `<@&role>` render as text and the text is unmodified. These rules live in each adapter's private template table (`discordTemplates`, `slackTemplates`, `smtpTemplates`). Slack: `slackEscaper` escapes `& < >` in custom alerts so `<!channel>`, `<@U…>` and `<url|label>` render as plain text (Slack has no `allowed_mentions` equivalent). **Known gap:** the monitor name in down/recovery alerts is still unescaped, as before. SMTP already strips CR/LF from header values and sends `text/plain`.
 - **Column naming:** `service_message` / `service_status` on all three tables. A bare `status` would collide with `alert_queue.status` (dispatch state), and the prefix separates user-reported text from `error_detail` (watchemgo's own dispatch-failure text). The heartbeat *request* body still uses bare `message`/`status`; only the stored/response shape is prefixed.
-- **Archival:** `CompleteAlert` / `FailAlertFinal` / `ArchiveStaleProcessingFailed` enumerate columns rather than `SELECT *`, so both service columns are listed explicitly — omitting them silently drops the reported text on the move to `alert_history`.
+- **Archival:** `CompleteAlert` / `FailAlertFinal` enumerate columns rather than `SELECT *`, so both service columns are listed explicitly — omitting them silently drops the reported text on the move to `alert_history`.
 - **`AlertContext.ServiceMessage`/`.ServiceStatus`/`.OccurredAt`** are the only fields not built from `GetUserNotificationInfo`; `alertContext` in the alertworker takes them from the alert row (`OccurredAt` = `created_at`), since they are per-alert data rather than monitor config.
 
 ## Status & Event Constants
@@ -96,13 +96,44 @@
 - **No index on `trigger_at`** (dropped in migration 000018): the stale check filters on a `CASE`/`GREATEST` expression and scans `monitors` sequentially (~1 ms at 10k monitors), and indexing a column every heartbeat changes blocked HOT updates. `monitors` has `fillfactor = 90`; heartbeat updates are ~100% HOT and write ~63% less WAL (580 → 215 bytes per update at 10k monitors). Only add an index on a heartbeat-updated column with a measured reason.
 
 ## Alert Queue (alertworker process)
-- `alert_queue` table holds only in-flight alerts: pending and processing. No terminal-state rows accumulate.
-- Both heartbeat handler (recovery) and stale checker (down) enqueue into `alert_queue` rather than dispatching directly.
-- Failed alerts retried up to `max_retries` times via `RetryAlert` (increments retry_count, resets to pending).
-- **Per-channel retry tracking:** `channels_completed` TEXT column tracks which channels (e.g. "email,discord") already sent successfully. On retry, completed channels are skipped to prevent duplicate notifications. `UpdateAlertChannelsCompleted` persists newly succeeded channels before retry.
-- **Terminal-state archival:** Completed alerts (`CompleteAlert`) and permanently failed alerts (`FailAlertFinal`) are atomically moved from `alert_queue` to `alert_history` using a CTE (`WITH moved AS (DELETE ... RETURNING *) INSERT INTO alert_history ...`). This keeps `alert_queue` small and query-efficient.
-- **`alert_history` table:** Same columns as `alert_queue` plus `moved_at`. `monitor_id` has no FK to monitors — history survives monitor deletion. Indexed on `(monitor_id, created_at DESC)` and `(alert_type, created_at DESC)`. Retention/cleanup of `alert_history` is a future concern (tracked separately).
-- Stale processing recovery runs every poll tick (every POLL_INTERVAL, default 5s) as the first step of `processAlerts`. Two queries: `ArchiveStaleProcessingFailed` moves exhausted-retry alerts to history, then `ResetStaleProcessingToRetry` resets retryable alerts to pending. Both use `FOR UPDATE SKIP LOCKED` and are no-ops when nothing is stale.
+- `alert_queue` table holds only in-flight alerts: pending and processing (CHECK narrowed to exactly these by migration 000020). No terminal-state rows accumulate.
+- Heartbeat handler (recovery/custom), stale checker (down) and recovery (monitoring_gap) enqueue into `alert_queue` rather than dispatching directly.
+- **Delivery is an explicit state machine** in `cmd/alertworker/delivery.go`. Each attempt is: dequeue → load notification info → `notify.Send` (per-channel outcomes) → pure `decide(attempt) step` → `apply` runs exactly one transition query. The queries (`RetryAlert`, `CompleteAlert`, `FailAlertFinal`) only perform the transition; each matches only a row still in `processing`, so 0 rows means another worker already moved it.
+
+```
+ alert_queue                               alert_history
+ pending ──dequeue──▶ processing ──complete──▶ completed
+    ▲                   │    │
+    └────── retry ──────┘    └────fail──────▶ failed
+```
+
+- **Per-channel outcomes** (`notify.Outcome`, classified by the sending adapter via `notify.Classify`; untagged errors default to transient):
+
+| Outcome | Email (SMTP) | Discord | Slack |
+|---|---|---|---|
+| `sent` | accepted | 200 | `ok:true` |
+| `transient` | 4xx reply, network error | network error, 429, 5xx, other statuses | network error, non-200 HTTP (429/5xx), `ratelimited`, unknown codes |
+| `permanent` | 5xx reply, invalid address | 400/401/403/404, malformed channel ID | `channel_not_found`, `not_in_channel`, `is_archived`, `invalid_auth`, `not_authed`, `account_inactive`, `token_revoked`, `token_expired`, `missing_scope`, `no_permission`, malformed channel ID, undecryptable token |
+| `unavailable` | — | no channel and no linked Discord user | no bot token |
+
+  An unknown alert kind is permanent; a cancelled/timed-out context is transient. Mock-mode log adapters always report `sent`. A channel with no configured adapter (e.g. no SMTP) is not attempted and not recorded. Unavailable channels are recorded, counted and logged once, then skipped — there is no fallback to email.
+- **Transition table** (`decide`; retries left means `retry_count + 1 < max_retries`, default 3):
+
+| This attempt | Retries left | Next state |
+|---|---|---|
+| any channel transient, or the whole attempt aborted transiently (notification-info lookup failed, alert stuck in processing) | yes | `pending` (retry_count + 1) |
+| otherwise, at least one channel ever `sent` | — | `completed` |
+| otherwise, no channel applied at all (nothing attempted or unavailable) | — | `completed` |
+| otherwise (permanent / unavailable / transient out of retries / unknown kind) | — | `failed` |
+
+  Retry timing is unchanged: every poll tick, no backoff.
+- **`channel_results`** (JSONB domain `channel_results`, `{channel: outcome}`, on both `alert_queue` and `alert_history`) stores the merged outcomes. Channels whose outcome is final (`sent`, `permanent`, `unavailable`) are skipped on later attempts; transient ones are retried. Maps to `sqlc.ChannelResults` (sqlc override on the domain; the type implements `driver.Valuer`/`sql.Scanner` because pgx has no codec for the domain OID).
+- **`channels_completed` (legacy):** kept and still written (sent channels, comma-separated) by `RetryAlert` so a deploy rollback to a pre-000020 worker still skips sent channels; new workers also read it as `sent`. Follow-up: drop it once no rollback target predates 000020.
+- **`error_detail`** on retry and terminal transitions lists every non-sent channel as `channel (outcome): error` (abort reasons first), capped by `sanitizeErrorDetail` at 256 runes; NULL when everything was sent.
+- **Terminal-state archival:** `CompleteAlert` / `FailAlertFinal` atomically move the row from `alert_queue` to `alert_history` with a CTE (`WITH moved AS (DELETE ... RETURNING ...) INSERT INTO alert_history ...`). They enumerate columns, so a new column — `channel_results` included — must be listed in both (see gotchas).
+- **`alert_history` table:** Same columns as `alert_queue` (minus `channels_completed`) plus `moved_at`. `monitor_id` has no FK to monitors — history survives monitor deletion. Indexed on `(monitor_id, created_at DESC)` and `(alert_type, created_at DESC)`. Retention/cleanup of `alert_history` is a future concern (tracked separately).
+- **Stuck processing:** each poll tick (every POLL_INTERVAL, default 5s) first runs `ClaimStaleProcessing` (`FOR UPDATE SKIP LOCKED`, refreshes `processed_at`), claiming alerts in `processing` for > 5 minutes. Each is a transient attempt through `decide`: retried (retry_count + 1) while retries remain, otherwise archived (`completed` if a channel was already sent, else `failed`).
+- **Metrics:** `watchemgo_alert_channel_outcomes_total{channel,outcome}` per channel attempt; `watchemgo_alerts_processed_total{alert_type}` counts `completed` archivals; `watchemgo_alerts_failed_total` counts `failed` archivals.
 
 ## Multi-Channel Notifications
 - `NotificationService.Send(ctx, kind, ac, completed)` is the single entry point; `kind` is a `sqlc.AlertType*` value. An unknown kind returns `notify.ErrUnknownAlertType` before any channel is sent; the alertworker has no check of its own and routes that error through the normal retry/archive path.
@@ -155,8 +186,8 @@
   SQL/workers and uses the existing login callback with a demo identity and
   CSRF-protected session. The alertworker's `buildNotifier` installs
   `notify.LogAdapters()` (one per channel) instead of provider adapters, so
-  the normal dispatch loop, retry tracking and `channels_completed` run
-  unchanged while each enabled channel only logs a `MOCK ALERT channel=…
+  the normal dispatch loop and delivery state machine run
+  unchanged (every log adapter reports `sent`) while each enabled channel only logs a `MOCK ALERT channel=…
   type=…` line; no provider config is read and nothing is sent externally.
   Use a local development database; demo data is stored in that database.
   Existing deployments need no new env

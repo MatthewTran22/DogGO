@@ -24,6 +24,7 @@ type AlertHistory struct {
 	MovedAt        time.Time          `json:"moved_at"`
 	ServiceMessage pgtype.Text        `json:"service_message"`
 	ServiceStatus  pgtype.Text        `json:"service_status"`
+	ChannelResults ChannelResults     `json:"channel_results"`
 }
 
 type AlertQueue struct {
@@ -39,6 +40,7 @@ type AlertQueue struct {
 	ChannelsCompleted string             `json:"channels_completed"`
 	ServiceMessage    pgtype.Text        `json:"service_message"`
 	ServiceStatus     pgtype.Text        `json:"service_status"`
+	ChannelResults    ChannelResults     `json:"channel_results"`
 }
 
 type Monitor struct {

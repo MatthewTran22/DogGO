@@ -60,11 +60,11 @@ A headless worker that polls the database for monitors whose `trigger_at` deadli
 A headless worker that consumes the `alert_queue` table and dispatches notifications via `NotificationService` (email, Discord, Slack). This is the **only** process that instantiates `NotificationService` and sends actual alert messages.
 
 - **Poll interval:** `POLL_INTERVAL` env var (default `5s`)
-- **Metrics port:** `METRICS_PORT` env var (default `9200`) — exposes `watchemgo_alerts_processed_total`, `watchemgo_alerts_failed_total`
+- **Metrics port:** `METRICS_PORT` env var (default `9200`) — exposes `watchemgo_alerts_processed_total`, `watchemgo_alerts_failed_total`, `watchemgo_alert_channel_outcomes_total{channel,outcome}`
 - **Batch size:** 10 alerts per tick
 - **Key env vars:** `DATABASE_URL`, `SESSION_SECRET` (for `encrypt.Init()`), `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/`SMTP_FROM`, `DISCORD_BOT_TOKEN`, `SLACK_CLIENT_ID`
-- **Retry logic:** Failed alerts are retried up to `max_retries` times (default 3). Each retry increments `retry_count` and stores the error in `error_detail`. Terminal failures are moved to `alert_history` with status `failed`.
-- **Stale processing recovery:** Each tick runs `ArchiveStaleProcessingFailed` (archives exhausted-retry alerts stuck in `processing` for >5 min) and `ResetStaleProcessingToRetry` (resets retryable alerts stuck in `processing` back to `pending`).
+- **Retry logic:** Each attempt classifies every channel as `sent` / `transient` / `permanent` / `unavailable`, and the delivery state machine (`cmd/alertworker/delivery.go`; see `.claude/rules/architecture.md` § Alert Queue) picks one transition. Only transient outcomes are retried (up to `max_retries`, default 3, every tick); each retry increments `retry_count` and stores the per-channel problems in `error_detail`. Terminal alerts move to `alert_history` as `completed` (some channel was sent, or none applied) or `failed` (none was ever sent).
+- **Stale processing recovery:** Each tick first runs `ClaimStaleProcessing`, claiming alerts stuck in `processing` for >5 min; each is treated as a transient attempt (retried while retries remain, archived otherwise).
 - **No migrations:** Waits for schema readiness via `db.WaitForReady()` (60s timeout) instead of running migrations itself
 
 ### 4. Rate limiter (OpenResty Lua, `nginx/lua/ratelimit.lua`)
@@ -150,19 +150,21 @@ Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/
 | `id` | `UUID` (PK, auto-generated) | Stable internal identifier |
 | `monitor_id` | `UUID` (FK → `monitors.id`, CASCADE) | The monitor this alert is for |
 | `alert_type` | `TEXT NOT NULL` | `"down"`, `"recovery"`, or `"custom"` |
-| `status` | `TEXT NOT NULL` (default `'pending'`) | `pending` / `processing` (terminal states move to `alert_history`) |
+| `status` | `TEXT NOT NULL` (default `'pending'`) | `pending` / `processing` only (CHECK since 000020; terminal states move to `alert_history`) |
 | `retry_count` | `INTEGER` (default 0) | Current retry attempt |
 | `max_retries` | `INTEGER` (default 3) | Maximum retry attempts before marking failed |
-| `error_detail` | `TEXT` (nullable) | Error message from last failed attempt |
+| `error_detail` | `TEXT` (nullable) | Every non-sent channel's problem from the last attempt (`channel (outcome): error`), capped at 256 runes |
 | `created_at` | `TIMESTAMPTZ` | When the alert was enqueued |
-| `processed_at` | `TIMESTAMPTZ` (nullable) | When the alert entered its current `processing` attempt (set by `DequeueAlerts`, cleared by `RetryAlert`); used by the stale-processing recovery to detect rows stuck in `processing` |
+| `processed_at` | `TIMESTAMPTZ` (nullable) | When the alert entered its current `processing` attempt (set by `DequeueAlerts` and `ClaimStaleProcessing`, cleared by `RetryAlert`); used by the stale-processing claim to detect rows stuck in `processing` |
+| `channel_results` | `channel_results` (domain over `JSONB`, object), `NOT NULL DEFAULT '{}'` | Per-channel outcome of the latest attempt on that channel: `{"email": "sent", "discord": "transient"}`. Channels with a final outcome (`sent`/`permanent`/`unavailable`) are skipped on retry |
+| `channels_completed` | `TEXT NOT NULL DEFAULT ''` | **Legacy** (pre-000020): comma-separated sent channels, still written for deploy-rollback compatibility and read as `sent`. To be dropped |
 | `service_message` | `TEXT` (nullable) | Free text the monitored service reported on its heartbeat. `NULL` except on `custom` alerts |
 | `service_status` | `TEXT` (nullable) | Free-text status the service reported (`error`, `warning`, anything). `NULL` except on `custom` alerts |
 
 - **Partial index:** On `created_at` where `status IN ('pending', 'processing')` for efficient polling by the alert worker.
 - **Producers:** The stale checker enqueues "down" alerts; the heartbeat handler enqueues "recovery" alerts and "custom" alerts (the latter whenever a heartbeat body carries a service-reported message/status).
 - **`service_*` naming:** prefixed to avoid colliding with `status` (the dispatch state) and to distinguish the user's reported text from `error_detail`, which is WatchEmGo's own dispatch-failure message.
-- **Consumer:** The alert worker process polls for pending alerts, dispatches notifications via `NotificationService`, then atomically moves the row to `alert_history` as `completed` or `failed`. Retryable failures stay in `alert_queue` with incremented `retry_count`.
+- **Consumer:** The alert worker process polls for pending alerts, dispatches notifications via `NotificationService`, then applies the one transition the delivery state machine (`cmd/alertworker/delivery.go`; see `.claude/rules/architecture.md` § Alert Queue) chose: back to `pending` with incremented `retry_count`, or an atomic move to `alert_history` as `completed` or `failed`.
 
 ### `alert_history` — completed and permanently failed alerts
 
@@ -171,12 +173,13 @@ Key rotation: `api_key` is separate from the monitor primary key, so `POST /api/
 | `id` | `UUID` (PK) | Original alert ID (from `alert_queue`) |
 | `monitor_id` | `UUID NOT NULL` | The monitor this alert was for (no FK — survives monitor deletion) |
 | `alert_type` | `TEXT NOT NULL` | `"down"`, `"recovery"`, or `"custom"` |
-| `status` | `TEXT NOT NULL` | `"completed"` or `"failed"` |
+| `status` | `TEXT NOT NULL` | `"completed"` (at least one channel sent, or no channel applied) or `"failed"` (no channel ever sent) |
 | `retry_count` | `INTEGER` | Final retry count |
 | `max_retries` | `INTEGER` | Maximum retry attempts |
-| `error_detail` | `TEXT` (nullable) | Error message from last failed attempt |
+| `error_detail` | `TEXT` (nullable) | Every channel that was not sent, and why (NULL when all were sent) |
 | `created_at` | `TIMESTAMPTZ` | When the alert was originally enqueued |
 | `processed_at` | `TIMESTAMPTZ` (nullable) | When the alert reached its terminal state |
+| `channel_results` | `channel_results` (domain over `JSONB`), `NOT NULL DEFAULT '{}'` | Final per-channel outcomes. Rows archived before 000020 have `{}` |
 | `moved_at` | `TIMESTAMPTZ` | When the row was moved from `alert_queue` |
 | `service_message` | `TEXT` (nullable) | Carried over from `alert_queue` so a `custom` alert's reported text survives archival |
 | `service_status` | `TEXT` (nullable) | Carried over from `alert_queue` |
@@ -426,7 +429,7 @@ backend_go/
 ├── workerutil/
 │   └── workerutil.go        # Shared worker scaffolding (DB connect, schema readiness wait, ticker loop, signal handling, metrics server)
 ├── metrics/
-│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alerts_enqueue_failed_total, monitor_event_insert_failed_total). Rate-limit metrics live in nginx/lua/metrics.lua
+│   ├── metrics.go           # Prometheus counter definitions (stale_checks_total, alerts_enqueued_total, alerts_processed_total, alerts_failed_total, alert_channel_outcomes_total, alerts_enqueue_failed_total, monitor_event_insert_failed_total). Rate-limit metrics live in nginx/lua/metrics.lua
 │   └── server.go            # Dedicated Prometheus /metrics HTTP server (ServeMetrics)
 ├── auth/
 │   ├── auth.go              # OAuth setup (Google, GitHub, Discord)
@@ -444,7 +447,7 @@ backend_go/
 │   │   └── 000010_alert_history.{up,down}.sql            # alert_history table
 │   ├── queries/             # SQL query files for sqlc codegen
 │   │   ├── monitors.sql     # Monitor CRUD, stale detection (FindMarkStaleAndEnqueueAlerts), heartbeat, usage
-│   │   ├── alert_queue.sql  # Alert queue operations (enqueue, dequeue, complete, retry, fail, stale recovery)
+│   │   ├── alert_queue.sql  # Alert queue operations (enqueue, dequeue, state-machine transitions: complete, retry, fail; stale-processing claim)
 │   │   ├── users.sql        # User queries
 │   │   ├── user_providers.sql  # Provider linking queries
 │   │   └── slack_installations.sql  # Slack workspace queries
@@ -530,10 +533,10 @@ Consumes the `alert_queue` table and dispatches notifications via `NotificationS
 
 - **Polling:** Every `POLL_INTERVAL` (default 5s), `DequeueAlerts` atomically claims a batch of pending alerts using `FOR UPDATE SKIP LOCKED`, allowing multiple alertworker instances to run concurrently without contention.
 - **Dispatch:** Uses `NotificationService` to send alerts to all enabled channels per monitor (`notify_email`, `notify_discord`, `notify_slack`).
-- **Retries:** Failed alerts are retried up to `max_retries` times via `RetryAlert`. After exhausting retries, moved to `alert_history` via `FailAlertFinal`.
-- **Archival:** Completed alerts are atomically moved from `alert_queue` to `alert_history` via CTE (`DELETE ... RETURNING` + `INSERT`). This keeps `alert_queue` small.
-- **Stale processing recovery:** Each tick runs two cleanup queries before dequeuing new work: `ArchiveStaleProcessingFailed` archives alerts stuck in `processing` for >5 minutes that have exhausted retries to `alert_history` as `failed`. `ResetStaleProcessingToRetry` resets alerts stuck in `processing` for >5 minutes that still have retries left back to `pending` for another attempt. Both use `FOR UPDATE SKIP LOCKED`.
-- **Metrics:** Exposes `watchemgo_alerts_processed_total` and `watchemgo_alerts_failed_total` on `METRICS_PORT` (default 9200).
+- **State machine:** Each attempt ends in exactly one transition chosen by the pure `decide` function in `cmd/alertworker/delivery.go` and applied by one query: `RetryAlert` (back to `pending`, `retry_count + 1`, while any channel is transient and retries remain), `CompleteAlert` (to `alert_history` as `completed`), or `FailAlertFinal` (as `failed`). Unknown alert kinds fail immediately; a failed notification-info lookup is a transient attempt. See `.claude/rules/architecture.md` § Alert Queue for the outcome classification and transition table.
+- **Archival:** Terminal alerts are atomically moved from `alert_queue` to `alert_history` via CTE (`DELETE ... RETURNING` + `INSERT`), carrying `channel_results`. This keeps `alert_queue` small.
+- **Stale processing recovery:** Each tick first runs `ClaimStaleProcessing` (`FOR UPDATE SKIP LOCKED`), claiming alerts stuck in `processing` for >5 minutes; each is a transient attempt through the same state machine.
+- **Metrics:** Exposes `watchemgo_alerts_processed_total{alert_type}` (completed archivals), `watchemgo_alerts_failed_total` (failed archivals) and `watchemgo_alert_channel_outcomes_total{channel,outcome}` on `METRICS_PORT` (default 9200).
 - **Env vars:** SMTP, Discord, and Slack configuration env vars are consumed by the alert worker (moved from main.go).
 
 **Graceful shutdown:** On SIGINT/SIGTERM, the HTTP server calls `srv.Shutdown()` to drain requests, then `pool.Close()` releases DB connections. The stale checker and alert worker processes handle their own graceful shutdown independently.
@@ -542,7 +545,7 @@ Consumes the `alert_queue` table and dispatches notifications via `NotificationS
 
 ## Notifications
 
-Alerts are dispatched by `NotificationService` (in `notify/service.go`) to all configured channels. `NotificationService` is instantiated **only** by the `alertworker` process — the main HTTP server and stale checker do not send alerts directly; they enqueue alerts into `alert_queue` for the alertworker to consume. Each channel is one `notify.Adapter` (`Deliver(ctx, kind, ac)`) that owns its templates, mention rules and escaping; a channel with no configured adapter is silently skipped. An unknown alert type returns `notify.ErrUnknownAlertType` before anything is sent. In mock mode every channel gets a log adapter that logs a `MOCK ALERT` line instead of delivering. Templates render the alert's `created_at` (`AlertContext.OccurredAt`) as its "Detected at"/"Recovered at"/"Reported at" time, so retries keep the original time. Delivery errors are retried up to `max_retries` times via the alert queue (see Alert Worker above). After exhausting retries, the alert is moved to `alert_history` with status `failed`.
+Alerts are dispatched by `NotificationService` (in `notify/service.go`) to all configured channels. `NotificationService` is instantiated **only** by the `alertworker` process — the main HTTP server and stale checker do not send alerts directly; they enqueue alerts into `alert_queue` for the alertworker to consume. Each channel is one `notify.Adapter` (`Deliver(ctx, kind, ac)`) that owns its templates, mention rules and escaping; a channel with no configured adapter is silently skipped. `Send` returns a `notify.Result` per channel tried, with each adapter classifying its error as `transient`, `permanent` or `unavailable` (`notify.Classify`). An unknown alert type returns a permanent `notify.ErrUnknownAlertType` before anything is sent. In mock mode every channel gets a log adapter that logs a `MOCK ALERT` line instead of delivering. Templates render the alert's `created_at` (`AlertContext.OccurredAt`) as its "Detected at"/"Recovered at"/"Reported at" time, so retries keep the original time. Transient delivery errors are retried up to `max_retries` times via the alert queue (see Alert Worker above); permanent and unavailable channels are not retried.
 
 ### Email (SMTP)
 
@@ -591,7 +594,7 @@ Implemented via `SlackAlerter` using the Slack Bot API. Unlike Discord (single g
 
 - **Down alerts:** Enqueued by the stale checker when a monitor's `trigger_at` expires. Dispatched by the alert worker.
 - **Recovery alerts:** Enqueued by the heartbeat handler when a previously-down monitor receives a heartbeat. `RecordHeartbeat` uses `UPDATE ... FROM (subquery)` to capture `previous_status` before the UPDATE. Dispatched by the alert worker.
-- **Retries:** Failed alerts are retried up to `max_retries` times by the alert worker. Each retry increments `retry_count` and stores the error in `error_detail`. Once retries are exhausted, the alert is moved to `alert_history` with status `failed`.
+- **Retries:** Only transient channel outcomes are retried, up to `max_retries` times, by the alert worker. Each retry increments `retry_count` and stores the per-channel problems in `error_detail`. Permanent and unavailable channels are not retried. A terminal alert moves to `alert_history` as `completed` if any channel was sent, else `failed`.
 
 ---
 

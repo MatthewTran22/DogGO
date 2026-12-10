@@ -196,11 +196,12 @@ var discordTemplates = byKind[func(ac AlertContext) discordMessage]{
 func (d *DiscordAlerter) Channel() string { return ChannelDiscord }
 
 // Deliver sends a kind alert to ac.DiscordChannelID, or, when that is empty,
-// as a DM to ac.DiscordUserID. Returns an error if neither is set.
+// as a DM to ac.DiscordUserID. Errors are classified (see Classify): neither
+// target set is unavailable; Discord's reply status decides the rest.
 func (d *DiscordAlerter) Deliver(ctx context.Context, kind string, ac AlertContext) error {
 	render, err := discordTemplates.get(kind)
 	if err != nil {
-		return err
+		return permanent(err)
 	}
 	m := render(ac)
 	return d.send(ctx, ac.DiscordUserID, ac.DiscordChannelID, m.content, m.ping)
@@ -210,7 +211,7 @@ func (d *DiscordAlerter) Deliver(ctx context.Context, kind string, ac AlertConte
 // it opens a DM channel with discordUserID first.
 func (d *DiscordAlerter) send(ctx context.Context, discordUserID, channelID, content string, pingChannel bool) error {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("context cancelled before sending discord alert: %w", err)
+		return transient(fmt.Errorf("context cancelled before sending discord alert: %w", err))
 	}
 
 	targetChannelID := channelID
@@ -218,7 +219,7 @@ func (d *DiscordAlerter) send(ctx context.Context, discordUserID, channelID, con
 	// If no channel specified, open a DM channel with the user.
 	if targetChannelID == "" {
 		if discordUserID == "" {
-			return fmt.Errorf("discord alert: no channel ID set and user has not linked Discord (sign in with Discord to enable DM alerts)")
+			return unavailable(errors.New("discord alert: no channel ID set and user has not linked Discord (sign in with Discord to enable DM alerts)"))
 		}
 		dmChannelID, err := d.createDMChannel(ctx, discordUserID)
 		if err != nil {
@@ -240,8 +241,8 @@ func (d *DiscordAlerter) createDMChannel(ctx context.Context, userID string) (st
 	var result struct {
 		ID string `json:"id"`
 	}
-	if _, err := d.do(req, "DM create", 1<<20, &result); err != nil {
-		return "", err
+	if status, err := d.do(req, "DM create", 1<<20, &result); err != nil {
+		return "", classifyDiscordStatus(status, err)
 	}
 	return result.ID, nil
 }
@@ -261,7 +262,7 @@ func truncateRunes(s string, maxRunes int) string {
 // sendMessage posts a message to a Discord channel.
 func (d *DiscordAlerter) sendMessage(ctx context.Context, channelID, content string, pingChannel bool) error {
 	if !validSnowflake(channelID) {
-		return fmt.Errorf("discord: invalid channel ID %q", channelID)
+		return permanent(fmt.Errorf("discord: invalid channel ID %q", channelID))
 	}
 
 	// A service-reported message is capped at 2000 bytes on ingest, which the
@@ -274,8 +275,10 @@ func (d *DiscordAlerter) sendMessage(ctx context.Context, channelID, content str
 	if err != nil {
 		return err
 	}
-	_, err = d.do(req, "send message", 0, nil)
-	return err
+	if status, err := d.do(req, "send message", 0, nil); err != nil {
+		return classifyDiscordStatus(status, err)
+	}
+	return nil
 }
 
 // ── DiscordClient ───────────────────────────────────────────────────────────

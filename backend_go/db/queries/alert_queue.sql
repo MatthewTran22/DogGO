@@ -20,82 +20,64 @@ WHERE id IN (
 RETURNING *;
 
 -- name: CompleteAlert :execrows
--- Move a completed alert from alert_queue to alert_history.
--- service_message/service_status ride along so a 'custom' alert's reported text
--- survives archival — the columns are enumerated, not SELECT *, so a new column
--- must be added here or it is silently dropped on the move to history.
+-- processing -> completed: move the alert to alert_history. At least one
+-- channel was sent (or none applied). error_detail lists any channel that was
+-- not sent; channel_results is the final per-channel outcome map.
+-- CompleteAlert, FailAlertFinal and RetryAlert are the delivery state
+-- machine's transitions (cmd/alertworker/delivery.go): each applies the
+-- transition the worker's decide function chose and decides nothing itself.
+-- The archival queries enumerate columns rather than SELECT *, so a new
+-- alert_queue column must be added to both moves (and to 000020's stray-row
+-- move) or it is silently dropped on the way to alert_history.
 WITH moved AS (
     DELETE FROM alert_queue
-    WHERE alert_queue.id = $1
-    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.error_detail, alert_queue.created_at, alert_queue.service_message, alert_queue.service_status
+    WHERE alert_queue.id = @id AND alert_queue.status = 'processing'
+    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.created_at, alert_queue.service_message, alert_queue.service_status
 )
-INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status)
-SELECT moved.id, moved.monitor_id, moved.alert_type, 'completed', moved.retry_count, moved.max_retries, moved.error_detail, moved.created_at, now(), moved.service_message, moved.service_status
+INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status, channel_results)
+SELECT moved.id, moved.monitor_id, moved.alert_type, 'completed', moved.retry_count, moved.max_retries, sqlc.narg('error_detail'), moved.created_at, now(), moved.service_message, moved.service_status, sqlc.arg('channel_results')::channel_results
 FROM moved;
 
--- name: RetryAlert :exec
--- Increment retry count and reset to pending for another attempt.
--- Clears processed_at so the stale-processing check won't pick it up
--- until it's dequeued again.
+-- name: FailAlertFinal :execrows
+-- processing -> failed: move the alert to alert_history. No channel was ever
+-- sent. retry_count + 1 counts the final attempt.
+WITH moved AS (
+    DELETE FROM alert_queue
+    WHERE alert_queue.id = @id AND alert_queue.status = 'processing'
+    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.created_at, alert_queue.service_message, alert_queue.service_status
+)
+INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status, channel_results)
+SELECT moved.id, moved.monitor_id, moved.alert_type, 'failed', moved.retry_count + 1, moved.max_retries, sqlc.narg('error_detail'), moved.created_at, now(), moved.service_message, moved.service_status, sqlc.arg('channel_results')::channel_results
+FROM moved;
+
+-- name: RetryAlert :execrows
+-- processing -> pending: another attempt on the next poll tick, retry_count
+-- + 1. Clears processed_at so the stale-processing claim won't pick it up
+-- until it's dequeued again. channels_completed mirrors the sent channels in
+-- channel_results for older workers after a deploy rollback.
 UPDATE alert_queue
 SET status = 'pending',
     retry_count = retry_count + 1,
-    error_detail = @error_detail,
+    error_detail = sqlc.narg('error_detail'),
+    channel_results = sqlc.arg('channel_results')::channel_results,
+    channels_completed = @channels_completed,
     processed_at = NULL
-WHERE id = $1;
+WHERE id = @id AND status = 'processing';
 
--- name: FailAlertFinal :execrows
--- Move a permanently failed alert from alert_queue to alert_history.
-WITH moved AS (
-    DELETE FROM alert_queue
-    WHERE alert_queue.id = $1
-    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.error_detail, alert_queue.created_at, alert_queue.service_message, alert_queue.service_status
-)
-INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status)
-SELECT moved.id, moved.monitor_id, moved.alert_type, 'failed', moved.retry_count + 1, moved.max_retries, @error_detail, moved.created_at, now(), moved.service_message, moved.service_status
-FROM moved;
-
--- name: UpdateAlertChannelsCompleted :exec
--- Record which notification channels have been successfully sent.
--- Called on partial dispatch failure so retries skip already-sent channels.
+-- name: ClaimStaleProcessing :many
+-- Claim alerts stuck in processing for over 5 minutes (a worker died
+-- mid-attempt). The worker treats each as a transient attempt and applies the
+-- transition decide chooses. Refreshing processed_at keeps the claim exclusive
+-- for another 5 minutes without changing state. Uses processed_at (set by
+-- DequeueAlerts) rather than created_at, which reflects enqueue time.
 UPDATE alert_queue
-SET channels_completed = @channels_completed
-WHERE id = $1;
-
--- name: ResetStaleProcessingToRetry :execrows
--- Reset stale processing alerts that still have retries left back to pending.
--- Called every poll tick by alertworker. Cheap when nothing is stale thanks to
--- SKIP LOCKED and partial index on status.
--- Uses processed_at (set by DequeueAlerts) instead of created_at to detect
--- genuinely stale processing — created_at reflects enqueue time, not when
--- the row entered processing state.
-UPDATE alert_queue
-SET status = 'pending',
-    processed_at = NULL
+SET processed_at = now()
 WHERE id IN (
     SELECT id FROM alert_queue
     WHERE status = 'processing' AND monitoring_is_ready()
       AND processed_at < now() - interval '5 minutes'
-      AND retry_count < max_retries
+    ORDER BY created_at ASC
+    LIMIT @batch_size
     FOR UPDATE SKIP LOCKED
-);
-
--- name: ArchiveStaleProcessingFailed :execrows
--- Move stale processing alerts that have exhausted retries to alert_history.
--- Called every poll tick by alertworker alongside ResetStaleProcessingToRetry.
--- Uses processed_at (set by DequeueAlerts) instead of created_at to detect
--- genuinely stale processing.
-WITH moved AS (
-    DELETE FROM alert_queue
-    WHERE id IN (
-        SELECT id FROM alert_queue
-        WHERE status = 'processing' AND monitoring_is_ready()
-          AND processed_at < now() - interval '5 minutes'
-          AND retry_count >= max_retries
-        FOR UPDATE SKIP LOCKED
-    )
-    RETURNING id, monitor_id, alert_type, retry_count, max_retries, error_detail, created_at, service_message, service_status
 )
-INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status)
-SELECT moved.id, moved.monitor_id, moved.alert_type, 'failed', moved.retry_count, moved.max_retries, moved.error_detail, moved.created_at, now(), moved.service_message, moved.service_status
-FROM moved;
+RETURNING *;

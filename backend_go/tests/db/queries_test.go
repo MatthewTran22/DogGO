@@ -1026,6 +1026,7 @@ func TestEnqueueAlert(t *testing.T) {
 	assert.Equal(t, int32(0), alert.RetryCount)
 	assert.Equal(t, int32(3), alert.MaxRetries)
 	assert.Equal(t, "", alert.ChannelsCompleted)
+	assert.Equal(t, sqlc.ChannelResults{}, alert.ChannelResults, "channel_results defaults to {}")
 	assert.False(t, alert.ErrorDetail.Valid)
 	assert.WithinDuration(t, time.Now(), alert.CreatedAt, 5*time.Second)
 }
@@ -1105,7 +1106,11 @@ func TestCompleteAlert(t *testing.T) {
 	assert.Equal(t, alert.ID, dequeued[0].ID)
 
 	// Complete the alert.
-	rowsAffected, err := q.CompleteAlert(ctx, alert.ID)
+	rowsAffected, err := q.CompleteAlert(ctx, sqlc.CompleteAlertParams{
+		ID:             alert.ID,
+		ErrorDetail:    pgtype.Text{String: "slack (permanent): slack API error: channel_not_found", Valid: true},
+		ChannelResults: sqlc.ChannelResults{"email": "sent", "slack": "permanent"},
+	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), rowsAffected)
 
@@ -1127,6 +1132,42 @@ func TestCompleteAlert(t *testing.T) {
 	assert.Equal(t, "down", hist.AlertType)
 	assert.Equal(t, "completed", hist.Status)
 	assert.Equal(t, int32(0), hist.RetryCount)
+
+	var results sqlc.ChannelResults
+	var detail pgtype.Text
+	require.NoError(t, pool.QueryRow(ctx, "SELECT channel_results, error_detail FROM alert_history WHERE id = $1", alert.ID).Scan(&results, &detail))
+	assert.Equal(t, sqlc.ChannelResults{"email": "sent", "slack": "permanent"}, results, "channel_results must survive archival")
+	assert.Equal(t, "slack (permanent): slack API error: channel_not_found", detail.String)
+
+	// A second transition finds nothing to move.
+	rowsAffected, err = q.CompleteAlert(ctx, sqlc.CompleteAlertParams{ID: alert.ID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), rowsAffected)
+}
+
+// Transitions only leave processing: a pending alert (not yet dequeued) is
+// not moved by any of them.
+func TestAlertTransitionsRequireProcessing(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	user := createTestUser(t, q, "pending-only@example.com")
+	m := createTestMonitor(t, q, user.ID, "pending-only-svc")
+	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{MonitorID: m.ID, AlertType: sqlc.AlertTypeDown})
+	require.NoError(t, err)
+
+	n, err := q.CompleteAlert(ctx, sqlc.CompleteAlertParams{ID: alert.ID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), n)
+	n, err = q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{ID: alert.ID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), n)
+	n, err = q.RetryAlert(ctx, sqlc.RetryAlertParams{ID: alert.ID})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), n)
+
+	assert.Equal(t, 1, countRows(t, pool, "SELECT count(*) FROM alert_queue WHERE id = $1 AND status = 'pending' AND retry_count = 0", alert.ID))
+	assert.Equal(t, 0, countRows(t, pool, "SELECT count(*) FROM alert_history WHERE id = $1", alert.ID))
 }
 
 func TestRetryAlert(t *testing.T) {
@@ -1136,25 +1177,40 @@ func TestRetryAlert(t *testing.T) {
 	_, alert := processingDownAlert(t, q, "retry@example.com", "retry-svc")
 
 	// Retry the alert.
-	err := q.RetryAlert(ctx, sqlc.RetryAlertParams{
-		ID:          alert.ID,
-		ErrorDetail: pgtype.Text{String: "connection refused", Valid: true},
+	n, err := q.RetryAlert(ctx, sqlc.RetryAlertParams{
+		ID:                alert.ID,
+		ErrorDetail:       pgtype.Text{String: "connection refused", Valid: true},
+		ChannelResults:    sqlc.ChannelResults{"email": "sent", "discord": "transient"},
+		ChannelsCompleted: "email",
 	})
 	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
 
-	// Verify retry_count incremented, status reset to pending, error_detail stored.
-	var status string
+	// Verify retry_count incremented, status reset to pending, error_detail,
+	// channel_results and the legacy channels_completed stored.
+	var status, channelsCompleted string
 	var retryCount int32
 	var errorDetail pgtype.Text
+	var results sqlc.ChannelResults
+	var processedAt pgtype.Timestamptz
 	err = pool.QueryRow(ctx,
-		"SELECT status, retry_count, error_detail FROM alert_queue WHERE id = $1",
+		"SELECT status, retry_count, error_detail, channel_results, channels_completed, processed_at FROM alert_queue WHERE id = $1",
 		alert.ID,
-	).Scan(&status, &retryCount, &errorDetail)
+	).Scan(&status, &retryCount, &errorDetail, &results, &channelsCompleted, &processedAt)
 	require.NoError(t, err)
 	assert.Equal(t, "pending", status)
 	assert.Equal(t, int32(1), retryCount)
 	assert.True(t, errorDetail.Valid)
 	assert.Equal(t, "connection refused", errorDetail.String)
+	assert.Equal(t, sqlc.ChannelResults{"email": "sent", "discord": "transient"}, results)
+	assert.Equal(t, "email", channelsCompleted)
+	assert.False(t, processedAt.Valid, "processed_at is cleared")
+
+	// The next dequeue returns the stored outcomes.
+	dequeued, err := q.DequeueAlerts(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, dequeued, 1)
+	assert.Equal(t, sqlc.ChannelResults{"email": "sent", "discord": "transient"}, dequeued[0].ChannelResults)
 }
 
 func TestFailAlertFinal(t *testing.T) {
@@ -1165,8 +1221,9 @@ func TestFailAlertFinal(t *testing.T) {
 
 	// Permanently fail the alert.
 	rowsAffected, err := q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{
-		ID:          alert.ID,
-		ErrorDetail: pgtype.Text{String: "all channels exhausted", Valid: true},
+		ID:             alert.ID,
+		ErrorDetail:    pgtype.Text{String: "all channels exhausted", Valid: true},
+		ChannelResults: sqlc.ChannelResults{"discord": "unavailable"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), rowsAffected)
@@ -1190,87 +1247,74 @@ func TestFailAlertFinal(t *testing.T) {
 	assert.Equal(t, int32(1), hist.RetryCount)
 	assert.True(t, hist.ErrorDetail.Valid)
 	assert.Equal(t, "all channels exhausted", hist.ErrorDetail.String)
+
+	var results sqlc.ChannelResults
+	require.NoError(t, pool.QueryRow(ctx, "SELECT channel_results FROM alert_history WHERE id = $1", alert.ID).Scan(&results))
+	assert.Equal(t, sqlc.ChannelResults{"discord": "unavailable"}, results, "channel_results must survive archival")
 }
 
-func TestUpdateAlertChannelsCompleted(t *testing.T) {
+// A nil ChannelResults is stored as {}, not JSON null (the column is NOT NULL
+// and its domain requires an object).
+func TestFailAlertFinal_NilChannelResultsStoredAsEmptyObject(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	_, alert := processingDownAlert(t, q, "channels@example.com", "channels-svc")
-
-	// Update channels_completed.
-	err := q.UpdateAlertChannelsCompleted(ctx, sqlc.UpdateAlertChannelsCompletedParams{
-		ID:                alert.ID,
-		ChannelsCompleted: "email,discord",
-	})
+	_, alert := processingDownAlert(t, q, "fail-nil@example.com", "fail-nil-svc")
+	n, err := q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{ID: alert.ID})
 	require.NoError(t, err)
-
-	// Verify the value persists.
-	var channelsCompleted string
-	err = pool.QueryRow(ctx,
-		"SELECT channels_completed FROM alert_queue WHERE id = $1",
-		alert.ID,
-	).Scan(&channelsCompleted)
-	require.NoError(t, err)
-	assert.Equal(t, "email,discord", channelsCompleted)
+	require.Equal(t, int64(1), n)
+	assert.Equal(t, 1, countRows(t, pool, "SELECT count(*) FROM alert_history WHERE id = $1 AND channel_results = '{}'::jsonb AND error_detail IS NULL", alert.ID))
 }
 
-func TestResetStaleProcessingToRetry(t *testing.T) {
+// alert_queue holds only in-flight alerts since 000020; terminal states live
+// in alert_history.
+func TestAlertQueueStatusCheckNarrowed(t *testing.T) {
 	q, pool := testSetup(t)
 	ctx := context.Background()
 
-	_, alert := processingDownAlert(t, q, "stale-retry@example.com", "stale-retry-svc")
+	user := createTestUser(t, q, "status-check@example.com")
+	m := createTestMonitor(t, q, user.ID, "status-check-svc")
+	for _, ok := range []string{"pending", "processing"} {
+		_, err := pool.Exec(ctx, "INSERT INTO alert_queue (monitor_id, alert_type, status) VALUES ($1, 'down', $2)", m.ID, ok)
+		assert.NoError(t, err, ok)
+	}
+	for _, bad := range []string{"completed", "failed"} {
+		_, err := pool.Exec(ctx, "INSERT INTO alert_queue (monitor_id, alert_type, status) VALUES ($1, 'down', $2)", m.ID, bad)
+		assert.Error(t, err, "%s must be rejected in alert_queue", bad)
+	}
+	_, err := pool.Exec(ctx, "INSERT INTO alert_queue (monitor_id, alert_type, channel_results) VALUES ($1, 'down', '[]')", m.ID)
+	assert.Error(t, err, "channel_results must be a JSON object")
+}
 
-	// Backdate processed_at to >5 minutes ago so the stale check triggers.
-	// DequeueAlerts sets processed_at = now(), so we override it here.
+// ClaimStaleProcessing claims only alerts stuck in processing past the
+// threshold, leaves them processing with a fresh processed_at, and does not
+// claim them again until the threshold passes once more.
+func TestClaimStaleProcessing(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+
+	_, stuck := processingDownAlert(t, q, "stale-claim@example.com", "stale-claim-svc")
+	_, fresh := processingDownAlert(t, q, "fresh-claim@example.com", "fresh-claim-svc")
+
+	// DequeueAlerts sets processed_at = now(); backdate only the stuck one.
 	_, err := pool.Exec(ctx,
-		"UPDATE alert_queue SET processed_at = now() - interval '10 minutes' WHERE id = $1",
-		alert.ID,
+		"UPDATE alert_queue SET processed_at = now() - interval '10 minutes', channel_results = '{\"email\":\"sent\"}' WHERE id = $1",
+		stuck.ID,
 	)
 	require.NoError(t, err)
 
-	// retry_count (0) < max_retries (3) — should be reset to pending.
-	rowsAffected, err := q.ResetStaleProcessingToRetry(ctx)
+	claimed, err := q.ClaimStaleProcessing(ctx, 10)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), rowsAffected)
+	require.Len(t, claimed, 1)
+	assert.Equal(t, stuck.ID, claimed[0].ID)
+	assert.Equal(t, "processing", claimed[0].Status)
+	assert.Equal(t, sqlc.ChannelResults{"email": "sent"}, claimed[0].ChannelResults)
+	assert.WithinDuration(t, time.Now(), claimed[0].ProcessedAt.Time, time.Minute, "claim refreshes processed_at")
+	assert.NotEqual(t, fresh.ID, claimed[0].ID)
 
-	// Verify status is back to pending.
-	var status string
-	err = pool.QueryRow(ctx, "SELECT status FROM alert_queue WHERE id = $1", alert.ID).Scan(&status)
+	again, err := q.ClaimStaleProcessing(ctx, 10)
 	require.NoError(t, err)
-	assert.Equal(t, "pending", status)
-}
-
-func TestArchiveStaleProcessingFailed(t *testing.T) {
-	q, pool := testSetup(t)
-	ctx := context.Background()
-
-	_, alert := processingDownAlert(t, q, "stale-fail@example.com", "stale-fail-svc")
-
-	// Set retry_count >= max_retries and backdate processed_at.
-	// DequeueAlerts sets processed_at = now(), so we override it here.
-	_, err := pool.Exec(ctx,
-		"UPDATE alert_queue SET retry_count = max_retries, processed_at = now() - interval '10 minutes' WHERE id = $1",
-		alert.ID,
-	)
-	require.NoError(t, err)
-
-	// Should be archived to alert_history.
-	rowsAffected, err := q.ArchiveStaleProcessingFailed(ctx)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), rowsAffected)
-
-	// Verify it's gone from alert_queue.
-	var queueCount int
-	err = pool.QueryRow(ctx, "SELECT count(*) FROM alert_queue WHERE id = $1", alert.ID).Scan(&queueCount)
-	require.NoError(t, err)
-	assert.Equal(t, 0, queueCount)
-
-	// Verify it's in alert_history with status='failed'.
-	var histStatus string
-	err = pool.QueryRow(ctx, "SELECT status FROM alert_history WHERE id = $1", alert.ID).Scan(&histStatus)
-	require.NoError(t, err)
-	assert.Equal(t, "failed", histStatus)
+	assert.Empty(t, again, "a claimed alert is not claimed again before the threshold")
 }
 
 func TestFindMarkStaleAndEnqueueAlerts(t *testing.T) {
@@ -1886,8 +1930,10 @@ func TestCompleteAlert_PreservesServiceFields(t *testing.T) {
 		ServiceStatus:  pgtype.Text{String: "error", Valid: true},
 	})
 	require.NoError(t, err)
+	_, err = q.DequeueAlerts(ctx, 1)
+	require.NoError(t, err)
 
-	n, err := q.CompleteAlert(ctx, alert.ID)
+	n, err := q.CompleteAlert(ctx, sqlc.CompleteAlertParams{ID: alert.ID})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), n)
 
@@ -1914,6 +1960,8 @@ func TestFailAlertFinal_PreservesServiceFields(t *testing.T) {
 		ServiceMessage: pgtype.Text{String: "upstream slow", Valid: true},
 		ServiceStatus:  pgtype.Text{String: "warning", Valid: true},
 	})
+	require.NoError(t, err)
+	_, err = q.DequeueAlerts(ctx, 1)
 	require.NoError(t, err)
 
 	n, err := q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{

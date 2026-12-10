@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -96,22 +97,49 @@ func (s *SlackHTTP) call(ctx context.Context, httpMethod, method, query, botToke
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("slack %s request failed: %w", method, err)
+		return transient(fmt.Errorf("slack %s request failed: %w", method, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	// Slack reports API errors in a 200 body; any other status (429 rate
+	// limit, 5xx outage) means Slack itself is unavailable.
+	if resp.StatusCode != http.StatusOK {
+		return transient(fmt.Errorf("slack %s: HTTP status %d", method, resp.StatusCode))
+	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out); err != nil {
-		return fmt.Errorf("failed to decode slack %s response: %w", method, err)
+		return transient(fmt.Errorf("failed to decode slack %s response: %w", method, err))
 	}
 	return out.apiError()
 }
 
-// slackError normalizes a Slack API error field into a formatted error.
+// slackPermanentErrors are the Slack API error codes for an alert that can
+// never be delivered as configured: the channel is gone or the bot can't post
+// to it, or the workspace token is no longer valid. Every other code,
+// including "ratelimited", is treated as transient.
+var slackPermanentErrors = map[string]bool{
+	"channel_not_found": true,
+	"not_in_channel":    true,
+	"is_archived":       true,
+	"invalid_auth":      true,
+	"not_authed":        true,
+	"account_inactive":  true,
+	"token_revoked":     true,
+	"token_expired":     true,
+	"missing_scope":     true,
+	"no_permission":     true,
+}
+
+// slackError normalizes a Slack API error field into a formatted error,
+// classified by slackPermanentErrors.
 func slackError(errField string) error {
 	if errField == "" {
 		errField = "unknown error"
 	}
-	return fmt.Errorf("slack API error: %s", errField)
+	err := fmt.Errorf("slack API error: %s", errField)
+	if slackPermanentErrors[errField] {
+		return permanent(err)
+	}
+	return transient(err)
 }
 
 // ── SlackAlerter ────────────────────────────────────────────────────────────
@@ -176,26 +204,28 @@ func (a *SlackAlerter) Channel() string { return ChannelSlack }
 func (a *SlackAlerter) Deliver(ctx context.Context, kind string, ac AlertContext) error {
 	render, err := slackTemplates.get(kind)
 	if err != nil {
-		return err
+		return permanent(err)
 	}
 	return a.send(ctx, ac.SlackChannelID, ac.SlackBotToken, render(ac))
 }
 
 func (a *SlackAlerter) send(ctx context.Context, channelID, encryptedBotToken, text string) error {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("context cancelled before sending slack alert: %w", err)
+		return transient(fmt.Errorf("context cancelled before sending slack alert: %w", err))
 	}
 
-	if !ValidSlackChannelID(channelID) {
-		return fmt.Errorf("slack alert: invalid channel ID: %s", channelID)
-	}
 	if encryptedBotToken == "" {
-		return fmt.Errorf("slack alert: no bot token provided")
+		return unavailable(errors.New("slack alert: no bot token provided (Slack workspace not connected)"))
+	}
+	if !ValidSlackChannelID(channelID) {
+		return permanent(fmt.Errorf("slack alert: invalid channel ID: %s", channelID))
 	}
 
+	// A token that no longer decrypts (encryption key rotated, corrupt row)
+	// will not decrypt on a later attempt either.
 	tokenBytes, err := encrypt.DecryptNoTTL(encryptedBotToken)
 	if err != nil {
-		return fmt.Errorf("slack alert: failed to decrypt bot token: %w", err)
+		return permanent(fmt.Errorf("slack alert: failed to decrypt bot token: %w", err))
 	}
 
 	return a.call(ctx, http.MethodPost, "chat.postMessage", "", string(tokenBytes),

@@ -37,11 +37,21 @@ var AlertsEnqueueFailedTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help:      "Total alerts that failed to enqueue (monitor marked down but alert lost).",
 }, []string{"alert_type"})
 
-// AlertsFailedTotal counts alerts that exhausted retries.
+// AlertChannelOutcomesTotal counts per-channel delivery attempt outcomes,
+// labeled by channel (email/discord/slack) and outcome
+// (sent/transient/permanent/unavailable; see notify.Outcome).
+var AlertChannelOutcomesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "watchemgo",
+	Name:      "alert_channel_outcomes_total",
+	Help:      "Total per-channel alert delivery attempts, by outcome.",
+}, []string{"channel", "outcome"})
+
+// AlertsFailedTotal counts alerts archived as failed: no channel was ever
+// sent (permanent/unavailable outcomes, or transient ones out of retries).
 var AlertsFailedTotal = promauto.NewCounter(prometheus.CounterOpts{
 	Namespace: "watchemgo",
 	Name:      "alerts_failed_total",
-	Help:      "Total alerts that failed after exhausting retries.",
+	Help:      "Total alerts archived as failed (no channel was ever sent).",
 })
 
 // Monitor event-log metrics — instrumented by the heartbeat handler and stalechecker.
