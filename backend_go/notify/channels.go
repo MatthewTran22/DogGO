@@ -1,7 +1,7 @@
 package notify
 
-// Alert channel names: the values of a monitor's notify_channels, the names
-// Send reports as succeeded, and the entries of alert_queue.channels_completed.
+// Alert channel names: the values of a monitor's notify_channels, the
+// keys of Send's results, and the keys of alert_queue.channel_results.
 const (
 	ChannelEmail   = "email"
 	ChannelDiscord = "discord"

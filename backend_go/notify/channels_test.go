@@ -1,7 +1,6 @@
 package notify
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -41,7 +40,7 @@ func TestSend_TurnedOffChannelFallsBack(t *testing.T) {
 	smtp := newFakeEmail()
 	svc := NewNotificationService(map[string]bool{ChannelEmail: true, ChannelDiscord: true}, smtp)
 
-	sent, err := svc.Send(context.Background(), sqlc.AlertTypeDown, AlertContext{
+	sent, err := sendFlat(svc, sqlc.AlertTypeDown, AlertContext{
 		MonitorName: "slack-only", Email: "u@example.com", NotifySlack: true,
 	}, nil)
 

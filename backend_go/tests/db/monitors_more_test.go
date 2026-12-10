@@ -238,10 +238,10 @@ func TestQueriesPropagateConnectionErrors(t *testing.T) {
 
 	checks := map[string]error{}
 	_, checks["DequeueAlerts"] = q.DequeueAlerts(ctx, 1)
-	_, checks["CompleteAlert"] = q.CompleteAlert(ctx, id)
+	_, checks["CompleteAlert"] = q.CompleteAlert(ctx, sqlc.CompleteAlertParams{ID: id})
 	_, checks["FailAlertFinal"] = q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{ID: id})
-	_, checks["ArchiveStaleProcessingFailed"] = q.ArchiveStaleProcessingFailed(ctx)
-	_, checks["ResetStaleProcessingToRetry"] = q.ResetStaleProcessingToRetry(ctx)
+	_, checks["RetryAlert"] = q.RetryAlert(ctx, sqlc.RetryAlertParams{ID: id})
+	_, checks["ClaimStaleProcessing"] = q.ClaimStaleProcessing(ctx, 1)
 	_, checks["FindMarkStaleAndEnqueueAlerts"] = q.FindMarkStaleAndEnqueueAlerts(ctx, 1)
 	_, checks["ListMonitorsByUserID"] = q.ListMonitorsByUserID(ctx, sqlc.ListMonitorsByUserIDParams{UserID: id, Sort: "created", PageLimit: 1})
 	_, checks["ListMonitorEvents"] = q.ListMonitorEvents(ctx, sqlc.ListMonitorEventsParams{MonitorID: id, LimitCount: 1})

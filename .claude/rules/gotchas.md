@@ -32,5 +32,8 @@ Past mistakes that must not be repeated.
 ## gorilla/sessions
 - **`Store.New` returns both a session and a decode error** — the returned session is **always** a usable fresh session (`IsNew=true`, empty `Values`); the error only signals that an *existing* cookie couldn't be decoded (expired codec timestamp, rotated `SESSION_SECRET`, or corrupted value). At the OAuth callback we overwrite `session.Values` anyway, so aborting on this error locks affected users out of login until they manually clear cookies. Log the decode error and continue; do not treat it as fatal. PR #106 had this wrong and stranded prod users with cookies that predated the new 7-day codec `MaxAge`.
 
+## Alert archival
+- **Archival queries enumerate columns** — `CompleteAlert` and `FailAlertFinal` (and migration 000020's stray-row move) list every column they copy from `alert_queue` to `alert_history`, including `service_message`, `service_status` and `channel_results`. A new `alert_queue` column must be added to each, or it is silently dropped on archival.
+
 ## Migrations
 - **No large-table backfills inside migrations** — `golang-migrate` runs migrations on app startup and serializes via the `schema_migrations` lock. A backfill `INSERT ... SELECT` over a large table holds the lock for the duration, blocking other instances' startup and the readiness probe. Migration 000012 backfills `first_ping` rows from `monitors` and is sub-second at current scale, but anything larger should run as a separate post-deploy job, not in a `.up.sql`.

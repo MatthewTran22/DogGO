@@ -15,6 +15,9 @@ func sanitizeHeader(s string) string {
 	return strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(s)
 }
 
+// sendMail is smtp.SendMail; tests replace it to return SMTP replies.
+var sendMail = smtp.SendMail
+
 // SMTPAlerter is the email Adapter: it sends alerts via SMTP.
 type SMTPAlerter struct {
 	host string
@@ -99,10 +102,10 @@ func (s *SMTPAlerter) Deliver(ctx context.Context, kind string, ac AlertContext)
 // support context cancellation, so the context only gates the pre-send check.
 func (s *SMTPAlerter) send(ctx context.Context, toEmail, subject, body string) error {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("context cancelled before sending alert: %w", err)
+		return transient(fmt.Errorf("context cancelled before sending alert: %w", err))
 	}
 	if _, err := mail.ParseAddress(toEmail); err != nil {
-		return fmt.Errorf("invalid recipient email address: %w", err)
+		return permanent(fmt.Errorf("invalid recipient email address: %w", err))
 	}
 
 	msg := fmt.Sprintf(
@@ -119,8 +122,8 @@ func (s *SMTPAlerter) send(ctx context.Context, toEmail, subject, body string) e
 	addr := net.JoinHostPort(s.host, s.port)
 	auth := smtp.PlainAuth("", s.user, s.pass, s.host)
 
-	if err := smtp.SendMail(addr, auth, s.from, []string{toEmail}, []byte(msg)); err != nil {
-		return fmt.Errorf("smtp send failed: %w", err)
+	if err := sendMail(addr, auth, s.from, []string{toEmail}, []byte(msg)); err != nil {
+		return classifySMTP(fmt.Errorf("smtp send failed: %w", err))
 	}
 	return nil
 }

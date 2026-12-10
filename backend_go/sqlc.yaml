@@ -24,3 +24,8 @@ sql:
             go_type:
               import: "github.com/jackc/pgx/v5/pgtype"
               type: "Timestamptz"
+          # alert_queue/alert_history.channel_results (domain over jsonb):
+          # channel name -> delivery outcome.
+          - db_type: "channel_results"
+            go_type:
+              type: "ChannelResults"

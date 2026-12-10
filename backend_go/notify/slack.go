@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,8 +56,10 @@ func (s *SlackHTTP) apiBase() string {
 	return slackAPIBase
 }
 
-// slackResponse is the common envelope for Slack API responses.
-// Slack always returns HTTP 200, even on errors — the actual status is in "ok".
+// slackResponse is the common envelope for Slack API responses. Slack reports
+// API errors in a 200 response with "ok": false and an error code; a non-200
+// status (429 rate limit, 5xx outage) means Slack itself did not answer the
+// call, and call reports it as a slackStatusError instead.
 // Method-specific response types embed it.
 type slackResponse struct {
 	OK    bool   `json:"ok"`
@@ -67,7 +70,26 @@ func (r *slackResponse) apiError() error {
 	if r.OK {
 		return nil
 	}
-	return slackError(r.Error)
+	code := r.Error
+	if code == "" {
+		code = "unknown error"
+	}
+	return &slackAPIError{Code: code}
+}
+
+// slackAPIError is a Slack API error reported in the body ("ok": false).
+type slackAPIError struct{ Code string }
+
+func (e *slackAPIError) Error() string { return "slack API error: " + e.Code }
+
+// slackStatusError is a non-200 HTTP reply from Slack.
+type slackStatusError struct {
+	Method string
+	Status int
+}
+
+func (e *slackStatusError) Error() string {
+	return fmt.Sprintf("slack %s: HTTP status %d", e.Method, e.Status)
 }
 
 // slackResult is any response type embedding slackResponse.
@@ -100,18 +122,13 @@ func (s *SlackHTTP) call(ctx context.Context, httpMethod, method, query, botToke
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode != http.StatusOK {
+		return &slackStatusError{Method: method, Status: resp.StatusCode}
+	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out); err != nil {
 		return fmt.Errorf("failed to decode slack %s response: %w", method, err)
 	}
 	return out.apiError()
-}
-
-// slackError normalizes a Slack API error field into a formatted error.
-func slackError(errField string) error {
-	if errField == "" {
-		errField = "unknown error"
-	}
-	return fmt.Errorf("slack API error: %s", errField)
 }
 
 // ── SlackAlerter ────────────────────────────────────────────────────────────
@@ -183,23 +200,28 @@ func (a *SlackAlerter) Deliver(ctx context.Context, kind string, ac AlertContext
 
 func (a *SlackAlerter) send(ctx context.Context, channelID, encryptedBotToken, text string) error {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("context cancelled before sending slack alert: %w", err)
+		return transient(fmt.Errorf("context cancelled before sending slack alert: %w", err))
 	}
 
-	if !ValidSlackChannelID(channelID) {
-		return fmt.Errorf("slack alert: invalid channel ID: %s", channelID)
-	}
 	if encryptedBotToken == "" {
-		return fmt.Errorf("slack alert: no bot token provided")
+		return unavailable(errors.New("slack alert: no bot token provided (Slack workspace not connected)"))
+	}
+	if !ValidSlackChannelID(channelID) {
+		return permanent(fmt.Errorf("slack alert: invalid channel ID: %s", channelID))
 	}
 
+	// A token that no longer decrypts (encryption key rotated, corrupt row)
+	// will not decrypt on a later attempt either.
 	tokenBytes, err := encrypt.DecryptNoTTL(encryptedBotToken)
 	if err != nil {
-		return fmt.Errorf("slack alert: failed to decrypt bot token: %w", err)
+		return permanent(fmt.Errorf("slack alert: failed to decrypt bot token: %w", err))
 	}
 
-	return a.call(ctx, http.MethodPost, "chat.postMessage", "", string(tokenBytes),
-		map[string]string{"channel": channelID, "text": text}, 1<<20, &slackResponse{})
+	if err := a.call(ctx, http.MethodPost, "chat.postMessage", "", string(tokenBytes),
+		map[string]string{"channel": channelID, "text": text}, 1<<20, &slackResponse{}); err != nil {
+		return classifySlack(err)
+	}
+	return nil
 }
 
 // ── SlackClient ─────────────────────────────────────────────────────────────
