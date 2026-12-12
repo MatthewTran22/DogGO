@@ -193,8 +193,8 @@
   Existing deployments need no new env
   variable. See the notes in `impl.yaml` for commands and isolation details.
 - Staging (`staging` branch): build → images (`:staging`) → deploy to Martin's VM (smoke tests + auto-rollback).
-- Production (`main` branch): build → images (`:latest`) → canary (Matt's VM, smoke tests + auto-rollback) → remaining (Viet's VM, smoke tests + auto-rollback).
-- `utilities.yml` reusable workflow: accepts `image_prefix`, `rollback_on_failure`, `run_health_check`, `deploy_monitoring`, and `deploy_nginx` inputs. Deploys watchemgo + stalechecker + alertworker + (optional nginx + redis) + optional monitoring stack (Prometheus + Grafana).
+- Production (`main` branch): build → images (`:latest`) → `deploy-production` (Viet's VM, smoke tests + auto-rollback). There is no separate canary: staging, which runs the same code before each release, plays that role.
+- `utilities.yml` reusable workflow: accepts `image_prefix`, `rollback_on_failure`, `run_health_check`, and `deploy_nginx` inputs. Deploys watchemgo + stalechecker + alertworker + (optional nginx + redis).
 - Path filters: CI runs only when `backend_go/**`,  `frontend/**`,`nginx/**`, `db/**`, or `.github/workflows/**` changes.
 - **nginx config parity:** `TestNginxConfigsAgree` (`backend_go/tests/config/nginx_parity_test.go`) fails if `nginx.conf` and `nginx.local.conf` disagree on proxy/gzip/keepalive/rate-limit settings in any shared location. The Go `build` job runs on `backend` **or** `nginx` changes so the check always runs; the app image build stays backend-only.
 - **Go coverage gate:** the Go `build` job runs `go test -race -p 1 -coverpkg=./...` against its Postgres service (packages one at a time, since their database tests truncate shared tables) and fails below 80% total statement coverage.
@@ -202,7 +202,7 @@
 - **Frontend gate:** `build-frontend` job runs `pnpm run lint` + `pnpm test` (Vitest) in parallel with the Go `build` job. Both must pass before `build-images` runs. Node 20 + pnpm 10.33.0 via corepack to match `frontend/Dockerfile`.
 - `concurrency` group prevents overlapping deploys.
 - Firewall rules in DOCKER-USER iptables chain restrict monitoring ports (9090, 9091, 3000) to internal + monitoring VM only.
-- **`deploy_nginx` input (default `true`)** — when `false`, the deploy and rollback steps skip the nginx + redis containers and the smoke test omits `SMOKE_NGINX_URL`/`SMOKE_NGINX_METRICS_URL` (smoketest skips the nginx-related checks when those env vars are empty). Used today on canary because Matt's VM has no Let's Encrypt cert for `doggo.ink` so the OpenResty container can't start; longer-term this is the prototype for the next-semester nginx-on-its-own-VM split, where app VMs run watchemgo + workers only.
+- **`deploy_nginx` input (default `true`)** — when `false`, the deploy and rollback steps skip the nginx + redis containers and the smoke test omits `SMOKE_NGINX_URL`/`SMOKE_NGINX_METRICS_URL` (smoketest skips the nginx-related checks when those env vars are empty). No job sets it to `false` since the canary was removed; it is kept as the prototype for the next-semester nginx-on-its-own-VM split, where app VMs run watchemgo + workers only.
 - **Rollback gate (`utilities.yml` Rollback step):** requires `PREV_APP` (mandatory) and only consults `PREV_NGINX` when `deploy_nginx=true` *and* a previous nginx image was actually recorded. An empty `PREV_NGINX` (e.g., nginx was crash-looping at deploy time so `docker inspect` came back blank) no longer blocks rolling back the app/workers. Migrations are *not* rolled back — the workflow only swaps container images and relies on schema changes being forward-compatible.
 
 **Docker containers** — each VM runs these on the `watchemgo-net` network:
@@ -212,8 +212,7 @@
 - **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
 - **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume) — *lifecycle tied to nginx; skipped when `deploy_nginx: false`*
 - **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
-- **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)
-- **grafana** — dashboards (port 3000 external, only on deploy_monitoring VMs)
+- **No Prometheus or Grafana on the VMs.** Deploys stopped running them (the 956 MB production VM ran out of memory). `docker-compose.monitoring.yml` and `monitoring/` remain for running them locally, e.g. against an SSH tunnel to the VM's metrics ports (9090 API, 9300 nginx; the workers' 9100/9200 are not published).
 
 ## VM Recovery and Coverage Gaps
 - Migration 000014 adds `monitoring_runtime`, `monitoring_gaps`, and nullable per-monitor coverage fields. See `docs/design/vm-recovery.md` for the full contract.
