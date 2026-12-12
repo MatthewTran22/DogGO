@@ -86,7 +86,7 @@ DogGO runs as a Docker Compose stack. You need Git and Docker with Compose v2.
 ```bash
 git clone https://github.com/vietnguyen2358/DogGO.git
 cd DogGO
-cp .env.example .env      # then set POSTGRES_PASSWORD and SESSION_SECRET
+cp .env.example .env      # then set POSTGRES_PASSWORD, DOGGO_APP_DB_PASSWORD and SESSION_SECRET
 docker compose build frontend && docker compose up --build -d
 ```
 

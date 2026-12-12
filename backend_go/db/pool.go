@@ -122,7 +122,8 @@ func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 // the schema_migrations table (managed by golang-migrate) for the latest
 // embedded migration version with dirty=false. This allows worker processes
 // to wait for the main app to finish running migrations instead of running
-// migrations themselves.
+// migrations themselves. A newer version also counts as ready (schemaReady),
+// so an older image rolled back onto a newer schema still starts.
 func WaitForReady(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration) error {
 	want, err := latestMigrationVersion()
 	if err != nil {
@@ -141,7 +142,7 @@ func WaitForReady(ctx context.Context, pool *pgxpool.Pool, timeout time.Duration
 		var version uint
 		var dirty bool
 		err := pool.QueryRow(ctx, query).Scan(&version, &dirty)
-		if err == nil && version >= want && !dirty {
+		if err == nil && schemaReady(version, want, dirty) {
 			return nil
 		}
 

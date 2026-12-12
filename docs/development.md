@@ -15,7 +15,10 @@ pull request.
 ## Run the stack locally
 
 Copy `.env.example` to `.env` at the repository root and fill in
-`POSTGRES_PASSWORD` and `SESSION_SECRET`.
+`POSTGRES_PASSWORD`, `DOGGO_APP_DB_PASSWORD` (e.g. `openssl rand -hex 32`) and
+`SESSION_SECRET`. Each `up` first runs the one-shot `db-setup` service, which
+creates the non-superuser `doggo_app` role the app connects as (see
+`docs/adr/0003-non-superuser-database-role.md`).
 
 ```bash
 docker compose up --build        # all services (add -d to run in the background)
@@ -41,8 +44,11 @@ SESSION_SECRET=test go test -race ./...
 
 ### Database-backed tests
 
-These tests **truncate tables**, so give them their own throwaway database,
-never the one your local app uses:
+These tests **truncate tables** and **reset the `doggo_app` role's password**
+on the server they use (roles belong to the server, not the database), so give
+them their own throwaway Postgres server, never the one your local app uses.
+`DATABASE_URL` names the superuser: the tests create `doggo_app` with it and run
+the code under test as `doggo_app`.
 
 ```bash
 docker run -d --name doggo-test-pg -p 127.0.0.1:55432:5432 \

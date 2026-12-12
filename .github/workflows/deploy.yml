@@ -307,6 +307,7 @@ jobs:
       VM_IP: ${{ secrets.MARTIN_VM_IP }}
       VM_KEY: ${{ secrets.MARTIN_VM_KEY }}
       POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+      DOGGO_APP_DB_PASSWORD: ${{ secrets.DOGGO_APP_DB_PASSWORD }}
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
       GOOGLE_CALLBACK_URL: ${{ secrets.GOOGLE_CALLBACK_URL }}
@@ -350,6 +351,7 @@ jobs:
       VM_IP: ${{ secrets.MATT_VM_IP }}
       VM_KEY: ${{ secrets.MATT_VM_KEY }}
       POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+      DOGGO_APP_DB_PASSWORD: ${{ secrets.DOGGO_APP_DB_PASSWORD }}
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
       GOOGLE_CALLBACK_URL: ${{ secrets.GOOGLE_CALLBACK_URL }}
@@ -394,6 +396,7 @@ jobs:
       VM_IP: ${{ secrets.VIET_VM_IP }}
       VM_KEY: ${{ secrets.VIET_VM_KEY }}
       POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+      DOGGO_APP_DB_PASSWORD: ${{ secrets.DOGGO_APP_DB_PASSWORD }}
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
       GOOGLE_CALLBACK_URL: ${{ secrets.GOOGLE_CALLBACK_URL }}

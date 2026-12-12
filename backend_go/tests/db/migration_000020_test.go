@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchemgo/db/dbtest"
 	"watchemgo/db/sqlc"
 )
 
@@ -21,7 +22,8 @@ import (
 // seeds alerts the way pre-000020 workers left them, then applies 000020 and
 // its down migration. The schema keeps it apart from the shared test tables.
 func TestMigration000020(t *testing.T) {
-	_, pool := testDB(t)
+	// Creating a schema needs the superuser: doggo_app owns only public.
+	_, pool := dbtest.Open(t)
 	ctx := context.Background()
 
 	const schema = "migration_000020_test"
@@ -33,7 +35,7 @@ func TestMigration000020(t *testing.T) {
 		}
 	})
 
-	u, err := url.Parse(databaseURL())
+	u, err := url.Parse(dbtest.SuperuserURL(t))
 	require.NoError(t, err)
 	qs := u.Query()
 	qs.Set("search_path", schema)

@@ -46,7 +46,8 @@ demo:
 
 notes: |-
   For a local demo without OAuth credentials, run setup, choose local values
-  for POSTGRES_PASSWORD and SESSION_SECRET in .env, and add MOCK_MODE=true.
+  for POSTGRES_PASSWORD, DOGGO_APP_DB_PASSWORD (letters, digits and . _ ~ -
+  only) and SESSION_SECRET in .env, and add MOCK_MODE=true.
   Keep the example REDIS_URL and RATE_LIMIT values. Run the mock_mode command
   and open http://localhost, then choose Open local demo. Only Docker Compose v2
   is required; Go, Node, and OAuth credentials are not needed.
@@ -93,14 +94,20 @@ notes: |-
   Local HTTP session/CSRF cookies retain CSRF checks, including demo sign-in.
   Normal mode keeps secure cookies and OAuth.
 
-  For normal mode, set POSTGRES_PASSWORD, SESSION_SECRET, REDIS_URL,
-  and RATE_LIMIT in .env. OAuth login and alert delivery require their matching
+  For normal mode, set POSTGRES_PASSWORD, DOGGO_APP_DB_PASSWORD,
+  SESSION_SECRET, REDIS_URL, and RATE_LIMIT in .env. Each start runs a
+  one-shot db-setup service that creates the non-superuser doggo_app role the
+  app connects as. OAuth login and alert delivery require their matching
   provider credentials. Backend tests require Go 1.27 or newer, a C compiler,
   and a disposable PostgreSQL 17 database because tests migrate and truncate it.
   The test command defaults to database doggo_test on localhost:5432 with user
   watchemgo and password localdev. Create that separate database first. If your
   local connection differs, export DATABASE_URL pointing to a disposable test
   database before running the command; never use app or production data.
+  DATABASE_URL names the superuser; the tests create the doggo_app role with
+  it and reset that role's password on the whole server, so a local app on the
+  same server cannot log in until its next docker compose up. Prefer a
+  separate PostgreSQL server for tests.
   The command also supplies the dummy SESSION_SECRET=test value.
   Automated tests need no real OAuth, Slack, Discord, or SMTP credentials,
   and no Redis service. Frontend tests need no credentials or running backend.

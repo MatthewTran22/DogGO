@@ -2,9 +2,7 @@ package dbtests
 
 import (
 	"context"
-	"fmt"
 	"math"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -13,29 +11,15 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/joho/godotenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchemgo/db"
+	"watchemgo/db/dbtest"
 	"watchemgo/db/sqlc"
 	"watchemgo/recovery"
 )
 
-func init() {
-	// go test sets cwd to the package dir (backend_go/db/sqlc/), so the
-	// repository-root .env is three levels up.
-	_ = godotenv.Load("../../../.env")
-}
-
-func databaseURL() string {
-	if u := os.Getenv("DATABASE_URL"); u != "" {
-		return u
-	}
-	return fmt.Sprintf("postgres://watchemgo:%s@localhost:5432/watchemgo?sslmode=disable", os.Getenv("POSTGRES_PASSWORD"))
-}
-
-// testSetup connects to Postgres, runs migrations, and returns *Queries plus
+// testSetup prepares the test database (see testDB) and returns *Queries plus
 // the underlying pool (for raw SQL in edge-case tests). It registers a cleanup
 // that truncates all tables after the test.
 func testSetup(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
@@ -77,35 +61,12 @@ func countRows(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int 
 	return n
 }
 
+// testDB prepares the isolated test database named by DATABASE_URL (its
+// superuser) and returns queries over a pool connected as doggo_app, the role
+// every process runs as. Fixture tables are truncated after the test.
 func testDB(t *testing.T) (*sqlc.Queries, *pgxpool.Pool) {
 	t.Helper()
-
-	ctx := context.Background()
-	dbURL := databaseURL()
-
-	pool, err := db.Connect(ctx, dbURL)
-	if err != nil {
-		if os.Getenv("DATABASE_URL") != "" {
-			t.Fatalf("configured test database unavailable: %v", err)
-		}
-		t.Skipf("skipping: cannot connect to Postgres: %v", err)
-	}
-
-	require.NoError(t, db.RunMigrations(dbURL))
-	_, err = pool.Exec(ctx, "TRUNCATE monitoring_runtime, monitoring_gaps")
-	require.NoError(t, err)
-
-	t.Cleanup(func() {
-		// alert_history has no FK to monitors, so it must be truncated explicitly.
-		// monitor_events cascades on monitors delete, but TRUNCATE ... CASCADE
-		// handles it transitively via the FK.
-		_, err := pool.Exec(ctx, "TRUNCATE alert_history, monitors, user_providers, users CASCADE")
-		if err != nil {
-			t.Logf("cleanup truncate failed: %v", err)
-		}
-		pool.Close()
-	})
-
+	pool, _ := dbtest.Open(t)
 	return sqlc.New(pool), pool
 }
 

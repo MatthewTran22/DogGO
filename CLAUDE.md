@@ -23,7 +23,8 @@ architecture decisions or project structure.
 
 **Required (all processes):**
 - `SESSION_SECRET` — used for session cookies and as fallback encryption key
-- `POSTGRES_PASSWORD` — used by Docker Compose to configure Postgres and build `DATABASE_URL`
+- `POSTGRES_USER` / `POSTGRES_DB` / `POSTGRES_PASSWORD` — the Postgres superuser and database; Docker Compose uses them for the postgres container and the one-shot `db-setup` step only, never for the running app
+- `DOGGO_APP_DB_PASSWORD` — password of `doggo_app`, the non-superuser role every process connects as (`DATABASE_URL`); `dbsetup` sets it on every start. Letters, digits and `. _ ~ -` only (see `docs/adr/0003-non-superuser-database-role.md`)
 
 Local configuration lives in the repository-root `.env`, copied from `.env.example`. Docker Compose injects that file into the Go services and uses it for Compose variable interpolation. Go entry points also load `../.env` when run directly from `backend_go/`.
 
@@ -31,6 +32,7 @@ Local configuration lives in the repository-root `.env`, copied from `.env.examp
 
 | Variable | watchemgo | stalechecker | alertworker |
 |---|:---:|:---:|:---:|
+| `DATABASE_URL` (as `doggo_app`; Compose/deploy build it) | x | x | x |
 | `PORT` (default 8080) | x | | |
 | `RECOVERY_MIN_GAP` (required, e.g. `60s`; shorter outages aren't recorded as gaps) | x | | |
 | `ENCRYPT_KEY` (optional; falls back to `SESSION_SECRET`) | x | | x |
@@ -72,4 +74,4 @@ refuses to start (`recovery.ErrAnotherOwner`). Failed checkpoint/acquisition
 sessions are discarded and the next tick reconnects and reconciles a
 conservative gap.
 
-Explicit `DATABASE_URL` in Go system tests must identify an isolated test database; unavailable configured databases fail instead of silently skipping. Tests truncate fixture tables, so never use an application database.
+Explicit `DATABASE_URL` in Go system tests must identify an isolated test database and name its superuser; unavailable configured databases fail instead of silently skipping. Tests truncate fixture tables and reset `doggo_app`'s password on that server (roles are per server), so never point them at a server that also serves an app, including the local Compose Postgres.

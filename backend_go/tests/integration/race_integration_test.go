@@ -10,7 +10,8 @@ package integration
 // would race. On the old code both requests succeed; with the fix the second
 // sees the first and is refused.
 //
-// Run with DATABASE_URL pointing at an isolated test database (see CLAUDE.md).
+// Run with DATABASE_URL naming the superuser of an isolated test database
+// (see CLAUDE.md); the code under test connects as doggo_app.
 // They create and delete their own user and never truncate tables.
 
 import (
@@ -19,7 +20,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +34,7 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/db"
+	"watchemgo/db/dbtest"
 	"watchemgo/db/sqlc"
 	"watchemgo/features"
 	"watchemgo/handlers"
@@ -52,11 +53,9 @@ type raceEnv struct {
 
 func newRaceEnv(t *testing.T) *raceEnv {
 	t.Helper()
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("set DATABASE_URL to an isolated test database to run race integration tests")
-	}
-	require.NoError(t, db.RunMigrations(dbURL))
+	// The app and the lock holder connect as doggo_app, the role the API
+	// runs as (dbtest bootstraps it and migrates).
+	dbURL := dbtest.PrepareURL(t)
 
 	// Tag the app's connections so the test can tell when exactly its own
 	// requests are waiting on a lock, even if other tests run concurrently.

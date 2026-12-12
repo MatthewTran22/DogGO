@@ -11,6 +11,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o watchemgo .
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o smoketest ./cmd/smoketest
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o stalechecker ./cmd/stalechecker
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o alertworker ./cmd/alertworker
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o dbsetup ./cmd/dbsetup
 
 # Runtime stage
 FROM alpine:latest
@@ -21,6 +22,7 @@ COPY --from=builder /app/watchemgo .
 COPY --from=builder /app/smoketest .
 COPY --from=builder /app/stalechecker .
 COPY --from=builder /app/alertworker .
+COPY --from=builder /app/dbsetup .
 
 EXPOSE 8080
 

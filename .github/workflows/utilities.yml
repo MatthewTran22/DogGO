@@ -41,6 +41,11 @@ on:
         required: true
       POSTGRES_PASSWORD:
         required: true
+      # Login password of doggo_app, the non-superuser role every app process
+      # connects as (docs/adr/0003-non-superuser-database-role.md). URL-safe
+      # characters only; dbsetup rejects anything else.
+      DOGGO_APP_DB_PASSWORD:
+        required: true
       GOOGLE_CLIENT_ID:
         required: true
       GOOGLE_CLIENT_SECRET:
@@ -159,6 +164,19 @@ jobs:
                 done
               fi
 
+              # One-shot superuser step (cmd/dbsetup): create/update doggo_app
+              # and make it own schema public; the API then migrates as
+              # doggo_app. It runs while the current containers keep serving,
+              # and a failure leaves them untouched.
+              if ! docker run --rm \
+                --network watchemgo-net \
+                -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+                -e "DOGGO_APP_DB_PASSWORD=${{ secrets.DOGGO_APP_DB_PASSWORD }}" \
+                ${{ env.APP_IMAGE }} ./dbsetup; then
+                echo "::error::dbsetup failed; the running app containers were not touched"
+                exit 1
+              fi
+
               docker rm -f watchemgo stalechecker alertworker 2>/dev/null || true
 
               docker run -d \
@@ -166,7 +184,7 @@ jobs:
                 --restart always \
                 --network watchemgo-net \
                 -p 9090:9090 \
-                -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+                -e "DATABASE_URL=postgres://doggo_app:${{ secrets.DOGGO_APP_DB_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
                 -e "RECOVERY_MIN_GAP=60s" \
                 -e "GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }}" \
                 -e "GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}" \
@@ -188,7 +206,7 @@ jobs:
                 --name stalechecker \
                 --restart always \
                 --network watchemgo-net \
-                -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+                -e "DATABASE_URL=postgres://doggo_app:${{ secrets.DOGGO_APP_DB_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
                 -e "POLL_INTERVAL=10s" \
                 ${{ env.APP_IMAGE }} ./stalechecker
 
@@ -196,7 +214,7 @@ jobs:
                 --name alertworker \
                 --restart always \
                 --network watchemgo-net \
-                -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+                -e "DATABASE_URL=postgres://doggo_app:${{ secrets.DOGGO_APP_DB_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
                 -e "SESSION_SECRET=${{ secrets.SESSION_SECRET }}" \
                 -e "SMTP_HOST=${{ secrets.SMTP_HOST }}" \
                 -e "SMTP_PORT=${{ secrets.SMTP_PORT }}" \
@@ -418,7 +436,20 @@ jobs:
 
             echo "Rolling back to: app=$PREV_APP nginx=${PREV_NGINX:-<none>}"
 
-            if [ "${{ inputs.deploy_app }}" = "true" ]; then
+            # Deploy stops before replacing the app containers when dbsetup
+            # fails (e.g. on the first deploy with this role, before doggo_app
+            # exists). They still run the previous image then, and restarting
+            # them with doggo_app's URL could not log in, so leave them alone.
+            APP_UNCHANGED=true
+            for c in watchemgo stalechecker alertworker; do
+              if [ "$(docker inspect --format '{{.Config.Image}} {{.State.Running}}' "$c" 2>/dev/null || true)" != "$PREV_APP true" ]; then
+                APP_UNCHANGED=false
+              fi
+            done
+
+            if [ "${{ inputs.deploy_app }}" = "true" ] && [ "$APP_UNCHANGED" = "true" ]; then
+              echo "App containers still run $PREV_APP; nothing to roll back for the app"
+            elif [ "${{ inputs.deploy_app }}" = "true" ]; then
               docker rm -f watchemgo stalechecker alertworker 2>/dev/null || true
 
               docker run -d \
@@ -426,7 +457,7 @@ jobs:
                 --restart always \
                 --network watchemgo-net \
                 -p 9090:9090 \
-                -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+                -e "DATABASE_URL=postgres://doggo_app:${{ secrets.DOGGO_APP_DB_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
                 -e "RECOVERY_MIN_GAP=60s" \
                 -e "GOOGLE_CLIENT_ID=${{ secrets.GOOGLE_CLIENT_ID }}" \
                 -e "GOOGLE_CLIENT_SECRET=${{ secrets.GOOGLE_CLIENT_SECRET }}" \
@@ -448,7 +479,7 @@ jobs:
                 --name stalechecker \
                 --restart always \
                 --network watchemgo-net \
-                -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+                -e "DATABASE_URL=postgres://doggo_app:${{ secrets.DOGGO_APP_DB_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
                 -e "POLL_INTERVAL=10s" \
                 "$PREV_APP" ./stalechecker
 
@@ -456,7 +487,7 @@ jobs:
                 --name alertworker \
                 --restart always \
                 --network watchemgo-net \
-                -e "DATABASE_URL=postgres://watchemgo:${{ secrets.POSTGRES_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
+                -e "DATABASE_URL=postgres://doggo_app:${{ secrets.DOGGO_APP_DB_PASSWORD }}@postgres:5432/watchemgo?sslmode=disable" \
                 -e "SESSION_SECRET=${{ secrets.SESSION_SECRET }}" \
                 -e "SMTP_HOST=${{ secrets.SMTP_HOST }}" \
                 -e "SMTP_PORT=${{ secrets.SMTP_PORT }}" \
