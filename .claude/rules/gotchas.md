@@ -35,5 +35,10 @@ Past mistakes that must not be repeated.
 ## Alert archival
 - **Archival queries enumerate columns** — `CompleteAlert` and `FailAlertFinal` (and migration 000020's stray-row move) list every column they copy from `alert_queue` to `alert_history`, including `service_message`, `service_status` and `channel_results`. A new `alert_queue` column must be added to each, or it is silently dropped on archival.
 
+## Database role
+- **The app is not the superuser.** Every process connects as `doggo_app`, which owns schema `public` but cannot create roles, read server files or run programs. A migration that needs a superuser-only feature (an untrusted extension, `ALTER SYSTEM`, a new role) now fails at API startup; do such things in `db/provision` (run by `dbsetup` as the superuser) instead. Objects created by hand as the superuser are handed to `doggo_app` on the next `dbsetup`.
+- **Database tests reset `doggo_app`'s password** on the server `DATABASE_URL` names (roles are per server, not per database). Never point them at the server your local Compose stack or any deployment uses; a reset there locks the running app out until the next `dbsetup`.
+- **`DOGGO_APP_DB_PASSWORD` is placed in URLs unescaped** (Compose and the deploy workflow), so `dbsetup` accepts only `[A-Za-z0-9._~-]`; use `openssl rand -hex 32`.
+
 ## Migrations
 - **No large-table backfills inside migrations** — `golang-migrate` runs migrations on app startup and serializes via the `schema_migrations` lock. A backfill `INSERT ... SELECT` over a large table holds the lock for the duration, blocking other instances' startup and the readiness probe. Migration 000012 backfills `first_ping` rows from `monitors` and is sub-second at current scale, but anything larger should run as a separate post-deploy job, not in a `.up.sql`.

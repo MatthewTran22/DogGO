@@ -33,7 +33,7 @@
 - Enqueue failure rolls back the heartbeat. Row locking ensures concurrent recoveries enqueue once.
 - **Database trouble returns 503, not 500.** All database work for one heartbeat (retries included) is bounded by `heartbeatDBTimeout` (3 s, inside nginx's 10 s), so a hung database can't hold a pool connection per request until every endpoint queues. `db.IsUnavailable` classifies outages (time limit, never-sent/refused, network errors, SQLSTATE class 08, 57P01/02/03, 53300) → `503` + `Retry-After: 5`; anything else (SQL bugs, constraint errors) stays 500. A request that provably never reached Postgres (`pgconn.SafeToRetry`) is retried once after 100 ms; errors that may have reached it are not re-run blindly.
 - **Durable connections (`db.poolConfig`):** connect timeout 3 s unless the URL sets `connect_timeout`, pgx ping timeout 2 s (pgx already pings connections idle >1 s before handing them out), TCP keepalive 10 s idle / 5 s interval / 3 probes (~25 s to drop a dead in-use connection).
-- **Patient startup:** the API (before migrations) and both workers call `db.WaitForConnection`, which retries outages with 1 s → 10 s backoff and logs every 30 s instead of exiting into a Docker restart loop. Errors waiting can't fix (wrong password, missing database, bad URL) still fail immediately.
+- **Patient startup:** `dbsetup`, the API (before migrations) and both workers call `db.WaitForConnection`, which retries outages with 1 s → 10 s backoff and logs every 30 s instead of exiting into a Docker restart loop. Errors waiting can't fix (wrong password, missing database, bad URL) still fail immediately.
 
 ## Unified Monitor Pages
 - `/monitor/{id}` uses the stable `monitors.id` primary UUID for both owner analytics and optional public viewing; there is no separate public token.
@@ -174,8 +174,16 @@
 - `users.monitor_limit` column (nullable INTEGER, default 5). NULL = unlimited (grandfathered users).
 - Create runs `LockUser` (its own `SELECT ... FOR UPDATE` statement) and then `CheckMonitorLimit` + insert in one transaction. The lock must be a separate statement: a `FOR UPDATE` inside the counting query serialised callers but the waiter still counted from its pre-wait snapshot, so concurrent creates exceeded the limit.
 
+## Database Role
+- Every process (API, stalechecker, alertworker) connects as `doggo_app`: `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`. It owns schema `public` and every object in it, which is what lets the API keep migrating at startup. Decision and deferred alternatives (per-process roles, column grants, RLS): `docs/adr/0003-non-superuser-database-role.md`.
+- **`./dbsetup` (`cmd/dbsetup`, package `db/provision`)** is a one-shot step run as the Postgres superuser (`POSTGRES_USER`) before the app starts: the `db-setup` Compose service locally, a step of the `utilities.yml` Deploy script on VMs. In one transaction, under an advisory lock and a 30 s `lock_timeout`, it creates `doggo_app` if missing, re-applies its attributes, sets its password from `DOGGO_APP_DB_PASSWORD` (SCRAM-SHA-256 verifier computed in Go, so the plain text never reaches the server), hands schema `public` and all its objects to `doggo_app` (`db/provision/bootstrap.sql`; extension members, indexes and column-owned sequences follow their parent; no `REASSIGN OWNED`, which would also move the superuser's system objects) and revokes `CREATE` on `public` from `PUBLIC`. It does not migrate, refuses a non-superuser URL, and never echoes the URL or password in errors. Idempotent; only its first run on an existing superuser-owned database changes owners.
+- `db/provision` stays out of the API and worker binaries (`go list -deps` shows it only under `cmd/dbsetup`).
+- `DOGGO_APP_DB_PASSWORD` goes into URLs, so only `[A-Za-z0-9._~-]` is accepted.
+- Pre-role images still run against a bootstrapped database when given `doggo_app`'s URL (they only read `DATABASE_URL`, and the owner can do everything they did), so rollbacks to them keep working.
+
 ## Migrations
-- Embedded SQL migrations via `golang-migrate`, applied on app startup. No manual init.sql on deploy.
+- Embedded SQL migrations via `golang-migrate`, applied on app startup by the API, as `doggo_app` (schema owner). No manual init.sql on deploy.
+- `RunMigrations` and `WaitForReady` share one readiness rule (`schemaReady`): schema at or past this binary's newest embedded migration and not dirty. A schema newer than the image is a no-op for `RunMigrations`, so an image rolled back across a migration still starts; a dirty schema is an error.
 - 000001 is idempotent (`IF NOT EXISTS`) because prod originally used manual init.sql.
 - `WaitForReady` dynamically determines the latest migration version from the embedded FS and polls `schema_migrations` (version + dirty) — no hardcoded table names tied to specific migrations.
 
@@ -197,12 +205,14 @@
 - `utilities.yml` reusable workflow: accepts `image_prefix`, `rollback_on_failure`, `run_health_check`, `deploy_monitoring`, and `deploy_nginx` inputs. Deploys watchemgo + stalechecker + alertworker + (optional nginx + redis) + optional monitoring stack (Prometheus + Grafana).
 - Path filters: CI runs only when `backend_go/**`,  `frontend/**`,`nginx/**`, `db/**`, or `.github/workflows/**` changes.
 - **nginx config parity:** `TestNginxConfigsAgree` (`backend_go/tests/config/nginx_parity_test.go`) fails if `nginx.conf` and `nginx.local.conf` disagree on proxy/gzip/keepalive/rate-limit settings in any shared location. The Go `build` job runs on `backend` **or** `nginx` changes so the check always runs; the app image build stays backend-only.
+- **Database role in tests:** `db/dbtest` prepares the test database the way a deploy does (`provision.Bootstrap` as the superuser in `DATABASE_URL`, then migrations as `doggo_app`), and the code under test connects as `doggo_app`; the superuser is used only to prepare and truncate. Roles are per server, so these tests reset `doggo_app`'s password on whatever server they target.
 - **Go coverage gate:** the Go `build` job runs `go test -race -p 1 -coverpkg=./...` against its Postgres service (packages one at a time, since their database tests truncate shared tables) and fails below 80% total statement coverage.
 - **Test layout:** frontend unit/integration tests live in `frontend/tests/`, mirroring `src/`, and import app code through the `@/` alias (Vite + tsconfig `paths`); Selenium e2e lives in `frontend/e2e/`. Backend: black-box tests that use only exported APIs live in `backend_go/tests/` (`tests/db/`: Postgres system tests for the sqlc queries and recovery; `tests/integration/`: HTTP + Postgres race tests; `tests/config/`: nginx config parity). Unit tests that need unexported identifiers stay as `_test.go` beside their package, which Go requires. `go test ./...` (and CI) runs both.
 - **Frontend gate:** `build-frontend` job runs `pnpm run lint` + `pnpm test` (Vitest) in parallel with the Go `build` job. Both must pass before `build-images` runs. Node 20 + pnpm 10.33.0 via corepack to match `frontend/Dockerfile`.
 - `concurrency` group prevents overlapping deploys.
 - Firewall rules in DOCKER-USER iptables chain restrict monitoring ports (9090, 9091, 3000) to internal + monitoring VM only.
 - **`deploy_nginx` input (default `true`)** — when `false`, the deploy and rollback steps skip the nginx + redis containers and the smoke test omits `SMOKE_NGINX_URL`/`SMOKE_NGINX_METRICS_URL` (smoketest skips the nginx-related checks when those env vars are empty). Used today on canary because Matt's VM has no Let's Encrypt cert for `doggo.ink` so the OpenResty container can't start; longer-term this is the prototype for the next-semester nginx-on-its-own-VM split, where app VMs run watchemgo + workers only.
+- **`dbsetup` in deploy:** after the app image is pulled and postgres is up, Deploy runs `docker run --rm ... APP_IMAGE ./dbsetup` with the superuser URL and `DOGGO_APP_DB_PASSWORD`, *before* `docker rm -f` of the app containers; on failure it exits 1 without touching them. The app containers (deploy and rollback) get `postgres://doggo_app:<DOGGO_APP_DB_PASSWORD>@postgres:5432/watchemgo`. Rollback leaves the app containers alone when all three still run `PREV_APP` (Deploy stopped at dbsetup): on the first deploy with the role, `doggo_app` may not exist yet, and restarting them with its URL would take the app down.
 - **Rollback gate (`utilities.yml` Rollback step):** requires `PREV_APP` (mandatory) and only consults `PREV_NGINX` when `deploy_nginx=true` *and* a previous nginx image was actually recorded. An empty `PREV_NGINX` (e.g., nginx was crash-looping at deploy time so `docker inspect` came back blank) no longer blocks rolling back the app/workers. Migrations are *not* rolled back — the workflow only swaps container images and relies on schema changes being forward-compatible.
 
 **Docker containers** — each VM runs these on the `watchemgo-net` network:
@@ -211,7 +221,7 @@
 - **stalechecker** — polls DB for expired monitors, marks down, enqueues alerts (POLL_INTERVAL=10s, 9100 Prometheus metrics)
 - **alertworker** — consumes alert queue, dispatches email/Discord/Slack notifications (POLL_INTERVAL=5s, 9200 Prometheus metrics)
 - **redis** — Redis 7-alpine for rate limiting (ephemeral, no persistent volume) — *lifecycle tied to nginx; skipped when `deploy_nginx: false`*
-- **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`)
+- **postgres** — PostgreSQL 17-alpine (persistent volume `pgdata`); superuser `watchemgo` is used only by `dbsetup`, the app connects as `doggo_app`
 - **prometheus** — metrics collection (port 9091 external, only on deploy_monitoring VMs)
 - **grafana** — dashboards (port 3000 external, only on deploy_monitoring VMs)
 

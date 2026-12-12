@@ -405,3 +405,59 @@ func TestWaitForReady_NoEmbeddedMigrations(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "determine latest migration version")
 }
+
+// ---------------------------------------------------------------------------
+// RunMigrations and the shared readiness rule
+// ---------------------------------------------------------------------------
+
+// schemaReady is the rule RunMigrations and WaitForReady share.
+func TestSchemaReady(t *testing.T) {
+	for _, tc := range []struct {
+		version, want uint
+		dirty, ready  bool
+	}{
+		{20, 21, false, false},
+		{21, 21, false, true},
+		{22, 21, false, true},
+		{21, 21, true, false},
+		{22, 21, true, false},
+	} {
+		assert.Equalf(t, tc.ready, schemaReady(tc.version, tc.want, tc.dirty), "%+v", tc)
+	}
+}
+
+// An image rolled back onto a newer schema must start: RunMigrations leaves
+// a schema newer than its own migrations alone instead of failing.
+func TestRunMigrations_NewerSchemaIsNoOp(t *testing.T) {
+	_, pool := fakeSchemaPool(t, true)
+	want, err := latestMigrationVersion()
+	require.NoError(t, err)
+	setFakeVersion(t, pool, want+1, false)
+
+	require.NoError(t, RunMigrations(pool.Config().ConnString()))
+
+	var version uint
+	require.NoError(t, pool.QueryRow(context.Background(), "SELECT version FROM schema_migrations").Scan(&version))
+	assert.Equal(t, want+1, version, "the newer version must be kept")
+	var tables int
+	require.NoError(t, pool.QueryRow(context.Background(),
+		"SELECT count(*) FROM pg_tables WHERE schemaname = current_schema() AND tablename = 'users'").Scan(&tables))
+	assert.Zero(t, tables, "no migration may run")
+}
+
+func TestRunMigrations_DirtySchemaFails(t *testing.T) {
+	_, pool := fakeSchemaPool(t, true)
+	want, err := latestMigrationVersion()
+	require.NoError(t, err)
+	setFakeVersion(t, pool, want+1, true)
+
+	err = RunMigrations(pool.Config().ConnString())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is dirty")
+}
+
+func TestRunMigrations_InvalidURLHidesPassword(t *testing.T) {
+	err := RunMigrations("postgres://u:secret@%zz")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "secret")
+}

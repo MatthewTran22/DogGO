@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"testing"
 
@@ -17,42 +16,20 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/db"
+	"watchemgo/db/dbtest"
 	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
 	"watchemgo/handlers"
 )
 
-// connectTestDB connects to the isolated test database named by DATABASE_URL.
-// An unset DATABASE_URL skips; a configured but unreachable database fails so
-// a misconfigured run can never pass silently.
-func connectTestDB(t *testing.T) (*pgxpool.Pool, string) {
-	t.Helper()
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("DATABASE_URL not set; skipping Postgres-backed test")
-	}
-	pool, err := db.Connect(context.Background(), dbURL)
-	if err != nil {
-		t.Fatalf("configured test database unavailable: %v", err)
-	}
-	return pool, dbURL
-}
-
-// testPool connects to the test database, applies migrations and truncates
-// fixture tables after the test.
+// testPool prepares the isolated test database named by DATABASE_URL and
+// returns a pool connected as doggo_app, the role the API runs as. Fixture
+// tables are truncated after the test. An unset DATABASE_URL skips; a
+// configured but unreachable database fails so a misconfigured run can never
+// pass silently.
 func testPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	ctx := context.Background()
-	pool, dbURL := connectTestDB(t)
-	require.NoError(t, db.RunMigrations(dbURL))
-	_, err := pool.Exec(ctx, "TRUNCATE monitoring_runtime, monitoring_gaps")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		if _, err := pool.Exec(ctx, "TRUNCATE alert_history, monitors, user_providers, users CASCADE"); err != nil {
-			t.Logf("cleanup truncate failed: %v", err)
-		}
-		pool.Close()
-	})
+	pool, _ := dbtest.Open(t)
 	return pool
 }
 
@@ -60,7 +37,10 @@ func testPool(t *testing.T) *pgxpool.Pool {
 // it fails with a non-ErrNoRows error.
 func closedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	pool, _ := connectTestDB(t)
+	pool, err := db.Connect(context.Background(), dbtest.SuperuserURL(t))
+	if err != nil {
+		t.Fatalf("configured test database unavailable: %v", err)
+	}
 	pool.Close()
 	return pool
 }

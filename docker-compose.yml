@@ -1,11 +1,29 @@
 services:
+  # One-shot superuser step before the app (cmd/dbsetup): create/update the
+  # doggo_app role and make it own schema public. It does not migrate; the API
+  # does that at startup, as doggo_app. Reuses the image the watchemgo service
+  # builds. See docs/adr/0003-non-superuser-database-role.md.
+  db-setup:
+    image: watchemgo-backend:local
+    pull_policy: never # built by the watchemgo service
+    command: ["./dbsetup"]
+    restart: "no"
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:?POSTGRES_USER is required}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}?sslmode=disable
+      DOGGO_APP_DB_PASSWORD: ${DOGGO_APP_DB_PASSWORD:?DOGGO_APP_DB_PASSWORD is required}
+    depends_on:
+      - postgres
+    networks:
+      - watchemgo-net
+
   watchemgo:
     build: ./backend_go
+    image: watchemgo-backend:local
     restart: always
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
+      DATABASE_URL: postgres://doggo_app:${DOGGO_APP_DB_PASSWORD:?DOGGO_APP_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}?sslmode=disable
       # Shortest DogGO outage recorded as a monitoring gap (outage notice + gap
       # alerts); shorter restarts such as deploys are ignored. Required.
       RECOVERY_MIN_GAP: 60s
@@ -13,7 +31,8 @@ services:
       - "8080:8080"
       - "9090:9090"
     depends_on:
-      - postgres
+      db-setup:
+        condition: service_completed_successfully
     networks:
       - watchemgo-net
 
@@ -51,10 +70,11 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
+      DATABASE_URL: postgres://doggo_app:${DOGGO_APP_DB_PASSWORD:?DOGGO_APP_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}?sslmode=disable
       POLL_INTERVAL: "10s"
     depends_on:
-      - postgres
+      db-setup:
+        condition: service_completed_successfully
     networks:
       - watchemgo-net
 
@@ -65,10 +85,11 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-watchemgo}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-watchemgo}?sslmode=disable
+      DATABASE_URL: postgres://doggo_app:${DOGGO_APP_DB_PASSWORD:?DOGGO_APP_DB_PASSWORD is required}@postgres:5432/${POSTGRES_DB:?POSTGRES_DB is required}?sslmode=disable
       POLL_INTERVAL: "5s"
     depends_on:
-      - postgres
+      db-setup:
+        condition: service_completed_successfully
     networks:
       - watchemgo-net
 
@@ -84,9 +105,9 @@ services:
     ports:
       - "5432:5432"
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-watchemgo}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
-      POSTGRES_DB: ${POSTGRES_DB:-watchemgo}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:

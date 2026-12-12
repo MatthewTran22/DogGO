@@ -24,7 +24,7 @@ WatchEmGo is a server monitoring system using a **heartbeat/dead-man's-switch** 
 - **Heartbeat model:** Servers ping us (we do NOT ping them). The token is the server's identity — no need to know IPs. Works behind NAT, VPNs, firewalls, dynamic IPs.
 - **Routing:** Go 1.22+ enhanced `http.ServeMux` (project is on Go 1.27). Supports `GET /path/{id}` natively, zero dependencies. Replaces the current manual `strings.Split` routing.
 - **Notifications:** Multi-channel via `NotificationService` (instantiated by the `alertworker` process only) — dispatches to email (SMTP), Discord (Bot API), and Slack (Bot API). Email configured via `SMTP_HOST/PORT/USER/PASS/FROM` env vars. Discord configured via `DISCORD_BOT_TOKEN` (reuses the OAuth application as a bot). Slack configured via `SLACK_CLIENT_ID`/`SLACK_CLIENT_SECRET`/`SLACK_CALLBACK_URL` env vars — each user installs the bot to their own workspace via OAuth v2, receiving a per-workspace bot token stored encrypted in `slack_installations`. All three are nil-safe — unconfigured channels are silently skipped. Per-monitor opt-in via `notify_email` (default true), `notify_discord` (default false), and `notify_slack` (default false) columns. Discord supports DMs (via user's linked Discord ID from `user_providers`) and channel messages (via `discord_channel_id`). Slack sends to a selected channel (via `slack_channel_id`). Channel messages include `@here` pings (Discord) on down/recovery alerts and `<!channel>` on Slack down alerts; custom (service-reported) alerts never ping. The main server and stale checker enqueue alerts into `alert_queue`; the alertworker dequeues and dispatches them.
-- **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. `DATABASE_URL` is constructed by Docker Compose from `POSTGRES_PASSWORD`. No replicas for now — single instance per VM.
+- **Database:** PostgreSQL 17 (Alpine) in Docker. Schema managed by embedded migrations (`golang-migrate`) applied on app startup. Every process connects as `doggo_app`, a non-superuser role that owns schema `public`; `DATABASE_URL` is built by Docker Compose / the deploy workflow from `DOGGO_APP_DB_PASSWORD`. The one-shot `./dbsetup` step (Postgres superuser, `POSTGRES_PASSWORD`) creates the role and hands it ownership before the app starts (`docs/adr/0003-non-superuser-database-role.md`). No replicas for now — single instance per VM.
 - **Heartbeat endpoint:** UUID v4 API keys as Bearer tokens, POST-only, path is `/api/heartbeat`.
 - **Ownership verification:** First-heartbeat model — server stays `pending` until first ping arrives. Installing the token requires server access, which IS the proof. No DNS/HTTP challenges needed.
 
@@ -40,7 +40,7 @@ The user-facing web server. Handles OAuth login, server CRUD, channel pickers, h
 
 - **Port:** `PORT` env var (default `8080`)
 - **Metrics port:** `METRICS_PORT` env var (default `9090`) — Prometheus metrics at `/metrics`
-- **Migrations:** Runs `db.RunMigrations()` on startup
+- **Migrations:** Runs `db.RunMigrations()` on startup, as `doggo_app` (schema owner); a schema already at or newer than the image's latest migration is left alone
 - **Key env vars:** `SESSION_SECRET` (also used by `encrypt.Init()` as fallback), `DATABASE_URL`, `ENCRYPT_KEY` (optional override), OAuth provider credentials (`GOOGLE_*`, `GH_*`, `DISCORD_*`, `SLACK_*`)
 - **Graceful shutdown:** On SIGINT/SIGTERM, shuts down the metrics server, then drains HTTP requests via `srv.Shutdown()`, then closes the DB pool.
 
@@ -441,6 +441,8 @@ backend_go/
 ├── db/
 │   ├── pool.go              # pgxpool.Pool connection helper + WaitForReady (schema readiness polling for workers)
 │   ├── migrate.go           # Embedded migrations via golang-migrate
+│   ├── provision/           # dbsetup's superuser step: doggo_app role, password, ownership (bootstrap.sql)
+│   ├── dbtest/              # Test helper: bootstrap + migrate, then connect as doggo_app
 │   ├── migrations/          # SQL migration files (000001-000012)
 │   │   ├── ...
 │   │   ├── 000009_alert_queue_and_trigger.{up,down}.sql  # trigger_at column + alert_queue table

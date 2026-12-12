@@ -20,7 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"watchemgo/db"
+	"watchemgo/db/dbtest"
 	"watchemgo/db/sqlc"
 )
 
@@ -149,16 +149,9 @@ func freePort(t *testing.T) string {
 // the POLL_INTERVAL ticker, the metrics server serves, and SIGTERM makes Run
 // cancel the tick context, stop the metrics server and return.
 func TestRun_TicksAndShutsDownOnSignal(t *testing.T) {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		t.Skip("skipping: DATABASE_URL not set")
-	}
-	pool, err := db.Connect(context.Background(), dbURL)
-	if err != nil {
-		t.Fatalf("configured test database unavailable: %v", err)
-	}
-	pool.Close()
-	require.NoError(t, db.RunMigrations(dbURL))
+	// Run as doggo_app, as deployed: connecting and waiting for the schema
+	// must work without the superuser.
+	t.Setenv("DATABASE_URL", dbtest.PrepareURL(t))
 
 	port := freePort(t)
 	t.Setenv("POLL_INTERVAL", "10ms")

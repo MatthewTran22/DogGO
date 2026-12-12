@@ -59,6 +59,8 @@ func main() {
 	if err := db.WaitForConnection(context.Background(), databaseURL); err != nil {
 		log.Fatal(err)
 	}
+	// DATABASE_URL names doggo_app, which owns schema public (cmd/dbsetup ran
+	// first, as the superuser), so the API migrates without superuser rights.
 	if err := db.RunMigrations(databaseURL); err != nil {
 		log.Fatalf("Failed to run migrations: %v", err)
 	}
