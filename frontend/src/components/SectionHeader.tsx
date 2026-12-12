@@ -43,7 +43,7 @@ function SectionHeader({
           <span className={`${styles.usage} ${usageTone}`}>
             {unlimited
               ? `${usage.used} ${usage.used === 1 ? 'monitor' : 'monitors'}`
-              : `${usage.used} / ${usage.limit} monitors`}
+              : `${usage.used} of ${usage.limit} monitors used`}
           </span>
         ) : null}
       </div>
@@ -51,12 +51,14 @@ function SectionHeader({
         <input
           type="text"
           className={styles.search}
-          placeholder="Search services..."
+          aria-label="Search monitors"
+          placeholder="Search monitors"
           value={search}
           onChange={(e) => onSearchChange(e.target.value)}
         />
         <select
           className={styles.sort}
+          aria-label="Sort monitors"
           value={sort}
           onChange={(e) => onSortChange(e.target.value as SortValue)}
         >
@@ -65,10 +67,10 @@ function SectionHeader({
           <option value="status">Status</option>
         </select>
         <Button variant="secondary" onClick={onQuickStart}>
-          Quick Start
+          Quick start
         </Button>
-        <Button variant="secondary" onClick={onAdd}>
-          + Add Service
+        <Button variant="primary" onClick={onAdd}>
+          Add monitor
         </Button>
       </div>
     </div>

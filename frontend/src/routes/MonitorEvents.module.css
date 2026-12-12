@@ -27,7 +27,7 @@
 
 .backLink,
 .notFound a {
-  color: var(--text-muted);
+  color: var(--muted);
   font-size: 13px;
   text-decoration: none;
 }
@@ -57,11 +57,9 @@
 
 .summaryItem dt {
   margin-bottom: var(--space-xs);
-  color: var(--text-muted);
+  color: var(--muted);
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .summaryItem dd {
@@ -86,7 +84,7 @@
 
 .muted {
   margin-bottom: var(--space-lg);
-  color: var(--text-muted);
+  color: var(--muted);
   font-size: 14px;
   line-height: 1.55;
 }
@@ -105,7 +103,7 @@
   min-width: 0;
   flex: 1;
   overflow: hidden;
-  color: var(--accent-blue);
+  color: var(--pulse);
   font-family: var(--font-mono);
   font-size: 12px;
   text-decoration: underline;
@@ -123,14 +121,14 @@
 .confirmBox {
   margin-top: var(--space-xl);
   padding: var(--space-lg);
-  border: 1px solid color-mix(in srgb, var(--accent-red) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--accent-red) 6%, transparent);
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
 }
 
 .confirmBox p {
   margin-bottom: var(--space-lg);
-  color: var(--text-muted);
+  color: var(--muted);
   font-size: 14px;
   line-height: 1.55;
 }
@@ -140,7 +138,7 @@
 }
 
 .inlineError {
-  color: var(--accent-red);
+  color: var(--danger);
   font-size: 14px;
 }
 
@@ -153,22 +151,6 @@
   text-decoration: underline;
 }
 
-.chartPlaceholder {
-  display: flex;
-  min-height: 220px;
-  align-items: center;
-  justify-content: center;
-  border: 1px dashed var(--card-border);
-  border-radius: 8px;
-  color: var(--text-dim);
-  font-size: 13px;
-}
-
-.statusMessage {
-  padding: var(--space-xl);
-  color: var(--text-muted);
-  text-align: center;
-}
 
 .notFound {
   padding: clamp(28px, 7vw, 52px);
@@ -185,7 +167,7 @@
 
 .notFound p {
   margin-bottom: var(--space-xl);
-  color: var(--text-muted);
+  color: var(--muted);
   font-size: 14px;
   line-height: 1.6;
 }
@@ -213,4 +195,8 @@
     align-items: stretch;
     flex-direction: column;
   }
+}
+
+.deadline:not(:empty) {
+  margin: -8px 0 var(--space-xl);
 }

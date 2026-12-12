@@ -34,117 +34,40 @@ func TestCSRFProtect_SetsTokenCookie(t *testing.T) {
 	}
 }
 
-func TestCSRFProtect_BlocksPOSTWithoutToken(t *testing.T) {
-	handler := CSRFProtect(http.HandlerFunc(okHandler))
-	req := httptest.NewRequest(http.MethodPost, "/api/servers", nil)
-	req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: "validtoken"})
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
+func TestCSRFProtect(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		exempt []string
+		cookie string // "" = no CSRF cookie
+		header string // "" = no CSRF header
+		want   int
+	}{
+		{"GET without token is allowed", http.MethodGet, "/api/servers", nil, "", "", http.StatusOK},
+		{"POST without header is blocked", http.MethodPost, "/api/servers", nil, "validtoken", "", http.StatusForbidden},
+		{"POST with mismatched token is blocked", http.MethodPost, "/api/servers", nil, "validtoken", "wrongtoken", http.StatusForbidden},
+		{"POST with matching token is allowed", http.MethodPost, "/api/servers", nil, "a]valid_token_value_here", "a]valid_token_value_here", http.StatusOK},
+		{"POST to exempt path needs no token", http.MethodPost, "/api/heartbeat", []string{"/api/heartbeat"}, "", "", http.StatusOK},
+		{"PUT without header is blocked", http.MethodPut, "/api/servers/123", nil, "sometoken", "", http.StatusForbidden},
+		{"PATCH without header is blocked", http.MethodPatch, "/api/servers/123", nil, "sometoken", "", http.StatusForbidden},
+		{"PATCH with matching token is allowed", http.MethodPatch, "/api/servers/123", nil, "patch_token", "patch_token", http.StatusOK},
+		{"DELETE with matching token is allowed", http.MethodDelete, "/api/servers/123", nil, "delete_token", "delete_token", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.cookie != "" {
+				req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: tc.cookie})
+			}
+			if tc.header != "" {
+				req.Header.Set(csrfHeaderName, tc.header)
+			}
+			rr := httptest.NewRecorder()
+			CSRFProtect(http.HandlerFunc(okHandler), tc.exempt...).ServeHTTP(rr, req)
 
-	if rr.Code != http.StatusForbidden {
-		t.Errorf("POST without CSRF header: got %d, want %d", rr.Code, http.StatusForbidden)
-	}
-}
-
-func TestCSRFProtect_BlocksPOSTWithMismatchedToken(t *testing.T) {
-	handler := CSRFProtect(http.HandlerFunc(okHandler))
-	req := httptest.NewRequest(http.MethodPost, "/api/servers", nil)
-	req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: "validtoken"})
-	req.Header.Set(csrfHeaderName, "wrongtoken")
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusForbidden {
-		t.Errorf("POST with mismatched CSRF: got %d, want %d", rr.Code, http.StatusForbidden)
-	}
-}
-
-func TestCSRFProtect_AllowsPOSTWithMatchingToken(t *testing.T) {
-	handler := CSRFProtect(http.HandlerFunc(okHandler))
-	token := "a]valid_token_value_here"
-	req := httptest.NewRequest(http.MethodPost, "/api/servers", nil)
-	req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: token})
-	req.Header.Set(csrfHeaderName, token)
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Errorf("POST with matching CSRF: got %d, want %d", rr.Code, http.StatusOK)
-	}
-}
-
-func TestCSRFProtect_SkipsExemptPaths(t *testing.T) {
-	handler := CSRFProtect(http.HandlerFunc(okHandler), "/api/heartbeat")
-	req := httptest.NewRequest(http.MethodPost, "/api/heartbeat", nil)
-	// No CSRF cookie or header — should still pass.
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Errorf("POST to exempt path: got %d, want %d", rr.Code, http.StatusOK)
-	}
-}
-
-func TestCSRFProtect_AllowsGETWithoutToken(t *testing.T) {
-	handler := CSRFProtect(http.HandlerFunc(okHandler))
-	req := httptest.NewRequest(http.MethodGet, "/api/servers", nil)
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Errorf("GET without CSRF: got %d, want %d", rr.Code, http.StatusOK)
-	}
-}
-
-func TestCSRFProtect_DELETE(t *testing.T) {
-	handler := CSRFProtect(http.HandlerFunc(okHandler))
-	token := "delete_token"
-	req := httptest.NewRequest(http.MethodDelete, "/api/servers/123", nil)
-	req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: token})
-	req.Header.Set(csrfHeaderName, token)
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Errorf("DELETE with matching CSRF: got %d, want %d", rr.Code, http.StatusOK)
-	}
-}
-
-func TestCSRFProtect_PUT(t *testing.T) {
-	handler := CSRFProtect(http.HandlerFunc(okHandler))
-	req := httptest.NewRequest(http.MethodPut, "/api/servers/123", nil)
-	// No CSRF header — should be blocked.
-	req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: "sometoken"})
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusForbidden {
-		t.Errorf("PUT without CSRF header: got %d, want %d", rr.Code, http.StatusForbidden)
-	}
-}
-
-func TestCSRFProtect_PATCH_BlocksWithoutToken(t *testing.T) {
-	handler := CSRFProtect(http.HandlerFunc(okHandler))
-	req := httptest.NewRequest(http.MethodPatch, "/api/servers/123", nil)
-	req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: "sometoken"})
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusForbidden {
-		t.Errorf("PATCH without CSRF header: got %d, want %d", rr.Code, http.StatusForbidden)
-	}
-}
-
-func TestCSRFProtect_PATCH_AllowsWithMatchingToken(t *testing.T) {
-	handler := CSRFProtect(http.HandlerFunc(okHandler))
-	token := "patch_token"
-	req := httptest.NewRequest(http.MethodPatch, "/api/servers/123", nil)
-	req.AddCookie(&http.Cookie{Name: csrfCookieName, Value: token})
-	req.Header.Set(csrfHeaderName, token)
-	rr := httptest.NewRecorder()
-	handler.ServeHTTP(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Errorf("PATCH with matching CSRF: got %d, want %d", rr.Code, http.StatusOK)
+			if rr.Code != tc.want {
+				t.Errorf("got %d, want %d", rr.Code, tc.want)
+			}
+		})
 	}
 }

@@ -79,19 +79,28 @@ func LinkRedirectURL(w http.ResponseWriter, r *http.Request, base string) string
 	return base + "?return_to=" + url.QueryEscape(rt)
 }
 
-// StoreProviderTokens encrypts and persists an OAuth access token for a
-// non-Discord provider. GitHub tokens are stored so that the upstream grant
-// can be revoked on unlink (forcing a fresh consent screen on re-link).
-func StoreProviderTokens(ctx context.Context, q TokenUpdater, uid uuid.UUID, provider, accessToken string) error {
-	enc, err := encrypt.Encrypt([]byte(accessToken))
+// StoreProviderTokens encrypts and persists a provider's OAuth tokens. An
+// empty refreshToken is stored as NULL. Discord tokens enable channel-picker
+// guild filtering; GitHub/Google tokens let unlink revoke the upstream grant
+// (forcing a fresh consent screen on re-link).
+func StoreProviderTokens(ctx context.Context, q TokenUpdater, uid uuid.UUID, provider, accessToken, refreshToken string) error {
+	encAccess, err := encrypt.Encrypt([]byte(accessToken))
 	if err != nil {
 		return err
+	}
+	var encRefresh pgtype.Text
+	if refreshToken != "" {
+		enc, err := encrypt.Encrypt([]byte(refreshToken))
+		if err != nil {
+			return err
+		}
+		encRefresh = pgtype.Text{String: enc, Valid: true}
 	}
 	return q.UpdateProviderTokens(ctx, sqlc.UpdateProviderTokensParams{
 		UserID:       uid,
 		Provider:     provider,
-		AccessToken:  pgtype.Text{String: enc, Valid: true},
-		RefreshToken: pgtype.Text{},
+		AccessToken:  pgtype.Text{String: encAccess, Valid: true},
+		RefreshToken: encRefresh,
 	})
 }
 

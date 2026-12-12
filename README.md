@@ -1,155 +1,151 @@
-# DogGO
+<p align="center">
+  <img src="frontend/public/doggo-mascot-400.webp" alt="DogGO mascot" width="140" />
+</p>
 
-Push-based monitoring written in Go
+<h1 align="center">DogGO</h1>
 
-## Team
+<p align="center">
+  <strong>Know when your services stop running.</strong><br />
+  Heartbeat monitoring for cron jobs, background workers and scheduled tasks.
+</p>
 
-| Name | GitHub | Email |
-|------|--------|-------|
-| Matthew Tran | [@MatthewTran22](https://github.com/MatthewTran22) | matthew.tran01@sjsu.edu |
-| Viet Nguyen | [@vietnguyen2358](https://github.com/vietnguyen2358) | viet.d.nguyen01@sjsu.edu |
-| Martin Ceballos | [@mceballos123](https://github.com/mceballos123) | martin.ceballos@sjsu.edu |
-
-**Advisor:** Dr. Ben Reed
-
-
-## Project Description
-DogGO is a web-based service that monitors services and background jobs using authenticated heartbeat pings. When a heartbeat is not received before its expiration time, DogGO marks the service as down and sends an alert through email, Discord, or Slack. Users can sign in with OAuth to manage monitors, view their status, and configure alert channels.
-
-## Prototype Scope
-### What Works End to End
-
-- **Heartbeat monitoring:** Servers register with DogGo and send periodic pings via an authenticated API endpoint. If a ping is missed beyond the configured grace period, the monitor is marked "down."
-- **OAuth login:** Users authenticate via Google, GitHub, or Discord using the `goth` library.
-- **Dashboard:** A web-based UI for creating, editing, deleting, and viewing monitors, with status refreshed every 10 seconds, search, and sorting. The API supports pagination; dashboard page-navigation controls are not yet implemented.
-- **Unified monitor pages:** Each monitor has a stable URL for viewing its status and event history. Owners can keep it private or enable read-only public access while retaining exclusive control of its settings. Public views exclude custom events and service-reported messages and status text.
-- **Multi-channel alerts:** Notifications on monitor down and recovery events are dispatched via Email (SMTP), Discord (bot DMs and channel messages), and Slack (per-workspace bot tokens).
-- **Custom alerts and event history:** Services can report custom alerts through the heartbeat endpoint, including service messages and status text. Owners can view these alongside monitor status transitions in the event log.
-- **Platform-outage recovery:** DogGO records monitoring coverage gaps after platform outages, displays downtime notices, and gives affected monitors a fresh heartbeat window before resuming stale checks.
-- **Public documentation:** The guide at `/docs`, available without signing in, explains heartbeat requests, HTTP errors, retries, rate limits, and behavior during DogGO outages.
-- **DB-driven stale checking:** A dedicated `stalechecker` process polls Postgres for monitors whose grace period has expired, marking them "down" and enqueueing alerts atomically. Supports multiple concurrent instances via `FOR UPDATE SKIP LOCKED`.
-- **API key security:** Keys are shown only once on creation or rotation and never returned on read operations.
-- **CI/CD pipeline:** Automated lint, test, and Docker builds via GitHub Actions, with separate staging, production canary, and subsequent VM deployment jobs. Deployments include smoke tests.
-- **k6 load testing:** Staging heartbeat tests measured latency, failures, and capacity limits. The [load-test report](https://github.com/SJSU-CMPE-195/DogGO/blob/load-testing-k6/docs/load-testing-k6-findings.md) records a 45-minute ramp peaking at 50 requests/second with no failed requests, and timeout onset around 65–70 requests/second in higher-load runs. Results apply to the tested staging VM and heartbeat traffic; dashboard and login traffic were not tested.
-
-### Incomplete and Remaining for the Expo
-
-- **Uptime visualization:** Monitor pages currently show a placeholder for the uptime chart.
-- **Dashboard pagination:** Add page-navigation controls for the existing paginated monitor-list API.
-- **Selected-account sharing:** View-only access for specific accounts is in progress on a separate feature branch and is not included in this prototype branch.
-
-## System Architecture
-<img width="1714" height="854" alt="image" src="https://github.com/user-attachments/assets/b5bcdc6d-b62d-49ff-93c6-b6098d06c34d" />
-
-## Prerequisites
-
-For a local demo without OAuth credentials, only Git and Docker Compose v2 are
-needed. Follow the local setup below, set `POSTGRES_PASSWORD` and `SESSION_SECRET`
-in `.env`, and add `MOCK_MODE=true`. Use the normal Docker Compose commands,
-open <http://localhost>, and choose **Open local demo**. The real monitoring stack
-runs locally and captures alerts in logs. See the [notes in impl.yaml](impl.yaml)
-for the heartbeat walkthrough and shutdown commands.
-
-For normal development with real provider connections:
-
-- [Git](https://git-scm.com/downloads)
-- [Docker](https://docs.docker.com/get-docker/) with Docker Compose v2
-- [Go](https://go.dev/dl/) v1.25+
-- [Node.js](https://nodejs.org/) v20+
-- [pnpm](https://pnpm.io/installation) v10.33.0
-- OAuth credentials for at least one provider (Google, GitHub, or Discord)
-
-## Installation
-
-```bash
-# 1. Clone the repository
-git clone https://github.com/vietnguyen2358/DogGO.git
-cd DogGO
-
-# 2. Create the root environment file
-cp .env.example .env
-
-# 3. Set POSTGRES_PASSWORD and SESSION_SECRET in .env.
-# For the local demo, also set MOCK_MODE=true; OAuth credentials are not needed.
-
-# 4. Verify the configuration
-docker compose config --quiet
-```
-
-## Running the Prototype
-
-```bash
-# 1. Start the full stack via Docker Compose
-docker compose build frontend && docker compose up --build
-
-# 2. Open http://localhost/
-```
-
-## Testing
-
-> [!WARNING]
-> Backend database tests clear all data from the local PostgreSQL database.
-
-```bash
-# 1. Backend: auth, API handlers, heartbeats, alerts, workers, and database queries
-cd backend_go
-SESSION_SECRET=test go test -v -race ./...
-cd ..
-
-# 2. Frontend: routes, API hooks, modals, and status components
-docker compose run --rm frontend pnpm test
-```
-
-## Demo
-Website: [doggo.ink](https://doggo.ink)
-
-[Demo Video](https://drive.google.com/file/d/1jbty2lORUAJ5WIUEOPyi8whReCeiH6Ii/view)
-
-| Feature | Screenshot |
-|---------|------------|
-| Dashboard | ![Dashboard](https://github.com/user-attachments/assets/a2778e38-aa92-469c-996d-63b46d5feb8f) |
-| Add Service | ![Add Service](https://github.com/user-attachments/assets/b2abf92b-caa5-48ff-bbf4-76e9eeda6580) |
-| Edit Service & Alert Channels | ![Edit Service](https://github.com/user-attachments/assets/0a90196b-07c2-4013-8af5-a8da0e86741d) |
-| Analytics | ![Analytics](https://github.com/user-attachments/assets/f26f1427-5659-41cf-8c6e-7a437b96d049) |
-| API Documentation | ![API Docs](https://github.com/user-attachments/assets/71237e9e-5954-4b72-9808-4ac7c7b4c7dd) |
-
-## Technical Stack
-| Category | Technology |
-|----------|------------|
-| Backend | Go 1.25 (`net/http`, sqlc, golang-migrate) |
-| Frontend | React 19.2, TypeScript 6.0 |
-| Database | PostgreSQL 17 (pgxpool) |
-| Auth | OAuth 2.0 via goth (Google, GitHub, Discord) |
-| Notifications | SMTP, Discord Bot API, Slack API |
-| Infrastructure | Docker, Nginx, GitHub Actions CI/CD |
-| Observability | Prometheus, Grafana |
-
-## API Reference
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| `POST` | `/api/heartbeat` | Record a heartbeat or report a service issue |
-
-### Request fields
-
-| Location | Field | Type | Required | Description |
-|----------|-------|------|----------|-------------|
-| Header | `Authorization` | String | Yes | Monitor UUID API key as `Bearer <api_key>` |
-| JSON body | `status` | String | No | Free-text service status, such as `degraded` |
-| JSON body | `message` | String | No | Free-text description of a service issue |
-
-The body is optional. Either nonempty field creates an event and alerts the monitor's channels. Values over 2,000 bytes are truncated. See the [full API docs](https://doggo.ink/docs) for examples, responses, and error handling.
-
-## What's Next
-- A centralized database
-- Load balancing
-- An optimized monitoring core that can utilize multiple VMs
-- Get 20 real users (Rn we are at 5)
-
-## License
-
-This project is licensed under the <FILL IN> License - see the [LICENSE](LICENSE) file for details.
+<p align="center">
+  <a href="https://doggo.ink">Hosted</a> ·
+  <a href="https://doggo.ink/docs">Docs</a> ·
+  <a href="#self-hosting">Self-host</a> ·
+  <a href="LICENSE">MIT License</a>
+</p>
 
 ---
 
-*CMPE 195A/B - Senior Design Project | San Jose State University | Fall 2026*
+Backups, syncs and scheduled jobs rarely fail loudly. They just stop. DogGO
+is a dead man's switch for them: each job pings DogGO when it runs, and if a
+ping doesn't arrive in time, DogGO alerts you by email, Discord or Slack.
+
+## How it works
+
+1. **Add a monitor:** give it a name, how often the job runs, and how many
+   missed runs to tolerate.
+2. **Ping it** from the end of your job. Any language, any scheduler:
+
+   ```bash
+   curl -X POST https://doggo.ink/api/heartbeat \
+     -H "Authorization: Bearer $DOGGO_API_KEY"
+   ```
+
+3. **Get alerted** when a ping is late, and again when the job recovers.
+
+## Features
+
+- **Heartbeat monitoring.** Each monitor has an interval (10 seconds to 30
+  days) and a grace period; the grace portion is capped at one hour, so even a
+  daily job is flagged within an hour of its missed deadline.
+- **Alerts where you already are.** Email, a Discord channel or DM, or a Slack
+  channel, chosen per monitor. One alert when a job goes down, one when it
+  comes back; no repeats every minute.
+- **Service-reported status.** A heartbeat can carry an optional `status` and
+  `message` (e.g. `degraded`, `2 files skipped`) to report a problem without
+  failing. These are visible only to the monitor's owner.
+- **Monitor pages you can share.** Every monitor has a page with its status
+  and event history. Make it public to give your team a status link; settings,
+  keys and reported messages stay private.
+- **Honest about its own outages.** If DogGO itself is down long enough to
+  matter, the missed window is recorded as a monitoring gap instead of being
+  reported as your job failing.
+- **Sign in with Google, GitHub or Discord.** No passwords to manage.
+- **Open source.** Use the free hosted service at [doggo.ink](https://doggo.ink)
+  (up to 5 monitors), or self-host with no monitor limit.
+
+## Sending heartbeats
+
+`POST /api/heartbeat` with the monitor's API key as a bearer token. The JSON
+body is optional:
+
+```bash
+curl -X POST https://doggo.ink/api/heartbeat \
+  -H "Authorization: Bearer $DOGGO_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"status": "degraded", "message": "backup finished, 2 files skipped"}'
+```
+
+| Field | Required | Description |
+|---|---|---|
+| `Authorization` header | Yes | `Bearer <api_key>`; the key is shown once when you create or rotate a monitor |
+| `status` | No | Free-text status in your own words, e.g. `degraded` |
+| `message` | No | Free-text details; each field is truncated at 2,000 bytes |
+
+Heartbeats are rate-limited per API key (self-hosted instances set the limit
+with `RATE_LIMIT`; `.env.example` uses 10 per minute), and exceeding it returns
+`429`. The [documentation](https://doggo.ink/docs) covers responses, errors
+and retries.
+
+## Self-hosting
+
+DogGO runs as a Docker Compose stack. You need Git and Docker with Compose v2.
+
+```bash
+git clone https://github.com/vietnguyen2358/DogGO.git
+cd DogGO
+cp .env.example .env      # then set POSTGRES_PASSWORD and SESSION_SECRET
+docker compose build frontend && docker compose up --build -d
+```
+
+Open <http://localhost>.
+
+- **Try it without any accounts:** add `MOCK_MODE=true` to `.env` for a local
+  demo account. Monitoring is real; alerts are written to the `alertworker`
+  logs instead of being sent.
+- **For real use:** fill in the OAuth credentials for at least one sign-in
+  provider (Google, GitHub or Discord), and the SMTP, Discord bot or Slack app
+  settings for the alert channels you want. `.env.example` lists every
+  variable.
+
+## Architecture
+
+| Component | Role |
+|---|---|
+| `watchemgo` (Go) | API, heartbeat intake, sign-in, monitor management |
+| `stalechecker` (Go) | Finds monitors whose deadline passed and marks them down |
+| `alertworker` (Go) | Delivers alerts by email, Discord and Slack, with retries |
+| PostgreSQL 17 | All state; the workers coordinate through it |
+| nginx (OpenResty) + Redis | TLS, the React app, and per-key heartbeat rate limiting |
+| React SPA | Landing page, dashboard, monitor pages and docs |
+
+Design notes live in [`docs/`](docs/): the [API design](docs/api-design.md)
+and [how DogGO recovers from its own outages](docs/design/vm-recovery.md).
+
+## Tech stack
+
+| Area | Technology |
+|---|---|
+| Backend | Go 1.27 (`net/http`, sqlc, golang-migrate, pgx) |
+| Frontend | React 19, TypeScript, Vite, TanStack Query |
+| Database | PostgreSQL 17 |
+| Auth | OAuth 2.0 via goth (Google, GitHub, Discord) |
+| Alerts | SMTP, Discord Bot API, Slack API |
+| Infrastructure | Docker, OpenResty (nginx + Lua), Redis, GitHub Actions |
+| Observability | Prometheus, Grafana |
+
+## Contributing
+
+Bug reports and pull requests are welcome. See
+[CONTRIBUTING.md](CONTRIBUTING.md), and
+[docs/development.md](docs/development.md) for running the tests and checks.
+
+## License
+
+DogGO's code is licensed under the [MIT License](LICENSE). Contributions are
+accepted under the same license; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Credits
+
+- **Created by** Matthew Tran, Viet Nguyen and Martin Ceballos.
+- **Mascot artwork:** the DogGO gopher, its bell animation and the favicon are
+  adapted from the [Go gopher](https://go.dev/blog/gopher) by **Renée French**,
+  licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Modified:
+  dog ears added (AI-generated) and animated. The artwork is licensed CC BY 4.0,
+  not MIT. DogGO is not affiliated with or endorsed by the Go project.
+- **Policy pages:** the Terms of Service, Privacy Policy and Refund Policy are
+  adapted from [Basecamp's open-source policies](https://github.com/basecamp/policies)
+  ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The Accessibility
+  statement follows the [W3C WAI template](https://www.w3.org/WAI/planning/statements/).

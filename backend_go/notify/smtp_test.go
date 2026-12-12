@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchemgo/db/sqlc"
 )
 
 func TestNewSMTPAlerter(t *testing.T) {
@@ -19,28 +21,29 @@ func TestNewSMTPAlerter(t *testing.T) {
 	assert.Equal(t, "alerts@example.com", a.from)
 }
 
-func TestSMTPAlerter_ImplementsAlerter(t *testing.T) {
-	var _ Alerter = (*SMTPAlerter)(nil)
+func TestSMTPAlerter_IsAdapter(t *testing.T) {
+	var a Adapter = NewSMTPAlerter("h", "1", "u", "p", "f@example.com")
+	assert.Equal(t, ChannelEmail, a.Channel())
 }
 
-func TestSendRecoveryAlert_CancelledContext(t *testing.T) {
+func TestSMTPAlerter_DeliverRecovery_CancelledContext(t *testing.T) {
 	a := NewSMTPAlerter("smtp.example.com", "587", "user", "pass", "from@example.com")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := a.SendRecoveryAlert(ctx, "test-monitor", "user@example.com")
+	err := a.Deliver(ctx, sqlc.AlertTypeRecovery, AlertContext{MonitorName: "test-monitor", Email: "user@example.com"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "context cancelled")
 }
 
-func TestSendDownAlert_CancelledContext(t *testing.T) {
+func TestSMTPAlerter_DeliverDown_CancelledContext(t *testing.T) {
 	a := NewSMTPAlerter("smtp.example.com", "587", "user", "pass", "from@example.com")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := a.SendDownAlert(ctx, "test-monitor", "user@example.com")
+	err := a.Deliver(ctx, sqlc.AlertTypeDown, AlertContext{MonitorName: "test-monitor", Email: "user@example.com"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "context cancelled")
 }
@@ -67,10 +70,10 @@ func TestSanitizeHeader(t *testing.T) {
 	}
 }
 
-func TestSendDownAlert_InvalidHost(t *testing.T) {
+func TestSMTPAlerter_DeliverDown_InvalidHost(t *testing.T) {
 	a := NewSMTPAlerter("localhost", "0", "user", "pass", "from@example.com")
 
-	err := a.SendDownAlert(context.Background(), "test-monitor", "user@example.com")
+	err := a.Deliver(context.Background(), sqlc.AlertTypeDown, AlertContext{MonitorName: "test-monitor", Email: "user@example.com"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "smtp send failed")
 }

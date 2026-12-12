@@ -33,7 +33,7 @@ function readCsrfToken(): string {
   return match ? decodeURIComponent(match[2]) : ''
 }
 
-export type ApiFetchOptions = Omit<RequestInit, 'body'> & {
+type ApiFetchOptions = Omit<RequestInit, 'body'> & {
   body?: unknown
   // When true, skip the global 401 redirect (useful for /api/me probe).
   skipUnauthorizedRedirect?: boolean

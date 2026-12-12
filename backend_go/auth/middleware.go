@@ -14,6 +14,9 @@ type contextKey string
 
 const userContextKey contextKey = "auth_user"
 
+// SessionName is the cookie-backed session that stores the logged-in user.
+const SessionName = "watchemgo_user"
+
 // SessionUser holds the user data stored in the session after OAuth login.
 type SessionUser struct {
 	UserID    string `json:"user_id"`
@@ -26,7 +29,7 @@ type SessionUser struct {
 // ParseSession reads the watchemgo_user session cookie and returns the
 // SessionUser if present and valid. Returns zero value and false otherwise.
 func ParseSession(r *http.Request) (SessionUser, bool) {
-	session, err := gothic.Store.Get(r, "watchemgo_user")
+	session, err := gothic.Store.Get(r, SessionName)
 	if err != nil || session.IsNew {
 		return SessionUser{}, false
 	}
@@ -55,8 +58,7 @@ func RequireUser(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		ctx := context.WithValue(r.Context(), userContextKey, user)
-		next(w, r.WithContext(ctx))
+		next(w, r.WithContext(ContextWithUser(r.Context(), user)))
 	}
 }
 
@@ -71,8 +73,7 @@ func OptionalUser(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		ctx := context.WithValue(r.Context(), userContextKey, user)
-		next(w, r.WithContext(ctx))
+		next(w, r.WithContext(ContextWithUser(r.Context(), user)))
 	}
 }
 
@@ -102,7 +103,7 @@ func SaveSession(r *http.Request, w http.ResponseWriter, user SessionUser) ([]by
 	// expired codec timestamp or a cookie signed under a previous
 	// SESSION_SECRET. We're about to overwrite session.Values anyway, so log
 	// and continue rather than blocking the user from logging in.
-	session, decodeErr := gothic.Store.New(r, "watchemgo_user")
+	session, decodeErr := gothic.Store.New(r, SessionName)
 	if decodeErr != nil {
 		log.Printf("watchemgo_user cookie decode failed (overwriting with fresh session): %v", decodeErr)
 	}
@@ -112,4 +113,27 @@ func SaveSession(r *http.Request, w http.ResponseWriter, user SessionUser) ([]by
 	}
 
 	return data, nil
+}
+
+// ClearSession expires the user session cookie. Store.Get returns a usable
+// fresh session even when it reports a decode error (see gotchas.md), so the
+// cookie is expired regardless; only a failure to write it is returned.
+func ClearSession(w http.ResponseWriter, r *http.Request) error {
+	session, err := gothic.Store.Get(r, SessionName)
+	if err != nil {
+		log.Printf("clear session: reading app session: %v", err)
+	}
+	session.Options.MaxAge = -1
+	return session.Save(r, w)
+}
+
+// WithProvider returns a shallow clone of the request with the provider query
+// param set. Gothic reads the provider name from r.URL.Query().Get("provider"),
+// so never mutate r.URL directly.
+func WithProvider(r *http.Request, provider string) *http.Request {
+	r2 := r.Clone(r.Context())
+	q := r2.URL.Query()
+	q.Set("provider", provider)
+	r2.URL.RawQuery = q.Encode()
+	return r2
 }

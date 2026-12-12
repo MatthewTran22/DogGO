@@ -2,13 +2,17 @@ import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import styles from './DropdownMenu.module.css'
 
+// A disclosure-style popover list: the toggle button carries aria-expanded and
+// aria-controls={id}. Not role="menu", which would also require arrow-key
+// navigation and focus management.
 type Props = {
+  id?: string
   open: boolean
   onClose: () => void
   children: ReactNode
 }
 
-export function DropdownMenu({ open, onClose, children }: Props) {
+export function DropdownMenu({ id, open, onClose, children }: Props) {
   const ref = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -22,7 +26,7 @@ export function DropdownMenu({ open, onClose, children }: Props) {
 
   if (!open) return null
   return (
-    <div ref={ref} className={styles.menu}>
+    <div ref={ref} id={id} className={styles.menu}>
       {children}
     </div>
   )

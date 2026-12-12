@@ -20,6 +20,7 @@ import type {
   SlackChannelsResponse,
   SlackWorkspace,
   UserProfile,
+  MonitorUptime,
 } from '../types'
 
 // ── Session / config ────────────────────────────────────────────────────────
@@ -27,7 +28,8 @@ import type {
 export const getMe = () =>
   apiFetch<SessionUser>('/api/me', { skipUnauthorizedRedirect: true })
 
-export const getConfig = () => apiFetch<AppConfig>('/api/config')
+// Public endpoint: a 401 here must not bounce a signed-out visitor off /login.
+export const getConfig = () => apiFetch<AppConfig>('/api/config', { skipUnauthorizedRedirect: true })
 
 // ── User profile ────────────────────────────────────────────────────────────
 
@@ -60,9 +62,6 @@ export const listServers = ({ page, sort, search }: ServersListParams) => {
   return apiFetch<ListServersResponse>(`/api/servers?${params.toString()}`)
 }
 
-export const getServer = (id: string) =>
-  apiFetch<Monitor>(`/api/servers/${id}`)
-
 export const createServer = (body: ServerRequest) =>
   apiFetch<MonitorWithKey>('/api/servers', { method: 'POST', body })
 
@@ -82,6 +81,12 @@ export const getMonitorPage = (id: string) =>
     skipUnauthorizedRedirect: true,
   })
 
+export const getMonitorUptime = (id: string, timeZone: string) =>
+  apiFetch<MonitorUptime>(
+    `/api/monitors/${encodeURIComponent(id)}/uptime?${new URLSearchParams({ tz: timeZone }).toString()}`,
+    { skipUnauthorizedRedirect: true },
+  )
+
 export const getPublicAccess = (id: string) =>
   apiFetch<PublicAccessSettings>(
     `/api/monitors/${encodeURIComponent(id)}/public-access`,
@@ -95,13 +100,17 @@ export const setPublicAccess = (id: string, enabled: boolean) =>
 
 // ── Monitor events ──────────────────────────────────────────────────────────
 
+// The event log shows this many events at first and adds this many per
+// "Show more", so a flapping monitor doesn't produce a very long page.
+export const EVENTS_PAGE_SIZE = 10
+
 export type MonitorEventsCursor = { before: string; before_id: string }
 
 export const listMonitorEvents = (
   id: string,
   cursor?: MonitorEventsCursor,
 ) => {
-  const params = new URLSearchParams({ limit: '50' })
+  const params = new URLSearchParams({ limit: String(EVENTS_PAGE_SIZE) })
   if (cursor) {
     params.set('before', cursor.before)
     params.set('before_id', cursor.before_id)

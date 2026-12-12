@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -55,24 +56,84 @@ func (s *SlackHTTP) apiBase() string {
 	return slackAPIBase
 }
 
-// slackResponse is the common envelope for Slack API responses.
-// Slack always returns HTTP 200, even on errors — the actual status is in "ok".
+// slackResponse is the common envelope for Slack API responses. Slack reports
+// API errors in a 200 response with "ok": false and an error code; a non-200
+// status (429 rate limit, 5xx outage) means Slack itself did not answer the
+// call, and call reports it as a slackStatusError instead.
+// Method-specific response types embed it.
 type slackResponse struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 }
 
-// slackError normalizes a Slack API error field into a formatted error.
-func slackError(errField string) error {
-	if errField == "" {
-		errField = "unknown error"
+func (r *slackResponse) apiError() error {
+	if r.OK {
+		return nil
 	}
-	return fmt.Errorf("slack API error: %s", errField)
+	code := r.Error
+	if code == "" {
+		code = "unknown error"
+	}
+	return &slackAPIError{Code: code}
+}
+
+// slackAPIError is a Slack API error reported in the body ("ok": false).
+type slackAPIError struct{ Code string }
+
+func (e *slackAPIError) Error() string { return "slack API error: " + e.Code }
+
+// slackStatusError is a non-200 HTTP reply from Slack.
+type slackStatusError struct {
+	Method string
+	Status int
+}
+
+func (e *slackStatusError) Error() string {
+	return fmt.Sprintf("slack %s: HTTP status %d", e.Method, e.Status)
+}
+
+// slackResult is any response type embedding slackResponse.
+type slackResult interface{ apiError() error }
+
+// call sends a bot-authenticated request to a Slack API method, decodes up to
+// limit bytes of the response into out, and returns the API error when
+// "ok" is false. A non-nil payload is sent as the JSON body.
+func (s *SlackHTTP) call(ctx context.Context, httpMethod, method, query, botToken string, payload any, limit int64, out slackResult) error {
+	var body io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("slack %s: marshal request: %w", method, err)
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, httpMethod, s.apiBase()+"/"+method+query, body)
+	if err != nil {
+		return fmt.Errorf("slack %s: create request: %w", method, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+botToken)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("slack %s request failed: %w", method, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return &slackStatusError{Method: method, Status: resp.StatusCode}
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out); err != nil {
+		return fmt.Errorf("failed to decode slack %s response: %w", method, err)
+	}
+	return out.apiError()
 }
 
 // ── SlackAlerter ────────────────────────────────────────────────────────────
 
-// SlackAlerter sends alert notifications via the Slack Bot API.
+// SlackAlerter is the Slack Adapter: it sends alerts via the Slack Bot API.
 // Bot tokens are per-workspace and passed encrypted per-call.
 type SlackAlerter struct {
 	*SlackHTTP
@@ -100,82 +161,65 @@ const (
 // plain visible text. Down and recovery alerts keep their own <!channel>.
 var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-func slackAlertMessage(template, monitorName string) string {
+func slackAlertMessage(template string, ac AlertContext) string {
 	return fmt.Sprintf(template,
-		monitorName,
-		monitorName,
-		time.Now().UTC().Format("Mon, Jan 2 2006 at 3:04 PM UTC"),
+		ac.MonitorName,
+		ac.MonitorName,
+		formatAlertTime(ac.OccurredAt),
 	)
 }
 
-// SendDownAlert sends a down alert to the specified Slack channel.
-// The encryptedBotToken is decrypted before use.
-func (a *SlackAlerter) SendDownAlert(ctx context.Context, monitorName, channelID, encryptedBotToken string) error {
-	return a.send(ctx, channelID, encryptedBotToken, slackAlertMessage(slackDownTemplate, monitorName))
+// slackTemplates renders each alert kind for Slack. Only the down alert
+// carries <!channel>. A custom alert is a warning, not an outage (heartbeats
+// are still arriving); its monitor name, status and message pass through
+// slackEscaper so they cannot ping or link, and its :warning: header is
+// Slack-specific, the body underneath is shared via customAlertBody.
+var slackTemplates = byKind[func(ac AlertContext) string]{
+	func(ac AlertContext) string { return slackAlertMessage(slackDownTemplate, ac) },     // down
+	func(ac AlertContext) string { return slackAlertMessage(slackRecoveryTemplate, ac) }, // recovery
+	func(ac AlertContext) string { // custom
+		name, status, message := slackEscaper.Replace(ac.MonitorName), slackEscaper.Replace(ac.ServiceStatus), slackEscaper.Replace(ac.ServiceMessage)
+		header := fmt.Sprintf(":warning: *dogGO Notice: %s reported an issue*\n\n", name)
+		return header + customAlertBody(name, status, message, ac.OccurredAt, "\n\n")
+	},
+	func(ac AlertContext) string { return gapMessage(ac.MonitorName) }, // monitoring gap
 }
 
-// SendRecoveryAlert sends a recovery alert to the specified Slack channel.
-func (a *SlackAlerter) SendRecoveryAlert(ctx context.Context, monitorName, channelID, encryptedBotToken string) error {
-	return a.send(ctx, channelID, encryptedBotToken, slackAlertMessage(slackRecoveryTemplate, monitorName))
-}
+// Channel returns ChannelSlack.
+func (a *SlackAlerter) Channel() string { return ChannelSlack }
 
-// SendCustomAlert sends a service-reported status/message to the specified
-// Slack channel. Either status or message may be empty, but not both.
-// Heartbeats are still arriving, so this is a warning, not an outage. The header
-// (:warning: + italic markdown) is Slack-specific; the body underneath is
-// shared with Discord/SMTP via customAlertBody.
-func (a *SlackAlerter) SendCustomAlert(ctx context.Context, monitorName, channelID, encryptedBotToken, status, message string) error {
-	monitorName, status, message = slackEscaper.Replace(monitorName), slackEscaper.Replace(status), slackEscaper.Replace(message)
-	header := fmt.Sprintf(":warning: *dogGO Notice: %s reported an issue*\n\n", monitorName)
-	text := header + customAlertBody(monitorName, status, message, "\n\n")
-	return a.send(ctx, channelID, encryptedBotToken, text)
+// Deliver posts a kind alert to ac.SlackChannelID using the workspace's
+// encrypted bot token (ac.SlackBotToken), which is decrypted before use.
+func (a *SlackAlerter) Deliver(ctx context.Context, kind string, ac AlertContext) error {
+	render, err := slackTemplates.get(kind)
+	if err != nil {
+		return err
+	}
+	return a.send(ctx, ac.SlackChannelID, ac.SlackBotToken, render(ac))
 }
 
 func (a *SlackAlerter) send(ctx context.Context, channelID, encryptedBotToken, text string) error {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("context cancelled before sending slack alert: %w", err)
+		return transient(fmt.Errorf("context cancelled before sending slack alert: %w", err))
 	}
 
-	if !ValidSlackChannelID(channelID) {
-		return fmt.Errorf("slack alert: invalid channel ID: %s", channelID)
-	}
 	if encryptedBotToken == "" {
-		return fmt.Errorf("slack alert: no bot token provided")
+		return unavailable(errors.New("slack alert: no bot token provided (Slack workspace not connected)"))
+	}
+	if !ValidSlackChannelID(channelID) {
+		return permanent(fmt.Errorf("slack alert: invalid channel ID: %s", channelID))
 	}
 
+	// A token that no longer decrypts (encryption key rotated, corrupt row)
+	// will not decrypt on a later attempt either.
 	tokenBytes, err := encrypt.DecryptNoTTL(encryptedBotToken)
 	if err != nil {
-		return fmt.Errorf("slack alert: failed to decrypt bot token: %w", err)
-	}
-	botToken := string(tokenBytes)
-
-	body, err := json.Marshal(map[string]string{
-		"channel": channelID,
-		"text":    text,
-	})
-	if err != nil {
-		return fmt.Errorf("slack alert: marshal message: %w", err)
+		return permanent(fmt.Errorf("slack alert: failed to decrypt bot token: %w", err))
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.apiBase()+"/chat.postMessage", bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("slack alert: create request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+botToken)
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-
-	resp, err := a.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("slack send message failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	var result slackResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return fmt.Errorf("failed to decode slack response: %w", err)
-	}
-	if !result.OK {
-		return slackError(result.Error)
+	if err := a.call(ctx, http.MethodPost, "chat.postMessage", "", string(tokenBytes),
+		map[string]string{"channel": channelID, "text": text}, 1<<20, &slackResponse{}); err != nil {
+		return classifySlack(err)
 	}
 	return nil
 }
@@ -200,8 +244,7 @@ func NewSlackClient(h *SlackHTTP) *SlackClient {
 
 // slackChannelResponse is the Slack conversations.list API response.
 type slackChannelResponse struct {
-	OK               bool              `json:"ok"`
-	Error            string            `json:"error,omitempty"`
+	slackResponse
 	Channels         []slackAPIChannel `json:"channels"`
 	ResponseMetadata struct {
 		NextCursor string `json:"next_cursor"`
@@ -215,32 +258,16 @@ type slackAPIChannel struct {
 
 // slackAuthTestResponse is the Slack auth.test API response.
 type slackAuthTestResponse struct {
-	OK       bool   `json:"ok"`
-	Error    string `json:"error,omitempty"`
+	slackResponse
 	TeamID   string `json:"team_id"`
 	TeamName string `json:"team"`
 }
 
 // GetTeamName calls auth.test to retrieve the workspace name for the given bot token.
 func (c *SlackClient) GetTeamName(ctx context.Context, botToken string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiBase()+"/auth.test", nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+botToken)
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("slack auth.test request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
 	var result slackAuthTestResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return "", fmt.Errorf("failed to decode slack auth.test response: %w", err)
-	}
-	if !result.OK {
-		return "", slackError(result.Error)
+	if err := c.call(ctx, http.MethodPost, "auth.test", "", botToken, nil, 1<<20, &result); err != nil {
+		return "", err
 	}
 	return result.TeamName, nil
 }
@@ -256,29 +283,14 @@ func (c *SlackClient) ListChannels(ctx context.Context, botToken string) ([]Slac
 	cursor := ""
 
 	for page := 0; page < maxChannelPages; page++ {
-		endpoint := c.apiBase() + "/conversations.list?types=public_channel,private_channel&exclude_archived=true&limit=200"
+		query := "?types=public_channel,private_channel&exclude_archived=true&limit=200"
 		if cursor != "" {
-			endpoint += "&cursor=" + url.QueryEscape(cursor)
+			query += "&cursor=" + url.QueryEscape(cursor)
 		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+botToken)
-
-		resp, err := c.client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("slack conversations.list request failed: %w", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
 
 		var result slackChannelResponse
-		if err = json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&result); err != nil {
-			return nil, fmt.Errorf("failed to decode slack channels response: %w", err)
-		}
-		if !result.OK {
-			return nil, slackError(result.Error)
+		if err := c.call(ctx, http.MethodGet, "conversations.list", query, botToken, nil, 5<<20, &result); err != nil {
+			return nil, err
 		}
 
 		for _, ch := range result.Channels {

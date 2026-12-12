@@ -5,6 +5,19 @@ import { queryKeys } from '../queryKeys'
 
 const PENDING_MONITOR_KEY = 'wemgo_pending_monitor'
 
+// linkErrorMessage turns a ?link_error= code from the OAuth callback into
+// the text shown to the user, or undefined for no (or an unknown) code.
+export function linkErrorMessage(code: string | null | undefined): string | undefined {
+  switch (code) {
+    case 'provider_taken':
+      return 'That account is already linked to a different user.'
+    case 'already_linked':
+      return 'You already have an account from that provider linked. Disconnect it first to link a different one.'
+    default:
+      return undefined
+  }
+}
+
 // Handles ?linked=<provider>, ?link_error=<reason>, ?return_to=<route>
 // query params produced by the backend OAuth callback redirects:
 // invalidates the relevant React Query caches and navigates to the right
@@ -62,16 +75,28 @@ export function useOAuthReturn() {
   }, [params, setParams, navigate, qc])
 }
 
-export function getPendingMonitor<T = unknown>(): T | null {
+// PendingStash is the monitor form state saved before an OAuth or install
+// redirect, so the form can reopen with the channel the user was enabling.
+// Written by the Add/Edit modals (google) and the Discord/Slack pickers.
+export type PendingStash = {
+  add: boolean
+  editId: string | null
+  name: string
+  channel: 'discord' | 'slack' | 'google'
+}
+
+// getPendingMonitor returns the saved stash. It comes back from
+// sessionStorage unchecked, so every field may be missing.
+export function getPendingMonitor(): Partial<PendingStash> | null {
   try {
     const raw = sessionStorage.getItem(PENDING_MONITOR_KEY)
-    return raw ? (JSON.parse(raw) as T) : null
+    return raw ? (JSON.parse(raw) as Partial<PendingStash>) : null
   } catch {
     return null
   }
 }
 
-export function setPendingMonitor(value: unknown) {
+export function setPendingMonitor(value: PendingStash) {
   try {
     sessionStorage.setItem(PENDING_MONITOR_KEY, JSON.stringify(value))
   } catch {

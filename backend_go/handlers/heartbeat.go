@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"watchemgo/db"
 	"watchemgo/db/sqlc"
 	"watchemgo/metrics"
 )
@@ -24,7 +24,15 @@ import (
 const (
 	recoveryHeartbeatRetryLimit     = 5
 	recoveryHeartbeatRetryBaseDelay = 25 * time.Millisecond
+	// Pause before the one retry of a request that never reached the database.
+	unsentRetryDelay = 100 * time.Millisecond
 )
+
+// heartbeatDBTimeout bounds all database work for one heartbeat, retries
+// included, well inside nginx's 10 s proxy timeout. Without it a hung
+// database held a pool connection per request until every endpoint queued.
+// A var so tests can shorten it.
+var heartbeatDBTimeout = 3 * time.Second
 
 // maxServiceFieldBytes caps each service-reported field. Matches Discord's
 // 2000-character message limit, since the text is interpolated verbatim into
@@ -63,9 +71,17 @@ type HeartbeatQuerier interface {
 
 // HeartbeatHandler holds dependencies for the heartbeat endpoint.
 type HeartbeatHandler struct {
-	Queries   HeartbeatQuerier
-	Pool      TxBeginner    // nil-safe: if nil, service-message writes run without a transaction (tests).
-	MaxJitter time.Duration // Maximum random delay before DB write to spread thundering-herd bursts. Zero disables jitter.
+	Queries HeartbeatQuerier
+	Tx      TxRunner[HeartbeatQuerier] // writes a service message's event and alert atomically
+}
+
+// NewHeartbeatHandler wires a HeartbeatHandler to db, running the
+// service-message transaction on it too.
+func NewHeartbeatHandler(db TxDB) *HeartbeatHandler {
+	return &HeartbeatHandler{
+		Queries: sqlc.New(db),
+		Tx:      NewPgTx(db, func(q *sqlc.Queries) HeartbeatQuerier { return q }),
+	}
 }
 
 // Ping records a heartbeat for the monitor identified by the API key in the
@@ -84,25 +100,16 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Spread concurrent DB writes by sleeping a random duration in [0, MaxJitter).
-	// Monitors fired by cron at the same second get staggered across the jitter window.
-	if h.MaxJitter > 0 {
-		jitter := time.Duration(rand.Int64N(int64(h.MaxJitter)))
-		select {
-		case <-time.After(jitter):
-		case <-r.Context().Done():
-			return
-		}
-	}
-
-	row, err := h.recordHeartbeatWithRecoveryRetry(r.Context(), apiKey, heartbeatAt)
+	ctx, cancel := context.WithTimeout(r.Context(), heartbeatDBTimeout)
+	defer cancel()
+	row, err := h.recordHeartbeatWithRecoveryRetry(ctx, apiKey, heartbeatAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		http.Error(w, "monitor not found", http.StatusNotFound)
 		return
 	}
-	var databaseErr *pgconn.PgError
-	if errors.As(err, &databaseErr) && databaseErr.Code == "55000" {
-		http.Error(w, "monitoring recovery in progress", http.StatusServiceUnavailable)
+	if db.IsUnavailable(err) {
+		log.Printf("heartbeat: database unavailable: %v", err)
+		writeDBUnavailable(w)
 		return
 	}
 	if err != nil {
@@ -121,7 +128,7 @@ func (h *HeartbeatHandler) Ping(w http.ResponseWriter, r *http.Request) {
 		h.recordServiceMessage(row.ID, svcMsg)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
+	WriteJSON(w, http.StatusOK, map[string]string{
 		"status":     row.Status,
 		"monitor_id": row.ID.String(),
 	})
@@ -134,17 +141,28 @@ func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context,
 		ApiKey:      apiKey,
 		HeartbeatAt: heartbeatAt,
 	}
-	row, err := h.Queries.RecordHeartbeat(ctx, params)
-	if err == nil || errors.Is(err, pgx.ErrNoRows) {
-		return row, err
-	}
-	if ctx.Err() != nil {
-		return sqlc.RecordHeartbeatRow{}, ctx.Err()
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return sqlc.RecordHeartbeatRow{}, err
+	// attempt records the heartbeat once. done means stop: success, unknown
+	// key, or a cancelled/expired context.
+	attempt := func() (row sqlc.RecordHeartbeatRow, err error, done bool) {
+		row, err = h.recordOnce(ctx, params)
+		if err == nil || errors.Is(err, pgx.ErrNoRows) {
+			return row, err, true
+		}
+		if ctx.Err() != nil {
+			return sqlc.RecordHeartbeatRow{}, ctx.Err(), true
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return sqlc.RecordHeartbeatRow{}, err, true
+		}
+		return sqlc.RecordHeartbeatRow{}, err, false
 	}
 
+	row, err, done := attempt()
+	if done {
+		return row, err
+	}
+
+	// Only a recovering (down) monitor is retried.
 	status, statusErr := h.Queries.GetMonitorStatusByAPIKey(ctx, apiKey)
 	if statusErr != nil || status != sqlc.MonitorStatusDown {
 		return sqlc.RecordHeartbeatRow{}, err
@@ -152,32 +170,36 @@ func (h *HeartbeatHandler) recordHeartbeatWithRecoveryRetry(ctx context.Context,
 
 	for retry := 1; retry <= recoveryHeartbeatRetryLimit; retry++ {
 		delay := recoveryHeartbeatRetryBaseDelay << (retry - 1)
-		log.Printf(
-			"recovery heartbeat failed; retrying %d/%d in %s: %v",
-			retry,
-			recoveryHeartbeatRetryLimit,
-			delay,
-			err,
-		)
+		log.Printf("recovery heartbeat failed; retrying %d/%d in %s: %v", retry, recoveryHeartbeatRetryLimit, delay, err)
 		select {
 		case <-time.After(delay):
 		case <-ctx.Done():
 			return sqlc.RecordHeartbeatRow{}, ctx.Err()
 		}
 
-		row, err = h.Queries.RecordHeartbeat(ctx, params)
-		if err == nil || errors.Is(err, pgx.ErrNoRows) {
+		if row, err, done = attempt(); done {
 			return row, err
-		}
-		if ctx.Err() != nil {
-			return sqlc.RecordHeartbeatRow{}, ctx.Err()
-		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return sqlc.RecordHeartbeatRow{}, err
 		}
 	}
 
 	return sqlc.RecordHeartbeatRow{}, err
+}
+
+// recordOnce runs RecordHeartbeat, retrying once when the request provably
+// never reached PostgreSQL (pgconn.SafeToRetry: e.g. a pooled connection that
+// died while idle, or a refused connect). Those can't have committed, so the
+// retry cannot double-apply; anything else is returned unchanged.
+func (h *HeartbeatHandler) recordOnce(ctx context.Context, params sqlc.RecordHeartbeatParams) (sqlc.RecordHeartbeatRow, error) {
+	row, err := h.Queries.RecordHeartbeat(ctx, params)
+	if err == nil || !pgconn.SafeToRetry(err) {
+		return row, err
+	}
+	select {
+	case <-time.After(unsentRetryDelay):
+	case <-ctx.Done():
+		return sqlc.RecordHeartbeatRow{}, err
+	}
+	return h.Queries.RecordHeartbeat(ctx, params)
 }
 
 // recordServiceMessage writes the 'custom' event row and its alert as one
@@ -188,12 +210,9 @@ func (h *HeartbeatHandler) recordServiceMessage(monitorID uuid.UUID, svcMsg Serv
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	var err error
-	if h.Pool != nil {
-		err = h.recordServiceMessageInTx(ctx, monitorID, svcMsg)
-	} else {
-		err = writeServiceMessage(ctx, h.Queries, monitorID, svcMsg)
-	}
+	err := h.Tx.RunInTx(ctx, func(q HeartbeatQuerier) error {
+		return writeServiceMessage(ctx, q, monitorID, svcMsg)
+	})
 	if err != nil {
 		log.Printf("ERROR heartbeat: failed to record %s event and alert for monitor %s — both rolled back: %v", sqlc.MonitorEventCustom, monitorID, err)
 		metrics.MonitorEventInsertFailedTotal.WithLabelValues(sqlc.MonitorEventCustom).Inc()
@@ -201,21 +220,8 @@ func (h *HeartbeatHandler) recordServiceMessage(monitorID uuid.UUID, svcMsg Serv
 	}
 }
 
-func (h *HeartbeatHandler) recordServiceMessageInTx(ctx context.Context, monitorID uuid.UUID, svcMsg ServiceMonitorMSG) error {
-	tx, err := h.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := writeServiceMessage(ctx, sqlc.New(tx), monitorID, svcMsg); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 // writeServiceMessage inserts the 'custom' event and enqueues the 'custom'
-// alert on q, which is either a transaction-bound *sqlc.Queries or a mock.
+// alert on q, the transaction-bound querier from h.Tx.
 func writeServiceMessage(ctx context.Context, q HeartbeatQuerier, monitorID uuid.UUID, svcMsg ServiceMonitorMSG) error {
 	msg, status := nullableText(svcMsg.Message), nullableText(svcMsg.Status)
 	if err := q.InsertMonitorEvent(ctx, sqlc.InsertMonitorEventParams{

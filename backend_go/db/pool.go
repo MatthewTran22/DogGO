@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"os"
 	"regexp"
 	"strconv"
@@ -44,13 +45,43 @@ func latestMigrationVersion() (uint, error) {
 	return latest, nil
 }
 
-// Connect creates a pgxpool.Pool from the given database URL, pings to verify
-// connectivity, and returns the pool.
-func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+// Connection durability settings. Without them a connection attempt to an
+// unreachable host waits for the OS (minutes), a ping to a hung server never
+// returns, and a connection that dies while in use goes unnoticed for minutes.
+const (
+	// Used unless the URL sets connect_timeout.
+	defaultConnectTimeout = 3 * time.Second
+	// pgx pings connections idle for over 1 s before handing them out; this
+	// bounds that ping.
+	pingTimeout = 2 * time.Second
+	// TCP keepalive: probe after 10 s idle, every 5 s, give up after 3 missed
+	// probes, so a dead connection is detected in about 25 s.
+	keepAliveIdle     = 10 * time.Second
+	keepAliveInterval = 5 * time.Second
+	keepAliveCount    = 3
+)
+
+// poolConfig parses the URL and applies DogGO's pool and durability settings.
+func poolConfig(databaseURL string) (*pgxpool.Config, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse database URL: %w", err)
 	}
+
+	if config.ConnConfig.ConnectTimeout == 0 {
+		config.ConnConfig.ConnectTimeout = defaultConnectTimeout
+	}
+	dialer := &net.Dialer{
+		Timeout: config.ConnConfig.ConnectTimeout,
+		KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     keepAliveIdle,
+			Interval: keepAliveInterval,
+			Count:    keepAliveCount,
+		},
+	}
+	config.ConnConfig.DialFunc = dialer.DialContext
+	config.PingTimeout = pingTimeout
 
 	config.MaxConns = 25
 	config.MinConns = 2
@@ -61,6 +92,17 @@ func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 		if n, err := strconv.ParseInt(v, 10, 32); err == nil && n > 0 {
 			config.MaxConns = int32(n)
 		}
+	}
+
+	return config, nil
+}
+
+// Connect creates a pgxpool.Pool from the given database URL, pings to verify
+// connectivity, and returns the pool.
+func Connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+	config, err := poolConfig(databaseURL)
+	if err != nil {
+		return nil, err
 	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, config)

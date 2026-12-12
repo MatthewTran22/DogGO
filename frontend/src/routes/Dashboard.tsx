@@ -13,23 +13,22 @@ import QuickStartModal from '../components/modals/QuickStartModal'
 import SettingsModal, { type Tab as SettingsTab } from '../components/modals/SettingsModal'
 import { useMe } from '../api/hooks/useSession'
 import { useServers } from '../api/hooks/useServers'
+import { useDebouncedValue } from '../hooks/useDebouncedValue'
 import {
   clearPendingMonitor,
   getPendingMonitor,
 } from '../api/hooks/useOAuthReturn'
 import { ApiError } from '../api/client'
 import Button from '../components/Button'
+import Skeleton from '../components/Skeleton'
 import type { Monitor } from '../types'
 import styles from './Dashboard.module.css'
 
-type PendingStash = {
-  add?: boolean
-  editId?: string | null
-  name?: string
-  channel?: 'email' | 'discord' | 'slack' | 'google'
-}
-
 type SortValue = 'created' | 'name' | 'status'
+
+// Wait this long after the last keystroke before searching, so typing a word
+// sends one request instead of one per letter.
+const SEARCH_DEBOUNCE_MS = 300
 
 function Dashboard() {
   const navigate = useNavigate()
@@ -39,8 +38,9 @@ function Dashboard() {
   const [search, setSearch] = useState('')
   const [sort, setSort] = useState<SortValue>('created')
   const [page, setPage] = useState(1)
+  const debouncedSearch = useDebouncedValue(search, SEARCH_DEBOUNCE_MS)
 
-  const servers = useServers({ page, sort, search })
+  const servers = useServers({ page, sort, search: debouncedSearch })
 
   // OAuth-return: useOAuthReturn navigates here with state.openSettings set
   // to the tab the modal should open on, OR with state.reopenMonitor when
@@ -79,7 +79,7 @@ function Dashboard() {
   })
   const [pendingEditId, setPendingEditId] = useState<string | null>(() => {
     if (!reopenMonitor) return null
-    const stash = getPendingMonitor<PendingStash>()
+    const stash = getPendingMonitor()
     return stash?.editId ?? null
   })
 
@@ -107,7 +107,7 @@ function Dashboard() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPage(1)
-  }, [search, sort])
+  }, [debouncedSearch, sort])
 
   // If the last item on the last page is deleted, the current page no longer
   // exists; step back instead of showing an empty list.
@@ -140,7 +140,11 @@ function Dashboard() {
   }
 
   if (!me.data) {
-    return <p className={styles.statusMessage}>Loading…</p>
+    return (
+      <div className={styles.view}>
+        <Skeleton label="Loading…" variant="card" />
+      </div>
+    )
   }
 
   const list = servers.data?.servers ?? []
@@ -165,7 +169,7 @@ function Dashboard() {
         onSignOut={handleSignOut}
       />
       <SectionHeader
-        title="Your Services"
+        title="Monitors"
         usage={usage}
         search={search}
         onSearchChange={setSearch}
@@ -176,10 +180,10 @@ function Dashboard() {
       />
       <DashboardCoverageGapNotice monitors={list} />
       {servers.isLoading ? (
-        <p className={styles.statusMessage}>Loading services…</p>
+        <Skeleton label="Loading monitors…" variant="card" />
       ) : servers.isError ? (
         <p className={styles.statusMessage} role="alert">
-          Couldn’t load services.{' '}
+          Couldn’t load your monitors.{' '}
           <button
             type="button"
             className={styles.retry}
@@ -192,12 +196,12 @@ function Dashboard() {
         </p>
       ) : list.length === 0 ? (
         <EmptyState>
-          {search ? (
-            <p>No services match your search.</p>
+          {debouncedSearch ? (
+            <p>No monitors match your search.</p>
           ) : (
             <>
-              <p>No services yet.</p>
-              <p>Add one to get started monitoring.</p>
+              <p>No monitors yet.</p>
+              <p>Add one for each job you want DogGO to watch.</p>
             </>
           )}
         </EmptyState>
@@ -216,7 +220,7 @@ function Dashboard() {
         </div>
       )}
       {totalPages > 1 && (
-        <nav className={styles.pagination} aria-label="Services pagination">
+        <nav className={styles.pagination} aria-label="Monitors pagination">
           <Button
             variant="secondary"
             size="sm"
@@ -239,50 +243,59 @@ function Dashboard() {
         </nav>
       )}
 
-      <AddServiceModal
-        key={`add-${addOpen}`}
-        open={addOpen}
-        onClose={() => {
-          setAddOpen(false)
-          setLinkErrorForMonitor(null)
-        }}
-        linkError={linkErrorForMonitor}
-      />
-      <EditServiceModal
-        key={`edit-${editTarget?.id ?? 'closed'}`}
-        open={editTarget !== null}
-        onClose={() => {
-          setEditTarget(null)
-          setLinkErrorForMonitor(null)
-        }}
-        service={editTarget}
-        linkError={linkErrorForMonitor}
-      />
-      <DeleteServiceModal
-        key={`delete-${deleteTarget?.id ?? 'closed'}`}
-        open={deleteTarget !== null}
-        onClose={() => setDeleteTarget(null)}
-        service={deleteTarget}
-      />
-      <RotateKeyModal
-        key={`rotate-${rotateTarget?.id ?? 'closed'}`}
-        open={rotateTarget !== null}
-        onClose={() => setRotateTarget(null)}
-        service={rotateTarget}
-      />
-      <QuickStartModal open={quickOpen} onClose={() => setQuickOpen(false)} />
-      <SettingsModal
-        key={`settings-${settingsOpen}`}
-        open={settingsOpen}
-        initialTab={oauthInitialTab ?? undefined}
-        linkError={linkErrorForSettings}
-        onClose={() => {
-          setSettingsOpen(false)
-          setOauthInitialTab(null)
-          setLinkErrorForSettings(null)
-        }}
-        onSignedOut={() => navigate('/', { replace: true })}
-      />
+      {/* Modals mount only while open, so their queries (profile, linked
+          providers, channels) run when someone opens one, not on every
+          dashboard load. Unmounting also resets each form on close. */}
+      {addOpen && (
+        <AddServiceModal
+          onClose={() => {
+            setAddOpen(false)
+            setLinkErrorForMonitor(null)
+          }}
+          linkError={linkErrorForMonitor}
+        />
+      )}
+      {editTarget !== null && (
+        <EditServiceModal
+          key={editTarget.id}
+          onClose={() => {
+            setEditTarget(null)
+            setLinkErrorForMonitor(null)
+          }}
+          service={editTarget}
+          linkError={linkErrorForMonitor}
+        />
+      )}
+      {deleteTarget !== null && (
+        <DeleteServiceModal
+          key={deleteTarget.id}
+          open
+          onClose={() => setDeleteTarget(null)}
+          service={deleteTarget}
+        />
+      )}
+      {rotateTarget !== null && (
+        <RotateKeyModal
+          key={rotateTarget.id}
+          open
+          onClose={() => setRotateTarget(null)}
+          service={rotateTarget}
+        />
+      )}
+      {quickOpen && <QuickStartModal open onClose={() => setQuickOpen(false)} />}
+      {settingsOpen && (
+        <SettingsModal
+          open
+          initialTab={oauthInitialTab ?? undefined}
+          linkError={linkErrorForSettings}
+          onClose={() => {
+            setSettingsOpen(false)
+            setOauthInitialTab(null)
+            setLinkErrorForSettings(null)
+          }}
+          onSignedOut={() => navigate('/', { replace: true })}
+        />
+      )}
     </div>
   )
 }

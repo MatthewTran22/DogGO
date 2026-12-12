@@ -1,11 +1,16 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import Skeleton from '../components/Skeleton'
 import Header from '../components/Header'
 import Button from '../components/Button'
 import { FormError } from '../components/Field'
 import CoverageGapNotice from '../components/CoverageGapNotice'
 import StatusBadge from '../components/StatusBadge'
 import MonitorEventLog from '../components/MonitorEventLog'
+import UptimeStrip from '../components/UptimeStrip'
+import DeadlineBar from '../components/DeadlineBar'
+import { useNow } from '../hooks/useNow'
+import type { MonitorPage } from '../types'
 import SettingsModal from '../components/modals/SettingsModal'
 import {
   useMonitorPage,
@@ -114,7 +119,7 @@ function MonitorEvents() {
       />
 
       {monitor.isLoading ? (
-        <p className={styles.statusMessage}>Loading monitor…</p>
+        <Skeleton label="Loading monitor…" variant="page" count={2} />
       ) : notFound ? (
         <div className={styles.notFound} role="alert">
           <h1>Monitor not found</h1>
@@ -149,6 +154,8 @@ function MonitorEvents() {
             monitoring_gap_started_at: monitor.data.outage_started_at,
             monitoring_gap_ended_at: monitor.data.outage_ended_at,
           }} />
+
+          <PageDeadline page={monitor.data} />
 
           <dl className={styles.summary}>
             <div className={styles.summaryItem}>
@@ -251,7 +258,7 @@ function MonitorEvents() {
                   >
                     {setPublicAccess.isPending
                       ? 'Enabling…'
-                      : 'Enable Public Access'}
+                      : 'Enable public access'}
                   </Button>
                 </>
               )}
@@ -259,21 +266,21 @@ function MonitorEvents() {
           ) : null}
 
           <section className={styles.section}>
-            <div className={styles.sectionHeading}>Event log</div>
-            <MonitorEventLog monitorId={monitor.data.id} />
+            <div className={styles.sectionHeading}>Uptime</div>
+            <UptimeStrip monitorId={monitor.data.id} />
           </section>
 
           <section className={styles.section}>
-            <div className={styles.sectionHeading}>Uptime</div>
-            <div className={styles.chartPlaceholder}>Visualization coming soon</div>
+            <div className={styles.sectionHeading}>Event log</div>
+            <MonitorEventLog monitorId={monitor.data.id} />
           </section>
         </>
       )}
 
-      {me.data ? (
+      {/* Mounted only while open, so its profile/provider queries don't run on every page view. */}
+      {me.data && settingsOpen ? (
         <SettingsModal
-          key={`monitor-settings-${settingsOpen}`}
-          open={settingsOpen}
+          open
           onClose={() => setSettingsOpen(false)}
           onSignedOut={() => navigate('/', { replace: true })}
         />
@@ -283,3 +290,22 @@ function MonitorEvents() {
 }
 
 export default MonitorEvents
+
+// The countdown to the next expected ping, ticking every second. Its own
+// component so the tick re-renders only the bar, not the whole page.
+function PageDeadline({ page }: { page: MonitorPage }) {
+  const now = useNow(1000)
+  return (
+    <div className={styles.deadline}>
+      <DeadlineBar
+        now={now}
+        service={{
+          status: page.status,
+          last_ping_at: page.last_heartbeat_at,
+          due_at: page.due_at,
+          deadline_at: page.deadline_at,
+        }}
+      />
+    </div>
+  )
+}

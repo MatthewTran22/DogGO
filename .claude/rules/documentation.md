@@ -11,7 +11,7 @@ After any code change, check whether these files need updating:
 | Docker containers, ports, env vars | `.claude/rules/architecture.md` (CI/CD & Deployment section) |
 | CI/CD workflow changes | `.claude/rules/architecture.md` (CI/CD & Deployment section) |
 | New notification channel | `.claude/rules/architecture.md` (Multi-Channel Notifications section) |
-| Build/test commands | Root `CLAUDE.md` |
+| Build/test commands, verification steps, CI checks | `docs/development.md` (imported by `CLAUDE.md`) |
 | Engineering preferences or review process | `.claude/rules/review-process.md` |
 
 ## Key Principles

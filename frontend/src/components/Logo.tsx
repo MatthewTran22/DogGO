@@ -11,12 +11,12 @@ function Logo({ size = 'sm' }: Props) {
       aria-label="DogGO"
       role="img"
     >
-      <span className={styles.accessibleName}>DogGO</span>
+      <span className="sr-only">DogGO</span>
       <span className={styles.wordmark} aria-hidden="true">
         DogG
         <img
           className={styles.gopherO}
-          src="/doggo-mascot.png"
+          src="/doggo-mascot-128.webp"
           alt=""
         />
       </span>

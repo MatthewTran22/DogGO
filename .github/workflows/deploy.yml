@@ -75,7 +75,9 @@ jobs:
 
   build:
     needs: [changes]
-    if: needs.changes.outputs.backend == 'true'
+    # Also on nginx changes: TestNginxConfigsAgree checks nginx.conf and
+    # nginx.local.conf haven't drifted apart.
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.nginx == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -101,9 +103,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v6
         with:
-          go-version: '1.25'
+          go-version: '1.27'
           cache-dependency-path: backend_go/go.sum
 
       - name: Lint
@@ -115,7 +117,19 @@ jobs:
         env:
           DATABASE_URL: postgres://watchemgo:localdev@localhost:5432/watchemgo?sslmode=disable
           SESSION_SECRET: test
-        run: go test -v -race -coverprofile=coverage.out ./...
+        # -p 1: packages share this one database and their tests truncate
+        # tables, so they must not run concurrently. -coverpkg counts code
+        # exercised from other packages' tests (e.g. recovery via db/sqlc).
+        run: go test -v -race -p 1 -coverpkg=./... -coverprofile=coverage.out ./...
+
+      - name: Coverage gate (80%)
+        run: |
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ { sub("%", "", $3); print $3 }')
+          echo "Go statement coverage: ${total}%"
+          if ! awk -v t="$total" 'BEGIN { exit !(t >= 80) }'; then
+            echo "::error::Go statement coverage ${total}% is below the 80% minimum"
+            exit 1
+          fi
 
   build-frontend:
     needs: [changes]

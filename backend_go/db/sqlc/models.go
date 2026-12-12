@@ -24,6 +24,7 @@ type AlertHistory struct {
 	MovedAt        time.Time          `json:"moved_at"`
 	ServiceMessage pgtype.Text        `json:"service_message"`
 	ServiceStatus  pgtype.Text        `json:"service_status"`
+	ChannelResults ChannelResults     `json:"channel_results"`
 }
 
 type AlertQueue struct {
@@ -39,26 +40,27 @@ type AlertQueue struct {
 	ChannelsCompleted string             `json:"channels_completed"`
 	ServiceMessage    pgtype.Text        `json:"service_message"`
 	ServiceStatus     pgtype.Text        `json:"service_status"`
+	ChannelResults    ChannelResults     `json:"channel_results"`
 }
 
 type Monitor struct {
-	ID               uuid.UUID          `json:"id"`
-	ApiKey           uuid.UUID          `json:"api_key"`
-	UserID           uuid.UUID          `json:"user_id"`
-	Name             string             `json:"name"`
-	IntervalSec      int32              `json:"interval_sec"`
-	GracePeriod      int32              `json:"grace_period"`
-	Status           string             `json:"status"`
-	LastPingAt       pgtype.Timestamptz `json:"last_ping_at"`
-	CreatedAt        time.Time          `json:"created_at"`
-	NotifyEmail      bool               `json:"notify_email"`
-	NotifyDiscord    bool               `json:"notify_discord"`
-	DiscordChannelID pgtype.Text        `json:"discord_channel_id"`
-	NotifySlack      bool               `json:"notify_slack"`
-	SlackChannelID   pgtype.Text        `json:"slack_channel_id"`
-	SlackWorkspaceID pgtype.Text        `json:"slack_workspace_id"`
-	TriggerAt        pgtype.Timestamptz `json:"trigger_at"`
-	IsPublic         bool               `json:"is_public"`
+	ID                     uuid.UUID          `json:"id"`
+	ApiKey                 uuid.UUID          `json:"api_key"`
+	UserID                 uuid.UUID          `json:"user_id"`
+	Name                   string             `json:"name"`
+	IntervalSec            int32              `json:"interval_sec"`
+	GracePeriod            int32              `json:"grace_period"`
+	Status                 string             `json:"status"`
+	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt              time.Time          `json:"created_at"`
+	NotifyEmail            bool               `json:"notify_email"`
+	NotifyDiscord          bool               `json:"notify_discord"`
+	DiscordChannelID       pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack            bool               `json:"notify_slack"`
+	SlackChannelID         pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID       pgtype.Text        `json:"slack_workspace_id"`
+	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic               bool               `json:"is_public"`
 	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
 	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
 }
@@ -84,6 +86,31 @@ type MonitoringRuntime struct {
 	DatabaseStartedAt time.Time `json:"database_started_at"`
 	LastSeenAt        time.Time `json:"last_seen_at"`
 	Ready             bool      `json:"ready"`
+}
+
+type MonitorsLive struct {
+	ID                     uuid.UUID          `json:"id"`
+	ApiKey                 uuid.UUID          `json:"api_key"`
+	UserID                 uuid.UUID          `json:"user_id"`
+	Name                   string             `json:"name"`
+	IntervalSec            int32              `json:"interval_sec"`
+	GracePeriod            int32              `json:"grace_period"`
+	Status                 string             `json:"status"`
+	LastPingAt             pgtype.Timestamptz `json:"last_ping_at"`
+	CreatedAt              time.Time          `json:"created_at"`
+	NotifyEmail            bool               `json:"notify_email"`
+	NotifyDiscord          bool               `json:"notify_discord"`
+	DiscordChannelID       pgtype.Text        `json:"discord_channel_id"`
+	NotifySlack            bool               `json:"notify_slack"`
+	SlackChannelID         pgtype.Text        `json:"slack_channel_id"`
+	SlackWorkspaceID       pgtype.Text        `json:"slack_workspace_id"`
+	TriggerAt              pgtype.Timestamptz `json:"trigger_at"`
+	IsPublic               bool               `json:"is_public"`
+	MonitoringGapStartedAt pgtype.Timestamptz `json:"monitoring_gap_started_at"`
+	MonitoringGapEndedAt   pgtype.Timestamptz `json:"monitoring_gap_ended_at"`
+	DueAt                  pgtype.Timestamptz `json:"due_at"`
+	DeadlineAt             pgtype.Timestamptz `json:"deadline_at"`
+	EffectiveStatus        string             `json:"effective_status"`
 }
 
 type SlackInstallation struct {

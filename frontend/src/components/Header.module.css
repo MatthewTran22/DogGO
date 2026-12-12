@@ -3,8 +3,6 @@
   align-items: center;
   justify-content: space-between;
   margin-bottom: var(--space-3xl);
-  padding-bottom: var(--space-xl);
-  border-bottom: 1px solid var(--card-border);
 }
 
 .brandLink {
@@ -15,23 +13,30 @@
 }
 
 .brandLink:focus-visible {
-  outline: 2px solid var(--accent-blue);
+  outline: 2px solid var(--pulse);
   outline-offset: 4px;
 }
 
 .docsLink {
   margin-left: auto;
   margin-right: var(--space-xl);
-  font-size: 14px;
+  font-size: 15px;
+  color: var(--muted);
 }
 
 .docsLink:hover {
-  text-decoration: underline;
+  color: var(--white);
 }
 
 .docsLink:focus-visible {
-  outline: 2px solid var(--accent-blue);
+  outline: 2px solid var(--pulse);
   outline-offset: 4px;
+}
+
+.demo {
+  margin-right: var(--space-lg);
+  font-size: 13px;
+  color: var(--muted);
 }
 
 .pillWrapper {
@@ -51,7 +56,7 @@
 }
 
 .pill:hover {
-  background: var(--surface);
+  background: var(--card);
 }
 
 .name {

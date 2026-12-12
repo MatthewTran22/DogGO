@@ -1,20 +1,16 @@
 import type { ChangeEvent } from 'react'
+import { CHANNEL_LABELS, type Channel, type Channels } from './channels'
 import styles from './ChannelCheckboxes.module.css'
-
-type Channels = {
-  email: boolean
-  discord: boolean
-  slack: boolean
-}
 
 type Props = {
   value: Channels
   onChange: (next: Channels) => void
   idPrefix: string
+  available: readonly Channel[]
 }
 
-function ChannelCheckboxes({ value, onChange, idPrefix }: Props) {
-  function toggle(key: keyof Channels) {
+function ChannelCheckboxes({ value, onChange, idPrefix, available }: Props) {
+  function toggle(key: Channel) {
     return (e: ChangeEvent<HTMLInputElement>) =>
       onChange({ ...value, [key]: e.target.checked })
   }
@@ -23,33 +19,17 @@ function ChannelCheckboxes({ value, onChange, idPrefix }: Props) {
     <>
       <div className={styles.label}>Notification Channels</div>
       <div className={styles.group}>
-        <label className={styles.option}>
-          <input
-            id={`${idPrefix}-ch-email`}
-            type="checkbox"
-            checked={value.email}
-            onChange={toggle('email')}
-          />
-          Email
-        </label>
-        <label className={styles.option}>
-          <input
-            id={`${idPrefix}-ch-discord`}
-            type="checkbox"
-            checked={value.discord}
-            onChange={toggle('discord')}
-          />
-          Discord
-        </label>
-        <label className={styles.option}>
-          <input
-            id={`${idPrefix}-ch-slack`}
-            type="checkbox"
-            checked={value.slack}
-            onChange={toggle('slack')}
-          />
-          Slack
-        </label>
+        {available.map((c) => (
+          <label key={c} className={styles.option}>
+            <input
+              id={`${idPrefix}-ch-${c}`}
+              type="checkbox"
+              checked={value[c]}
+              onChange={toggle(c)}
+            />
+            {CHANNEL_LABELS[c]}
+          </label>
+        ))}
       </div>
     </>
   )

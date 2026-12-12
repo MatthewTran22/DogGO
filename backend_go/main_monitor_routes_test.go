@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,48 +15,9 @@ import (
 
 	"watchemgo/auth"
 	"watchemgo/db/sqlc"
-	"watchemgo/handlers"
 	"watchemgo/mockmode"
+	"watchemgo/notify"
 )
-
-func TestMonitorAnalyticsRoutesAreReadOnly(t *testing.T) {
-	identity := func(next http.HandlerFunc) http.HandlerFunc { return next }
-	mux := http.NewServeMux()
-	registerMonitorRoutes(
-		mux,
-		identity,
-		identity,
-		&handlers.MonitorPageHandler{},
-		&handlers.EventsHandler{},
-	)
-
-	id := uuid.New().String()
-	for _, path := range []string{
-		"/api/monitors/" + id,
-		"/api/monitors/" + id + "/events",
-	} {
-		for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-			t.Run(method+" "+path, func(t *testing.T) {
-				recorder := httptest.NewRecorder()
-				mux.ServeHTTP(recorder, httptest.NewRequest(method, path, nil))
-
-				assert.Equal(t, http.StatusMethodNotAllowed, recorder.Code)
-				assert.True(t, strings.Contains(recorder.Header().Get("Allow"), http.MethodGet))
-			})
-		}
-	}
-}
-
-func TestMockLoginNotRegisteredByDefault(t *testing.T) {
-	t.Setenv("MOCK_MODE", "false")
-	mux := http.NewServeMux()
-	registerMockRoutes(mux, nil)
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/mock/login", nil))
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("mock login exposed without flag: %d", w.Code)
-	}
-}
 
 func TestCallbackRequiresOAuthWhenMockDisabled(t *testing.T) {
 	t.Setenv("MOCK_MODE", "false")
@@ -66,7 +26,7 @@ func TestCallbackRequiresOAuthWhenMockDisabled(t *testing.T) {
 	original := gothic.CompleteUserAuth
 	t.Cleanup(func() { gothic.CompleteUserAuth = original })
 	user := sqlc.User{ID: uuid.New(), Email: "saved@example.test"}
-	callback := callbackHandler(nil, nil, demoStore{user})
+	callback := callbackHandler(nil, nil, demoStore{user}, false)
 	for _, authenticated := range []bool{false, true} {
 		gothic.CompleteUserAuth = func(_ http.ResponseWriter, r *http.Request) (goth.User, error) {
 			assert.Equal(t, "github", r.URL.Query().Get("provider"))
@@ -120,9 +80,9 @@ func TestMockMode(t *testing.T) {
 		t.Setenv("SESSION_SECRET", "local-demo-test-secret")
 		auth.InitAuth()
 		user := sqlc.User{ID: uuid.New(), Email: "demo@example.test", Name: pgtype.Text{String: "Demo", Valid: true}}
-		mux := http.NewServeMux()
-		registerMockRoutes(mux, callbackHandler(nil, nil, demoStore{user}))
-		h := auth.CSRFProtect(mux)
+		d := testDeps(notify.ChannelEmail)
+		d.mock, d.users = true, demoStore{user}
+		h := auth.CSRFProtect(newMux(d))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("POST", "/api/mock/login", nil))
 		if w.Code != 403 {

@@ -19,3 +19,13 @@ sql:
             go_type:
               import: "time"
               type: "Time"
+          # monitor_due_at / monitor_deadline: NULL until the first heartbeat.
+          - db_type: "liveness_time"
+            go_type:
+              import: "github.com/jackc/pgx/v5/pgtype"
+              type: "Timestamptz"
+          # alert_queue/alert_history.channel_results (domain over jsonb):
+          # channel name -> delivery outcome.
+          - db_type: "channel_results"
+            go_type:
+              type: "ChannelResults"

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Logo from './Logo'
 import { DropdownMenu, MenuItem } from './DropdownMenu'
@@ -14,6 +14,7 @@ type Props = {
 
 function Header({ user, onOpenSettings, onSignOut }: Props) {
   const [menuOpen, setMenuOpen] = useState(false)
+  const menuId = useId()
   const config = useConfig()
 
   return (
@@ -22,11 +23,15 @@ function Header({ user, onOpenSettings, onSignOut }: Props) {
         <Logo />
       </Link>
       <Link to="/docs" className={styles.docsLink}>Docs</Link>
-      {config.data?.mock_mode === 'true' ? <span>Local demo · alerts in logs</span> : null}
+      {config.data?.mock_mode === 'true' ? (
+        <span className={styles.demo}>Local demo: alerts go to the logs</span>
+      ) : null}
       {user ? <div className={styles.pillWrapper}>
         <button
           type="button"
           className={styles.pill}
+          aria-controls={menuId}
+          aria-expanded={menuOpen}
           onClick={() => setMenuOpen((v) => !v)}
         >
           <span className={styles.name}>{user.name}</span>
@@ -34,7 +39,7 @@ function Header({ user, onOpenSettings, onSignOut }: Props) {
             <img className={styles.avatar} src={user.avatar_url} alt="" />
           ) : null}
         </button>
-        <DropdownMenu open={menuOpen} onClose={() => setMenuOpen(false)}>
+        <DropdownMenu id={menuId} open={menuOpen} onClose={() => setMenuOpen(false)}>
           <MenuItem
             onClick={() => {
               setMenuOpen(false)

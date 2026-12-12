@@ -12,52 +12,87 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const archiveStaleProcessingFailed = `-- name: ArchiveStaleProcessingFailed :execrows
-WITH moved AS (
-    DELETE FROM alert_queue
-    WHERE id IN (
-        SELECT id FROM alert_queue
-        WHERE status = 'processing' AND monitoring_is_ready()
-          AND processed_at < now() - interval '5 minutes'
-          AND retry_count >= max_retries
-        FOR UPDATE SKIP LOCKED
-    )
-    RETURNING id, monitor_id, alert_type, retry_count, max_retries, error_detail, created_at, service_message, service_status
+const claimStaleProcessing = `-- name: ClaimStaleProcessing :many
+UPDATE alert_queue
+SET processed_at = now()
+WHERE id IN (
+    SELECT id FROM alert_queue
+    WHERE status = 'processing' AND monitoring_is_ready()
+      AND processed_at < now() - interval '5 minutes'
+    ORDER BY created_at ASC
+    LIMIT $1
+    FOR UPDATE SKIP LOCKED
 )
-INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status)
-SELECT moved.id, moved.monitor_id, moved.alert_type, 'failed', moved.retry_count, moved.max_retries, moved.error_detail, moved.created_at, now(), moved.service_message, moved.service_status
-FROM moved
+RETURNING id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, channels_completed, service_message, service_status, channel_results
 `
 
-// Move stale processing alerts that have exhausted retries to alert_history.
-// Called every poll tick by alertworker alongside ResetStaleProcessingToRetry.
-// Uses processed_at (set by DequeueAlerts) instead of created_at to detect
-// genuinely stale processing.
-func (q *Queries) ArchiveStaleProcessingFailed(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, archiveStaleProcessingFailed)
+// Claim alerts stuck in processing for over 5 minutes (a worker died
+// mid-attempt). The worker treats each as a transient attempt and applies the
+// transition decide chooses. Refreshing processed_at keeps the claim exclusive
+// for another 5 minutes without changing state. Uses processed_at (set by
+// DequeueAlerts) rather than created_at, which reflects enqueue time.
+func (q *Queries) ClaimStaleProcessing(ctx context.Context, batchSize int32) ([]AlertQueue, error) {
+	rows, err := q.db.Query(ctx, claimStaleProcessing, batchSize)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return result.RowsAffected(), nil
+	defer rows.Close()
+	items := []AlertQueue{}
+	for rows.Next() {
+		var i AlertQueue
+		if err := rows.Scan(
+			&i.ID,
+			&i.MonitorID,
+			&i.AlertType,
+			&i.Status,
+			&i.RetryCount,
+			&i.MaxRetries,
+			&i.ErrorDetail,
+			&i.CreatedAt,
+			&i.ProcessedAt,
+			&i.ChannelsCompleted,
+			&i.ServiceMessage,
+			&i.ServiceStatus,
+			&i.ChannelResults,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const completeAlert = `-- name: CompleteAlert :execrows
 WITH moved AS (
     DELETE FROM alert_queue
-    WHERE alert_queue.id = $1
-    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.error_detail, alert_queue.created_at, alert_queue.service_message, alert_queue.service_status
+    WHERE alert_queue.id = $3 AND alert_queue.status = 'processing'
+    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.created_at, alert_queue.service_message, alert_queue.service_status
 )
-INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status)
-SELECT moved.id, moved.monitor_id, moved.alert_type, 'completed', moved.retry_count, moved.max_retries, moved.error_detail, moved.created_at, now(), moved.service_message, moved.service_status
+INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status, channel_results)
+SELECT moved.id, moved.monitor_id, moved.alert_type, 'completed', moved.retry_count, moved.max_retries, $1, moved.created_at, now(), moved.service_message, moved.service_status, $2::channel_results
 FROM moved
 `
 
-// Move a completed alert from alert_queue to alert_history.
-// service_message/service_status ride along so a 'custom' alert's reported text
-// survives archival — the columns are enumerated, not SELECT *, so a new column
-// must be added here or it is silently dropped on the move to history.
-func (q *Queries) CompleteAlert(ctx context.Context, id uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, completeAlert, id)
+type CompleteAlertParams struct {
+	ErrorDetail    pgtype.Text    `json:"error_detail"`
+	ChannelResults ChannelResults `json:"channel_results"`
+	ID             uuid.UUID      `json:"id"`
+}
+
+// processing -> completed: move the alert to alert_history. At least one
+// channel was sent (or none applied). error_detail lists any channel that was
+// not sent; channel_results is the final per-channel outcome map.
+// CompleteAlert, FailAlertFinal and RetryAlert are the delivery state
+// machine's transitions (cmd/alertworker/delivery.go): each applies the
+// transition the worker's decide function chose and decides nothing itself.
+// The archival queries enumerate columns rather than SELECT *, so a new
+// alert_queue column must be added to both moves (and to 000020's stray-row
+// move) or it is silently dropped on the way to alert_history.
+func (q *Queries) CompleteAlert(ctx context.Context, arg CompleteAlertParams) (int64, error) {
+	result, err := q.db.Exec(ctx, completeAlert, arg.ErrorDetail, arg.ChannelResults, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -75,7 +110,7 @@ WHERE id IN (
     LIMIT $1
     FOR UPDATE SKIP LOCKED
 )
-RETURNING id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, channels_completed, service_message, service_status
+RETURNING id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, channels_completed, service_message, service_status, channel_results
 `
 
 func (q *Queries) DequeueAlerts(ctx context.Context, batchSize int32) ([]AlertQueue, error) {
@@ -100,6 +135,7 @@ func (q *Queries) DequeueAlerts(ctx context.Context, batchSize int32) ([]AlertQu
 			&i.ChannelsCompleted,
 			&i.ServiceMessage,
 			&i.ServiceStatus,
+			&i.ChannelResults,
 		); err != nil {
 			return nil, err
 		}
@@ -114,7 +150,7 @@ func (q *Queries) DequeueAlerts(ctx context.Context, batchSize int32) ([]AlertQu
 const enqueueAlert = `-- name: EnqueueAlert :one
 INSERT INTO alert_queue (monitor_id, alert_type, service_message, service_status)
 VALUES ($1, $2, $3, $4)
-RETURNING id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, channels_completed, service_message, service_status
+RETURNING id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, channels_completed, service_message, service_status, channel_results
 `
 
 type EnqueueAlertParams struct {
@@ -148,6 +184,7 @@ func (q *Queries) EnqueueAlert(ctx context.Context, arg EnqueueAlertParams) (Ale
 		&i.ChannelsCompleted,
 		&i.ServiceMessage,
 		&i.ServiceStatus,
+		&i.ChannelResults,
 	)
 	return i, err
 }
@@ -155,91 +192,61 @@ func (q *Queries) EnqueueAlert(ctx context.Context, arg EnqueueAlertParams) (Ale
 const failAlertFinal = `-- name: FailAlertFinal :execrows
 WITH moved AS (
     DELETE FROM alert_queue
-    WHERE alert_queue.id = $1
-    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.error_detail, alert_queue.created_at, alert_queue.service_message, alert_queue.service_status
+    WHERE alert_queue.id = $3 AND alert_queue.status = 'processing'
+    RETURNING alert_queue.id, alert_queue.monitor_id, alert_queue.alert_type, alert_queue.retry_count, alert_queue.max_retries, alert_queue.created_at, alert_queue.service_message, alert_queue.service_status
 )
-INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status)
-SELECT moved.id, moved.monitor_id, moved.alert_type, 'failed', moved.retry_count + 1, moved.max_retries, $2, moved.created_at, now(), moved.service_message, moved.service_status
+INSERT INTO alert_history (id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, service_message, service_status, channel_results)
+SELECT moved.id, moved.monitor_id, moved.alert_type, 'failed', moved.retry_count + 1, moved.max_retries, $1, moved.created_at, now(), moved.service_message, moved.service_status, $2::channel_results
 FROM moved
 `
 
 type FailAlertFinalParams struct {
-	ID          uuid.UUID   `json:"id"`
-	ErrorDetail pgtype.Text `json:"error_detail"`
+	ErrorDetail    pgtype.Text    `json:"error_detail"`
+	ChannelResults ChannelResults `json:"channel_results"`
+	ID             uuid.UUID      `json:"id"`
 }
 
-// Move a permanently failed alert from alert_queue to alert_history.
+// processing -> failed: move the alert to alert_history. No channel was ever
+// sent. retry_count + 1 counts the final attempt.
 func (q *Queries) FailAlertFinal(ctx context.Context, arg FailAlertFinalParams) (int64, error) {
-	result, err := q.db.Exec(ctx, failAlertFinal, arg.ID, arg.ErrorDetail)
+	result, err := q.db.Exec(ctx, failAlertFinal, arg.ErrorDetail, arg.ChannelResults, arg.ID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
 }
 
-const resetStaleProcessingToRetry = `-- name: ResetStaleProcessingToRetry :execrows
-UPDATE alert_queue
-SET status = 'pending',
-    processed_at = NULL
-WHERE id IN (
-    SELECT id FROM alert_queue
-    WHERE status = 'processing' AND monitoring_is_ready()
-      AND processed_at < now() - interval '5 minutes'
-      AND retry_count < max_retries
-    FOR UPDATE SKIP LOCKED
-)
-`
-
-// Reset stale processing alerts that still have retries left back to pending.
-// Called every poll tick by alertworker. Cheap when nothing is stale thanks to
-// SKIP LOCKED and partial index on status.
-// Uses processed_at (set by DequeueAlerts) instead of created_at to detect
-// genuinely stale processing — created_at reflects enqueue time, not when
-// the row entered processing state.
-func (q *Queries) ResetStaleProcessingToRetry(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, resetStaleProcessingToRetry)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const retryAlert = `-- name: RetryAlert :exec
+const retryAlert = `-- name: RetryAlert :execrows
 UPDATE alert_queue
 SET status = 'pending',
     retry_count = retry_count + 1,
-    error_detail = $2,
+    error_detail = $1,
+    channel_results = $2::channel_results,
+    channels_completed = $3,
     processed_at = NULL
-WHERE id = $1
+WHERE id = $4 AND status = 'processing'
 `
 
 type RetryAlertParams struct {
-	ID          uuid.UUID   `json:"id"`
-	ErrorDetail pgtype.Text `json:"error_detail"`
+	ErrorDetail       pgtype.Text    `json:"error_detail"`
+	ChannelResults    ChannelResults `json:"channel_results"`
+	ChannelsCompleted string         `json:"channels_completed"`
+	ID                uuid.UUID      `json:"id"`
 }
 
-// Increment retry count and reset to pending for another attempt.
-// Clears processed_at so the stale-processing check won't pick it up
-// until it's dequeued again.
-func (q *Queries) RetryAlert(ctx context.Context, arg RetryAlertParams) error {
-	_, err := q.db.Exec(ctx, retryAlert, arg.ID, arg.ErrorDetail)
-	return err
-}
-
-const updateAlertChannelsCompleted = `-- name: UpdateAlertChannelsCompleted :exec
-UPDATE alert_queue
-SET channels_completed = $2
-WHERE id = $1
-`
-
-type UpdateAlertChannelsCompletedParams struct {
-	ID                uuid.UUID `json:"id"`
-	ChannelsCompleted string    `json:"channels_completed"`
-}
-
-// Record which notification channels have been successfully sent.
-// Called on partial dispatch failure so retries skip already-sent channels.
-func (q *Queries) UpdateAlertChannelsCompleted(ctx context.Context, arg UpdateAlertChannelsCompletedParams) error {
-	_, err := q.db.Exec(ctx, updateAlertChannelsCompleted, arg.ID, arg.ChannelsCompleted)
-	return err
+// processing -> pending: another attempt on the next poll tick, retry_count
+// + 1. Clears processed_at so the stale-processing claim won't pick it up
+// until it's dequeued again. channels_completed mirrors the sent channels in
+// channel_results for older workers after a deploy rollback.
+func (q *Queries) RetryAlert(ctx context.Context, arg RetryAlertParams) (int64, error) {
+	result, err := q.db.Exec(ctx, retryAlert,
+		arg.ErrorDetail,
+		arg.ChannelResults,
+		arg.ChannelsCompleted,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

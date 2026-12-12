@@ -86,7 +86,10 @@ function Login() {
           Sign in with Discord
         </button>
         </>}
-        <p className={styles.note}><Link to="/docs">Documentation</Link></p>
+        <p className={styles.consent}>
+          By continuing, you agree to DogGO’s <Link to="/terms">Terms of Service</Link> and{' '}
+          <Link to="/privacy">Privacy Policy</Link>.
+        </p>
         {!reallyUnauthed && me.isError ? (
           <p className={styles.note}>
             Couldn’t reach the server. Try again in a moment.

@@ -4,22 +4,36 @@
   padding: var(--space-2xl) var(--space-xl);
 }
 
+/* No overflow: hidden here: it would clip each row's actions menu. The first
+   and last rows round their own corners instead. */
 .list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-md);
+  display: grid;
+  gap: 1px;
+  background: var(--card-border);
+  border: 1px solid var(--card-border);
+  border-radius: var(--radius-2xl);
+}
+
+.list > :first-child {
+  border-top-left-radius: calc(var(--radius-2xl) - 1px);
+  border-top-right-radius: calc(var(--radius-2xl) - 1px);
+}
+
+.list > :last-child {
+  border-bottom-left-radius: calc(var(--radius-2xl) - 1px);
+  border-bottom-right-radius: calc(var(--radius-2xl) - 1px);
 }
 
 .statusMessage {
   text-align: center;
   padding: var(--space-xl);
-  color: var(--color-fg-muted, #888);
+  color: var(--muted);
 }
 
 .retry {
   background: none;
   border: none;
-  color: var(--color-accent, #4ade80);
+  color: var(--accent);
   cursor: pointer;
   text-decoration: underline;
   font: inherit;
@@ -35,7 +49,7 @@
 }
 
 .pageLabel {
-  color: var(--color-fg-muted, #888);
+  color: var(--muted);
   font-size: 0.875rem;
 }
 

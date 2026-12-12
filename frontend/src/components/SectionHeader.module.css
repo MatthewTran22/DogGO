@@ -20,23 +20,17 @@
 }
 
 .usage {
-  font-size: 12px;
-  font-weight: 600;
-  padding: 3px 10px;
-  border-radius: var(--radius-sm);
-  background: rgba(74, 222, 128, 0.12);
-  color: var(--accent-green);
-  letter-spacing: 0.3px;
+  font-size: 13px;
+  color: var(--muted);
 }
 
+/* Approaching the plan limit. */
 .usage.warn {
-  background: rgba(250, 204, 21, 0.12);
-  color: var(--accent-yellow);
+  color: var(--warn);
 }
 
 .usage.full {
-  background: rgba(255, 68, 68, 0.12);
-  color: var(--accent-red);
+  color: var(--accent);
 }
 
 .actions {
@@ -48,14 +42,13 @@
 
 .search {
   padding: 10px 14px 10px 34px;
-  border: 1px solid var(--border-muted);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background-color: transparent;
   color: var(--text);
   font-size: 14px;
   font-weight: 500;
   font-family: inherit;
-  outline: none;
   transition: all 0.2s ease;
   width: 180px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' fill='%23888' viewBox='0 0 24 24'%3E%3Cpath d='M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z'/%3E%3C/svg%3E");
@@ -63,21 +56,26 @@
   background-position: 10px center;
 }
 
+.search:focus-visible,
+.sort:focus-visible {
+  outline: 2px solid var(--pulse);
+  outline-offset: 2px;
+}
+
 .search::placeholder {
-  color: var(--text-dim);
+  color: var(--muted);
 }
 
 .search:hover,
 .search:focus {
-  background-color: var(--surface-hover);
-  border-color: var(--accent-green);
+  border-color: var(--muted);
 }
 
 .sort {
   padding: 10px 32px 10px 14px;
-  border: 1px solid var(--border-muted);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background-color: transparent;
   color: var(--text);
   font-size: 14px;
   font-weight: 500;
@@ -88,14 +86,11 @@
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='%23888' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
-  outline: none;
 }
 
 .sort:hover,
 .sort:focus {
-  background-color: var(--surface-hover);
-  border-color: var(--accent-green);
-  color: var(--accent-green);
+  border-color: var(--muted);
 }
 
 @media (max-width: 640px) {

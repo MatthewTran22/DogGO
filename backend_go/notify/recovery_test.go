@@ -1,12 +1,12 @@
 package notify
 
 import (
-	"context"
 	"encoding/json"
 	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
 )
 
@@ -37,13 +37,13 @@ func TestMonitoringGapMessagesDoNotClaimServiceFailure(t *testing.T) {
 			sc.SetBaseURL(server.URL)
 			token, err := encrypt.Encrypt([]byte("fake"))
 			require.NoError(t, err)
-			service := NewNotificationService(nil, NewDiscordAlerter(dc), NewSlackAlerter(sc))
+			service := NewNotificationService(allOn, NewDiscordAlerter(dc), NewSlackAlerter(sc))
 			ac := AlertContext{MonitorName: "cron", NotifyDiscord: channel == "discord", DiscordChannelID: "123456789012345678", NotifySlack: channel == "slack", SlackChannelID: "C123456789", SlackBotToken: token}
-			sent, err := service.SendMonitoringGapAlert(context.Background(), ac, nil)
+			sent, err := sendFlat(service, sqlc.AlertTypeMonitoringGap, ac, nil)
 			require.NoError(t, err)
 			require.Equal(t, []string{channel}, sent)
 			require.Equal(t, 1, calls)
-			sent, err = service.SendMonitoringGapAlert(context.Background(), ac, map[string]bool{channel: true})
+			sent, err = sendFlat(service, sqlc.AlertTypeMonitoringGap, ac, map[string]bool{channel: true})
 			require.NoError(t, err)
 			require.Empty(t, sent)
 			require.Equal(t, 1, calls)

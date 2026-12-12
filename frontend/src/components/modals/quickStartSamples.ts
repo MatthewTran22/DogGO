@@ -14,7 +14,7 @@ export type Token = [text: string, cls?: TokenClass]
 type ScriptLang = Exclude<Lang, 'curl'>
 
 const KEYWORDS: Record<ScriptLang, ReadonlySet<string>> = {
-  python: new Set(['import', 'while', 'True', 'try', 'except', 'as']),
+  python: new Set(['import', 'while', 'True', 'try', 'except', 'as', 'def', 'for', 'in', 'if', 'not', 'return', 'pass']),
   node: new Set([
     'const',
     'async',
@@ -26,6 +26,9 @@ const KEYWORDS: Record<ScriptLang, ReadonlySet<string>> = {
     'new',
     'catch',
     'finally',
+    'for',
+    'let',
+    'return',
   ]),
   go: new Set([
     'package',
@@ -37,6 +40,9 @@ const KEYWORDS: Record<ScriptLang, ReadonlySet<string>> = {
     'return',
     'defer',
     'for',
+    'var',
+    'map',
+    'true',
   ]),
   java: new Set([
     'import',
@@ -49,6 +55,12 @@ const KEYWORDS: Record<ScriptLang, ReadonlySet<string>> = {
     'void',
     'try',
     'catch',
+    'for',
+    'int',
+    'if',
+    'return',
+    'new',
+    'throws',
   ]),
 }
 
@@ -104,10 +116,12 @@ export const SAMPLES: Record<Lang, Token[]> = {
   curl: [
     ['curl', 'fn'],
     [' '],
+    ['-fsS --retry 3 --retry-max-time 30 --max-time 10', 'flag'],
+    [' \\\n  '],
     ['-X', 'flag'],
     [' POST '],
     ['https://doggo.ink/api/heartbeat', 'str'],
-    [' \\\n+  '],
+    [' \\\n  '],
     ['-H', 'flag'],
     [' '],
     ['"Authorization: Bearer ', 'str'],
@@ -115,42 +129,72 @@ export const SAMPLES: Record<Lang, Token[]> = {
     ['"', 'str'],
   ],
   python: sample(
-    `import time
+    `import random
+import time
 import requests
 
+URL = "https://doggo.ink/api/heartbeat"
+HEADERS = {"Authorization": "Bearer YOUR_API_KEY"}
 INTERVAL_SECONDS = 60
+RETRYABLE = {408, 429, 500, 502, 503, 504}
+
+def send_heartbeat():
+    for attempt in range(4):  # 1 request + 3 retries
+        wait = 2 ** attempt  # 1, 2, 4 seconds
+        try:
+            response = requests.post(URL, headers=HEADERS, timeout=10)
+            if response.status_code not in RETRYABLE:
+                response.raise_for_status()
+                return
+            wait = max(wait, int(response.headers.get("Retry-After", 0)))
+        except (requests.ConnectionError, requests.Timeout):
+            pass
+        except requests.HTTPError as error:
+            print(f"Heartbeat rejected: {error}")
+            return
+        if attempt < 3:
+            time.sleep(wait + random.random() / 2)
+    print("Heartbeat failed after 4 attempts")
 
 while True:
-    try:
-        response = requests.post(
-            "https://doggo.ink/api/heartbeat",
-            headers={"Authorization": "Bearer YOUR_API_KEY"},
-            timeout=10,
-        )
-        response.raise_for_status()
-    except requests.RequestException as error:
-        print(f"Heartbeat failed: {error}")
+    send_heartbeat()
     time.sleep(INTERVAL_SECONDS)`,
     'python',
   ),
   node: sample(
-    `const INTERVAL_SECONDS = 60;
+    `const URL = "https://doggo.ink/api/heartbeat";
+const INTERVAL_SECONDS = 60;
+const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
+const sleep = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
 
 async function sendHeartbeat() {
-  try {
-    const response = await fetch("https://doggo.ink/api/heartbeat", {
-      method: "POST",
-      headers: { Authorization: "Bearer YOUR_API_KEY" },
-    });
-    if (!response.ok) throw new Error(\`HTTP \${response.status}\`);
-  } catch (error) {
-    console.error("Heartbeat failed:", error);
-  } finally {
-    setTimeout(sendHeartbeat, INTERVAL_SECONDS * 1000);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let wait = 2 ** attempt; // 1, 2, 4 seconds
+    try {
+      const response = await fetch(URL, {
+        method: "POST",
+        headers: { Authorization: "Bearer YOUR_API_KEY" },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!RETRYABLE.has(response.status)) {
+        if (!response.ok) console.error(\`Heartbeat rejected: HTTP \${response.status}\`);
+        return;
+      }
+      wait = Math.max(wait, Number(response.headers.get("Retry-After")) || 0);
+    } catch {
+      // Network error or timeout: retry.
+    }
+    if (attempt < 3) await sleep(wait + Math.random() / 2);
   }
+  console.error("Heartbeat failed after 4 attempts");
 }
 
-sendHeartbeat();`,
+async function run() {
+  await sendHeartbeat();
+  setTimeout(run, INTERVAL_SECONDS * 1000);
+}
+
+run();`,
     'node',
   ),
   go: sample(
@@ -158,30 +202,49 @@ sendHeartbeat();`,
 
 import (
     "log"
+    "math/rand"
     "net/http"
+    "strconv"
     "time"
 )
 
-const interval = 60 * time.Second
+const (
+    url      = "https://doggo.ink/api/heartbeat"
+    interval = 60 * time.Second
+)
+
+var client = &http.Client{Timeout: 10 * time.Second}
+
+var retryable = map[int]bool{408: true, 429: true, 500: true, 502: true, 503: true, 504: true}
 
 func sendHeartbeat() {
-    req, err := http.NewRequest(
-        "POST",
-        "https://doggo.ink/api/heartbeat",
-        nil,
-    )
-    if err != nil {
-        log.Println("Heartbeat failed:", err)
-        return
-    }
-    req.Header.Set("Authorization", "Bearer YOUR_API_KEY")
+    for attempt := 0; attempt < 4; attempt++ {
+        wait := time.Duration(1<<attempt) * time.Second // 1, 2, 4 seconds
+        req, err := http.NewRequest("POST", url, nil)
+        if err != nil {
+            log.Println("Heartbeat failed:", err)
+            return
+        }
+        req.Header.Set("Authorization", "Bearer YOUR_API_KEY")
 
-    resp, err := http.DefaultClient.Do(req)
-    if err != nil {
-        log.Println("Heartbeat failed:", err)
-        return
+        resp, err := client.Do(req)
+        if err == nil {
+            resp.Body.Close()
+            if !retryable[resp.StatusCode] {
+                if resp.StatusCode >= 400 {
+                    log.Println("Heartbeat rejected:", resp.Status)
+                }
+                return
+            }
+            if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && time.Duration(s)*time.Second > wait {
+                wait = time.Duration(s) * time.Second
+            }
+        }
+        if attempt < 3 {
+            time.Sleep(wait + time.Duration(rand.Intn(500))*time.Millisecond)
+        }
     }
-    defer resp.Body.Close()
+    log.Println("Heartbeat failed after 4 attempts")
 }
 
 func main() {
@@ -197,33 +260,53 @@ func main() {
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 public class Heartbeat {
     private static final long INTERVAL_SECONDS = 60;
+    private static final Set<Integer> RETRYABLE = Set.of(408, 429, 500, 502, 503, 504);
     private static final HttpClient CLIENT = HttpClient.newHttpClient();
 
-    private static void sendHeartbeat() {
-        try {
-            HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("https://doggo.ink/api/heartbeat"))
-                .header("Authorization", "Bearer YOUR_API_KEY")
-                .POST(HttpRequest.BodyPublishers.noBody())
-                .build();
-            CLIENT.send(request, HttpResponse.BodyHandlers.discarding());
-        } catch (Exception error) {
-            System.err.println("Heartbeat failed: " + error.getMessage());
+    private static void sendHeartbeat() throws InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder()
+            .uri(URI.create("https://doggo.ink/api/heartbeat"))
+            .header("Authorization", "Bearer YOUR_API_KEY")
+            .timeout(Duration.ofSeconds(10))
+            .POST(HttpRequest.BodyPublishers.noBody())
+            .build();
+        for (int attempt = 0; attempt < 4; attempt++) {
+            long wait = 1L << attempt; // 1, 2, 4 seconds
+            try {
+                HttpResponse<Void> response = CLIENT.send(request, HttpResponse.BodyHandlers.discarding());
+                if (!RETRYABLE.contains(response.statusCode())) {
+                    if (response.statusCode() >= 400) {
+                        System.err.println("Heartbeat rejected: HTTP " + response.statusCode());
+                    }
+                    return;
+                }
+                long retryAfter = response.headers().firstValueAsLong("Retry-After").orElse(0);
+                wait = Math.max(wait, retryAfter);
+            } catch (java.io.IOException error) {
+                // Network error or timeout: retry.
+            }
+            if (attempt < 3) {
+                Thread.sleep(wait * 1000 + (long) (Math.random() * 500));
+            }
         }
+        System.err.println("Heartbeat failed after 4 attempts");
     }
 
     public static void main(String[] args) {
-        Executors.newSingleThreadScheduledExecutor().scheduleWithFixedDelay(
-            Heartbeat::sendHeartbeat,
-            0,
-            INTERVAL_SECONDS,
-            TimeUnit.SECONDS
-        );
+        Executors.newSingleThreadScheduledExecutor().scheduleWithFixedDelay(() -> {
+            try {
+                sendHeartbeat();
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            }
+        }, 0, INTERVAL_SECONDS, TimeUnit.SECONDS);
     }
 }`,
     'java',
@@ -233,23 +316,23 @@ public class Heartbeat {
 export const CURL_CRON_SAMPLE =
   '# Run every minute\n' +
   'HEARTBEAT_URL=https://doggo.ink/api/heartbeat\n' +
-  'WATCH_EM_GO_API_KEY=YOUR_API_KEY\n' +
-  '* * * * * curl -sX POST "$HEARTBEAT_URL" -H "Authorization: Bearer $WATCH_EM_GO_API_KEY"'
+  'DOGGO_API_KEY=YOUR_API_KEY\n' +
+  '* * * * * curl -fsS --retry 3 --retry-max-time 30 --max-time 10 -X POST "$HEARTBEAT_URL" -H "Authorization: Bearer $DOGGO_API_KEY"'
 
 export const CURL_CRON_TOKENS: Token[] = [
   ['# Run every minute\n', 'kw'],
   ['HEARTBEAT_URL='],
   ['https://doggo.ink/api/heartbeat', 'str'],
-  ['\nWATCH_EM_GO_API_KEY='],
+  ['\nDOGGO_API_KEY='],
   ['YOUR_API_KEY', 'key'],
   ['\n* * * * * '],
   ['curl', 'fn'],
   [' '],
-  ['-sX', 'flag'],
+  ['-fsS --retry 3 --retry-max-time 30 --max-time 10 -X', 'flag'],
   [' POST '],
   ['"$HEARTBEAT_URL"', 'str'],
   [' '],
   ['-H', 'flag'],
   [' '],
-  ['"Authorization: Bearer $WATCH_EM_GO_API_KEY"', 'str'],
+  ['"Authorization: Bearer $DOGGO_API_KEY"', 'str'],
 ]

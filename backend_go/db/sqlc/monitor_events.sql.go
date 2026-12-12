@@ -25,6 +25,110 @@ func (q *Queries) BatchInsertDownEvents(ctx context.Context, monitorIds []uuid.U
 	return err
 }
 
+const getMonitorUptimeDays = `-- name: GetMonitorUptimeDays :many
+WITH m AS (
+    SELECT mon.id
+    FROM monitors mon
+    WHERE mon.id = $1::uuid
+      AND (mon.is_public OR mon.user_id = $2::uuid)
+),
+transitions AS (
+    SELECT e.event_type, e.occurred_at,
+           LEAD(e.occurred_at) OVER (ORDER BY e.occurred_at, e.id) AS next_at
+    FROM monitor_events e
+    JOIN m ON m.id = e.monitor_id
+    WHERE e.event_type IN ('down', 'recovery')
+),
+down_periods AS (
+    SELECT occurred_at AS started_at, COALESCE(next_at, now()) AS ended_at
+    FROM transitions
+    WHERE event_type = 'down'
+),
+data_start AS (
+    SELECT min(e.occurred_at) AS at
+    FROM monitor_events e
+    JOIN m ON m.id = e.monitor_id
+),
+days AS (
+    SELECT d::date AS day,
+           -- GREATEST ignores NULLs, so a monitor with no events yet must map to
+           -- 'infinity' (no monitored time), not to the whole day.
+           GREATEST(d AT TIME ZONE $3::text, COALESCE(ds.at, 'infinity'::timestamptz)) AS from_at,
+           LEAST((d + interval '1 day') AT TIME ZONE $3::text, now()) AS to_at
+    FROM data_start ds,
+         -- Local midnights as timestamp WITHOUT time zone: with dates as
+         -- arguments PostgreSQL would pick the timestamptz overload, i.e. UTC
+         -- midnights, and AT TIME ZONE would then convert the wrong way.
+         generate_series(
+             ((now() AT TIME ZONE $3::text)::date - ($4::int - 1))::timestamp,
+             (now() AT TIME ZONE $3::text)::date::timestamp,
+             interval '1 day'
+         ) AS d
+)
+SELECT days.day::date AS day,
+       CASE WHEN days.to_at > days.from_at
+            THEN EXTRACT(EPOCH FROM days.to_at - days.from_at)::bigint
+            ELSE 0 END::bigint AS monitored_seconds,
+       COALESCE((
+           SELECT SUM(EXTRACT(EPOCH FROM
+                      LEAST(dp.ended_at, days.to_at) - GREATEST(dp.started_at, days.from_at)))
+           FROM down_periods dp
+           WHERE dp.started_at < days.to_at AND dp.ended_at > days.from_at
+       ), 0)::bigint AS down_seconds
+FROM days
+WHERE EXISTS (SELECT 1 FROM m)
+ORDER BY days.day
+`
+
+type GetMonitorUptimeDaysParams struct {
+	ID           uuid.UUID   `json:"id"`
+	ViewerUserID pgtype.UUID `json:"viewer_user_id"`
+	Tz           string      `json:"tz"`
+	Days         int32       `json:"days"`
+}
+
+type GetMonitorUptimeDaysRow struct {
+	Day              pgtype.Date `json:"day"`
+	MonitoredSeconds int64       `json:"monitored_seconds"`
+	DownSeconds      int64       `json:"down_seconds"`
+}
+
+// Per-day uptime for an accessible monitor over the last `days` days, in the
+// viewer's time zone (`tz`, an IANA name validated by the handler). Built from
+// the down/recovery transitions: a down period runs from a 'down' event to the
+// next down/recovery event, or to now() if the monitor is still down.
+// monitored_seconds counts only time since the monitor's first recorded event
+// (before that there is no data) and never past now(). DogGO's own monitoring
+// gaps are not subtracted: they are rare, short, and a gap never marks a job
+// down. The owner-or-public predicate is repeated here as defense in depth;
+// the handler checks access first so private monitors still get a 404.
+// Transitions are few per monitor (one row per incident), so ordering all of
+// them for LEAD() is cheap; idx_monitor_events_monitor_occurred serves it.
+func (q *Queries) GetMonitorUptimeDays(ctx context.Context, arg GetMonitorUptimeDaysParams) ([]GetMonitorUptimeDaysRow, error) {
+	rows, err := q.db.Query(ctx, getMonitorUptimeDays,
+		arg.ID,
+		arg.ViewerUserID,
+		arg.Tz,
+		arg.Days,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetMonitorUptimeDaysRow{}
+	for rows.Next() {
+		var i GetMonitorUptimeDaysRow
+		if err := rows.Scan(&i.Day, &i.MonitoredSeconds, &i.DownSeconds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertMonitorEvent = `-- name: InsertMonitorEvent :exec
 INSERT INTO monitor_events (monitor_id, event_type, service_message, service_status)
 VALUES ($1, $2, $3, $4)

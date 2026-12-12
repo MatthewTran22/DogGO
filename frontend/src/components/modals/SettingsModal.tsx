@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useId } from 'react'
 import Modal from '../Modal'
 import Button from '../Button'
 import { Field, FormError, TextInput } from '../Field'
@@ -7,6 +7,7 @@ import UnlinkConfirmModal from './UnlinkConfirmModal'
 import { useUserProfile, useUpdateProfile, useDeleteAccount } from '../../api/hooks/useUser'
 import { useProviders, useUnlinkProvider } from '../../api/hooks/useProviders'
 import { ApiError } from '../../api/client'
+import { linkErrorMessage } from '../../api/hooks/useOAuthReturn'
 import type { Provider } from '../../types'
 import styles from './SettingsModal.module.css'
 
@@ -42,6 +43,7 @@ function SettingsModal({
   const [tab, setTab] = useState<Tab>(initialTab ?? 'profile')
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
+  const headingId = useId()
   const [deleteTyped, setDeleteTyped] = useState('')
   const [unlinkTarget, setUnlinkTarget] = useState<Provider | null>(null)
 
@@ -100,19 +102,19 @@ function SettingsModal({
         ? 'Failed to disconnect provider.'
         : undefined
 
-  const accountsLinkError =
-    linkError === 'provider_taken'
-      ? 'That account is already linked to a different user.'
-      : undefined
+  const accountsLinkError = linkErrorMessage(linkError)
 
-  const canDelete = deleteTyped === email && email !== ''
+  // Confirm against the saved address, not the profile form's (possibly
+  // unsaved) email field.
+  const savedEmail = profileQuery.data?.email ?? ''
+  const canDelete = deleteTyped === savedEmail && savedEmail !== ''
   const linkedProviders = providersQuery.data ?? []
   const linkedSet = new Set(linkedProviders.map((p) => p.provider))
 
   return (
-    <Modal open={open} onClose={onClose} size="settings" flush>
+    <Modal open={open} onClose={onClose} size="settings" flush labelledBy={headingId}>
       <div className={styles.header}>
-        <h2 className={styles.title}>Settings</h2>
+        <h2 id={headingId} className={styles.title}>Settings</h2>
         <button
           type="button"
           className={styles.close}
@@ -261,7 +263,7 @@ function SettingsModal({
               className={styles.deleteIcon}
               viewBox="0 0 24 24"
               fill="none"
-              stroke="var(--accent-red)"
+              stroke="var(--danger)"
               strokeWidth="1.5"
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -284,7 +286,7 @@ function SettingsModal({
               <TextInput
                 id="delete-account-input"
                 autoComplete="off"
-                placeholder={email}
+                placeholder={savedEmail}
                 value={deleteTyped}
                 onChange={(e) => setDeleteTyped(e.target.value)}
               />

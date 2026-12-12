@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -25,6 +25,7 @@ import (
 	"watchemgo/db"
 	"watchemgo/db/sqlc"
 	"watchemgo/encrypt"
+	"watchemgo/features"
 	"watchemgo/handlers"
 	"watchemgo/metrics"
 	"watchemgo/mockmode"
@@ -37,6 +38,8 @@ func main() {
 	if err := mockmode.Validate(); err != nil {
 		log.Fatal(err)
 	}
+	feats := features.AlertChannels
+	log.Printf("Alert channels on: %v", notify.ChannelsOn(feats))
 
 	auth.InitAuth()
 
@@ -44,10 +47,17 @@ func main() {
 		log.Fatalf("Failed to initialize encryption: %v", err)
 	}
 
-	// Run DB migrations
+	minGap, err := recoveryMinGap(os.Getenv("RECOVERY_MIN_GAP"))
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
 		log.Fatal("DATABASE_URL is required")
+	}
+	if err := db.WaitForConnection(context.Background(), databaseURL); err != nil {
+		log.Fatal(err)
 	}
 	if err := db.RunMigrations(databaseURL); err != nil {
 		log.Fatalf("Failed to run migrations: %v", err)
@@ -59,8 +69,6 @@ func main() {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
 	defer pool.Close()
-
-	queries := sqlc.New(pool)
 
 	var discordClient *notify.DiscordClient
 	if discordToken := os.Getenv("DISCORD_BOT_TOKEN"); discordToken != "" && !mockmode.Enabled() {
@@ -74,12 +82,6 @@ func main() {
 		slackHTTP := notify.NewSlackHTTP()
 		slackClient = notify.NewSlackClient(slackHTTP)
 		log.Println("Slack client configured")
-	}
-
-	hb := &handlers.HeartbeatHandler{
-		Queries:   queries,
-		Pool:      pool,
-		MaxJitter: 5 * time.Second,
 	}
 
 	// Server-scoped tracker for goroutines handlers spawn for fire-and-forget
@@ -96,72 +98,17 @@ func main() {
 	// firewall rules (UFW/iptables) on the VM to allow only Prometheus.
 	metricsSrv := metrics.ServeMetrics("watchemgo", "9090", "0.0.0.0:")
 
-	mux := http.NewServeMux()
-
-	// SPA + static assets are served by nginx (see nginx/nginx.conf).
-	// The Go server handles /api/*, /auth/*, and health checks only.
-	mux.HandleFunc("GET /health", healthHandler)
-	mux.HandleFunc("GET /health/ready", readinessHandler(pool))
-	mux.HandleFunc("GET /api/config", configHandler)
-
-	// API routes
-	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
-	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
-
-	// Server management routes (authenticated)
-	servers := &handlers.ServerHandler{Queries: queries, Pool: pool}
-	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
-	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
-	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
-	mux.HandleFunc("PUT /api/servers/{id}", auth.RequireUser(servers.Update))
-	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
-	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
-
-	monitorPage := &handlers.MonitorPageHandler{Queries: queries}
-	events := &handlers.EventsHandler{Queries: queries}
-	registerMonitorRoutes(mux, auth.RequireUser, auth.OptionalUser, monitorPage, events)
-
-	discord := &handlers.DiscordHandler{
-		Client:       discordClient,
-		Queries:      queries,
-		ClientID:     os.Getenv("DISCORD_CLIENT_ID"),
-		ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET"),
-	}
-	mux.HandleFunc("GET /api/discord/channels", auth.RequireUser(discord.ListChannels))
-
-	providers := &handlers.ProviderHandler{Queries: queries, Discord: discord, BgTasks: &bgTasks}
-	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
-	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
-	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))
-	mux.HandleFunc("GET /api/user/providers", auth.RequireUser(providers.List))
-	mux.HandleFunc("DELETE /api/user/providers/{provider}", auth.RequireUser(providers.Unlink))
-
-	slack := &handlers.SlackHandler{
-		Client:       slackClient,
-		Queries:      queries,
-		ClientID:     os.Getenv("SLACK_CLIENT_ID"),
-		ClientSecret: os.Getenv("SLACK_CLIENT_SECRET"),
-		CallbackURL:  os.Getenv("SLACK_CALLBACK_URL"),
-	}
-	mux.HandleFunc("GET /api/slack/install", auth.RequireUser(slack.Install))
-	mux.HandleFunc("GET /api/slack/callback", auth.RequireUser(slack.Callback))
-	mux.HandleFunc("GET /api/slack/channels", auth.RequireUser(slack.ListChannels))
-	mux.HandleFunc("GET /api/slack/workspaces", auth.RequireUser(slack.ListWorkspaces))
-	mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", auth.RequireUser(slack.Uninstall))
-
-	// Auth routes
-	login := callbackHandler(pool, discord, &pgUserStore{pool: pool})
-	mux.HandleFunc("/auth/{provider}/callback", login)
-	registerMockRoutes(mux, login)
-	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
-	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
-
-	// CSRF protection — exempt heartbeat (uses Bearer auth, not session cookies)
-	// and OAuth callbacks (cross-site redirects from providers).
-	handler := auth.CSRFProtect(mux, "/api/heartbeat", "/auth/")
-	if mockmode.Enabled() {
-		handler = mockExternalAuthDisabled(handler)
-	}
+	handler := newHandler(appDeps{
+		pool:          pool,
+		users:         &pgUserStore{pool: pool},
+		feats:         feats,
+		mock:          mockmode.Enabled(),
+		discordClient: discordClient,
+		slackClient:   slackClient,
+		discordOAuth:  oauthApp{ClientID: os.Getenv("DISCORD_CLIENT_ID"), ClientSecret: os.Getenv("DISCORD_CLIENT_SECRET")},
+		slackOAuth:    oauthApp{ClientID: os.Getenv("SLACK_CLIENT_ID"), ClientSecret: os.Getenv("SLACK_CLIENT_SECRET"), CallbackURL: os.Getenv("SLACK_CALLBACK_URL")},
+		bgTasks:       &bgTasks,
+	})
 
 	srv := &http.Server{
 		Addr:           ":" + port,
@@ -172,14 +119,15 @@ func main() {
 		MaxHeaderBytes: 1 << 20,
 	}
 
-	// Bind before declaring readiness; workers remain gated until recovery commits.
+	// Bind before taking recovery ownership; workers stay gated until recovery
+	// commits. Startup fails if another API already owns this database.
 	listener, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
 		log.Printf("Listen: %v", err)
 		return
 	}
 	startupCtx, startupCancel := context.WithTimeout(context.Background(), 60*time.Second)
-	coverage, err := recovery.Start(startupCtx, pool)
+	coverage, err := recovery.Start(startupCtx, pool, minGap)
 	startupCancel()
 	if err != nil {
 		_ = listener.Close()
@@ -241,28 +189,116 @@ func main() {
 	log.Println("Server stopped")
 }
 
-func registerMonitorRoutes(
-	mux *http.ServeMux,
-	requireUser func(http.HandlerFunc) http.HandlerFunc,
-	optionalUser func(http.HandlerFunc) http.HandlerFunc,
-	monitorPage *handlers.MonitorPageHandler,
-	events *handlers.EventsHandler,
-) {
+// oauthApp is an OAuth application's credentials.
+type oauthApp struct{ ClientID, ClientSecret, CallbackURL string }
+
+// appDeps is everything the HTTP routes depend on; main reads it from the
+// environment once, so the router is built from its arguments alone.
+type appDeps struct {
+	pool          *pgxpool.Pool
+	users         auth.UserStore
+	feats         map[string]bool
+	mock          bool
+	discordClient *notify.DiscordClient
+	slackClient   *notify.SlackClient
+	discordOAuth  oauthApp
+	slackOAuth    oauthApp
+	bgTasks       *sync.WaitGroup // handler-spawned background work, drained at shutdown
+}
+
+// newMux registers every route.
+func newMux(d appDeps) *http.ServeMux {
+	queries := sqlc.New(d.pool)
+	mux := http.NewServeMux()
+
+	// SPA + static assets are served by nginx (see nginx/nginx.conf).
+	// The Go server handles /api/*, /auth/*, and health checks only.
+	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("GET /health/ready", readinessHandler(d.pool))
+	mux.HandleFunc("GET /api/config", configHandler(d))
+
+	mux.HandleFunc("GET /api/me", auth.RequireUser(meHandler))
+	hb := handlers.NewHeartbeatHandler(d.pool)
+	mux.HandleFunc("POST /api/heartbeat", hb.Ping)
+
+	servers := handlers.NewServerHandler(d.pool, d.feats)
+	mux.HandleFunc("POST /api/servers", auth.RequireUser(servers.Create))
+	mux.HandleFunc("GET /api/servers", auth.RequireUser(servers.List))
+	mux.HandleFunc("GET /api/servers/{id}", auth.RequireUser(servers.Get))
+	mux.HandleFunc("PUT /api/servers/{id}", auth.RequireUser(servers.Update))
+	mux.HandleFunc("DELETE /api/servers/{id}", auth.RequireUser(servers.Delete))
+	mux.HandleFunc("POST /api/servers/{id}/rotate", auth.RequireUser(servers.RotateKey))
+
 	// The monitor page and analytics data are read-only. Only the owner-scoped
 	// public-access setting has a mutation route.
-	mux.HandleFunc("GET /api/monitors/{id}", optionalUser(monitorPage.Show))
-	mux.HandleFunc("GET /api/monitors/{id}/events", optionalUser(events.List))
-	mux.HandleFunc("GET /api/monitors/{id}/public-access", requireUser(monitorPage.GetPublicAccess))
-	mux.HandleFunc("PUT /api/monitors/{id}/public-access", requireUser(monitorPage.SetPublicAccess))
+	monitorPage := &handlers.MonitorPageHandler{Queries: queries}
+	events := &handlers.EventsHandler{Queries: queries}
+	uptime := &handlers.UptimeHandler{Queries: queries}
+	mux.HandleFunc("GET /api/monitors/{id}", auth.OptionalUser(monitorPage.Show))
+	mux.HandleFunc("GET /api/monitors/{id}/events", auth.OptionalUser(events.List))
+	mux.HandleFunc("GET /api/monitors/{id}/uptime", auth.OptionalUser(uptime.Show))
+	mux.HandleFunc("GET /api/monitors/{id}/public-access", auth.RequireUser(monitorPage.GetPublicAccess))
+	mux.HandleFunc("PUT /api/monitors/{id}/public-access", auth.RequireUser(monitorPage.SetPublicAccess))
+
+	// The Discord handler exists even when the Discord channel is off: Discord
+	// login stores tokens through it.
+	discord := &handlers.DiscordHandler{
+		Client:       d.discordClient,
+		Queries:      queries,
+		ClientID:     d.discordOAuth.ClientID,
+		ClientSecret: d.discordOAuth.ClientSecret,
+	}
+	providers := handlers.NewProviderHandler(d.pool, discord, d.bgTasks)
+	mux.HandleFunc("GET /api/user", auth.RequireUser(providers.GetProfile))
+	mux.HandleFunc("PUT /api/user", auth.RequireUser(providers.UpdateProfile))
+	mux.HandleFunc("DELETE /api/user", auth.RequireUser(providers.DeleteAccount))
+	mux.HandleFunc("GET /api/user/providers", auth.RequireUser(providers.List))
+	mux.HandleFunc("DELETE /api/user/providers/{provider}", auth.RequireUser(providers.Unlink))
+
+	// A channel that is turned off has no routes (404).
+	if d.feats[notify.ChannelDiscord] {
+		mux.HandleFunc("GET /api/discord/channels", auth.RequireUser(discord.ListChannels))
+	}
+	if d.feats[notify.ChannelSlack] {
+		slack := &handlers.SlackHandler{
+			Client:       d.slackClient,
+			Queries:      queries,
+			ClientID:     d.slackOAuth.ClientID,
+			ClientSecret: d.slackOAuth.ClientSecret,
+			CallbackURL:  d.slackOAuth.CallbackURL,
+		}
+		mux.HandleFunc("GET /api/slack/install", auth.RequireUser(slack.Install))
+		mux.HandleFunc("GET /api/slack/callback", auth.RequireUser(slack.Callback))
+		mux.HandleFunc("GET /api/slack/channels", auth.RequireUser(slack.ListChannels))
+		mux.HandleFunc("GET /api/slack/workspaces", auth.RequireUser(slack.ListWorkspaces))
+		mux.HandleFunc("DELETE /api/slack/workspaces/{workspace_id}", auth.RequireUser(slack.Uninstall))
+	}
+
+	login := callbackHandler(d.pool, discord, d.users, d.mock)
+	mux.HandleFunc("/auth/{provider}/callback", login)
+	mux.HandleFunc("/auth/{provider}/logout", logoutHandler)
+	mux.HandleFunc("/auth/{provider}", beginAuthHandler)
+	if d.mock {
+		mux.HandleFunc("POST /api/mock/login", login)
+		log.Println("MOCK MODE: local demo login enabled; external authentication is disabled")
+	}
+	return mux
+}
+
+// newHandler wraps every route in CSRF protection and, in mock mode, the
+// block on external sign-in.
+func newHandler(d appDeps) http.Handler {
+	// Heartbeats use Bearer auth, not session cookies, and OAuth callbacks are
+	// cross-site redirects from the providers.
+	h := auth.CSRFProtect(newMux(d), "/api/heartbeat", "/auth/")
+	if d.mock {
+		h = mockExternalAuthDisabled(h)
+	}
+	return h
 }
 
 func healthHandler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{
-		"status": "ok",
-	}); err != nil {
-		log.Printf("healthHandler: failed to write response: %v", err)
-	}
+	handlers.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // readinessHandler verifies the app can serve traffic by pinging the database.
@@ -273,50 +309,27 @@ func readinessHandler(pool *pgxpool.Pool) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 
-		w.Header().Set("Content-Type", "application/json")
 		var ready bool
 		if err := pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready); err != nil || !ready {
 			log.Printf("readiness check failed: %v", err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			if encErr := json.NewEncoder(w).Encode(map[string]string{
-				"status": "unavailable",
-			}); encErr != nil {
-				log.Printf("readinessHandler: failed to write response: %v", encErr)
-			}
+			handlers.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
 			return
 		}
-		if err := json.NewEncoder(w).Encode(map[string]string{
-			"status": "ok",
-		}); err != nil {
-			log.Printf("readinessHandler: failed to write response: %v", err)
-		}
+		handlers.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
-}
-
-// withProvider returns a shallow clone of the request with the provider query
-// param set. Gothic reads the provider name from r.URL.Query().Get("provider").
-func withProvider(r *http.Request, provider string) *http.Request {
-	r2 := r.Clone(r.Context())
-	q := r2.URL.Query()
-	q.Set("provider", provider)
-	r2.URL.RawQuery = q.Encode()
-	return r2
 }
 
 func logoutHandler(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
-	if err := gothic.Logout(w, withProvider(r, provider)); err != nil {
-		http.Error(w, "logout failed", http.StatusInternalServerError)
-		return
+	// A cookie that can't be decoded (e.g. signed before a SESSION_SECRET
+	// rotation) must not stop the user signing out: log it and keep clearing.
+	if err := gothic.Logout(w, auth.WithProvider(r, provider)); err != nil {
+		log.Printf("logout: clearing OAuth session: %v", err)
 	}
 
-	// Clear app session
-	if session, err := gothic.Store.Get(r, "watchemgo_user"); err == nil {
-		session.Options.MaxAge = -1
-		if err := session.Save(r, w); err != nil {
-			http.Error(w, "failed to clear session", http.StatusInternalServerError)
-			return
-		}
+	if err := auth.ClearSession(w, r); err != nil {
+		http.Error(w, "failed to clear session", http.StatusInternalServerError)
+		return
 	}
 
 	http.Redirect(w, r, "/", http.StatusTemporaryRedirect)
@@ -332,30 +345,21 @@ func (s *pgUserStore) FindUserByProvider(ctx context.Context, arg sqlc.FindUserB
 }
 
 func (s *pgUserStore) CreateUserTx(ctx context.Context, params sqlc.CreateUserParams, provider, providerID string) (sqlc.User, error) {
-	tx, err := s.pool.Begin(ctx)
+	var user sqlc.User
+	err := handlers.WithTx(ctx, s.pool, func(q *sqlc.Queries) error {
+		var err error
+		if user, err = q.CreateUser(ctx, params); err != nil {
+			return err
+		}
+		return q.LinkProvider(ctx, sqlc.LinkProviderParams{
+			UserID:     user.ID,
+			Provider:   provider,
+			ProviderID: providerID,
+		})
+	})
 	if err != nil {
 		return sqlc.User{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	q := sqlc.New(tx)
-	user, err := q.CreateUser(ctx, params)
-	if err != nil {
-		return sqlc.User{}, err
-	}
-
-	if err := q.LinkProvider(ctx, sqlc.LinkProviderParams{
-		UserID:     user.ID,
-		Provider:   provider,
-		ProviderID: providerID,
-	}); err != nil {
-		return sqlc.User{}, err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return sqlc.User{}, err
-	}
-
 	return user, nil
 }
 
@@ -365,27 +369,23 @@ func (s *pgUserStore) CleanupOrphan(ctx context.Context, id uuid.UUID) {
 	}
 }
 
-// sessionUser reads the watchemgo_user session and returns the SessionUser if
-// present and valid. Returns zero value and false otherwise.
-func sessionUser(r *http.Request) (auth.SessionUser, bool) {
-	return auth.ParseSession(r)
-}
-
-func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store auth.UserStore) http.HandlerFunc {
+// callbackHandler completes sign-in or account linking. With mock set it signs
+// in the local demo account instead of completing OAuth.
+func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store auth.UserStore, mock bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var gothUser goth.User
-		if mockmode.Enabled() {
+		if mock {
 			gothUser = goth.User{Provider: "google", UserID: "doggo-local-demo", Email: "demo@example.test", Name: "Local demo"}
 		} else {
 			var err error
-			gothUser, err = gothic.CompleteUserAuth(w, withProvider(r, r.PathValue("provider")))
+			gothUser, err = gothic.CompleteUserAuth(w, auth.WithProvider(r, r.PathValue("provider")))
 			if err != nil {
 				log.Printf("oauth callback error: %v", err)
 				http.Error(w, "authentication failed", http.StatusInternalServerError)
 				return
 			}
 			// An existing session makes this account linking rather than sign-in.
-			if sess, ok := sessionUser(r); ok {
+			if sess, ok := auth.ParseSession(r); ok {
 				handleLinkProvider(w, r, pool, discord, sess, gothUser)
 				return
 			}
@@ -404,7 +404,7 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store
 			return
 		}
 
-		if !mockmode.Enabled() {
+		if !mock {
 			storeOAuthTokens(r.Context(), pool, discord, dbUser.ID, gothUser)
 		}
 
@@ -423,7 +423,7 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store
 			return
 		}
 
-		if mockmode.Enabled() {
+		if mock {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -431,8 +431,8 @@ func callbackHandler(pool *pgxpool.Pool, discord *handlers.DiscordHandler, store
 	}
 }
 
-// handleLinkProvider links an OAuth provider to the currently logged-in user.
-// If the provider is already linked to a different user, redirects with an error.
+// handleLinkProvider links an OAuth provider to the currently logged-in user,
+// or refreshes its tokens if the user already has this identity linked.
 func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool, discord *handlers.DiscordHandler, sess auth.SessionUser, gothUser goth.User) {
 	ctx := r.Context()
 	q := sqlc.New(pool)
@@ -443,29 +443,6 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 		return
 	}
 
-	// Check if this provider identity is already linked to a user.
-	existing, err := q.FindUserByProvider(ctx, sqlc.FindUserByProviderParams{
-		Provider:   gothUser.Provider,
-		ProviderID: gothUser.UserID,
-	})
-	if err == nil {
-		// Provider is already linked to someone.
-		if existing.ID == userID {
-			// Already linked to this user — no-op, just redirect.
-			http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?linked="+gothUser.Provider), http.StatusTemporaryRedirect)
-			return
-		}
-		// Linked to a different user — conflict.
-		http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?link_error=provider_taken"), http.StatusTemporaryRedirect)
-		return
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		log.Printf("handleLinkProvider: find user: %v", err)
-		http.Error(w, "database error", http.StatusInternalServerError)
-		return
-	}
-
-	// Provider is not linked to anyone — link it to the current user.
 	if err := q.LinkProvider(ctx, sqlc.LinkProviderParams{
 		UserID:     userID,
 		Provider:   gothUser.Provider,
@@ -473,6 +450,26 @@ func handleLinkProvider(w http.ResponseWriter, r *http.Request, pool *pgxpool.Po
 	}); err != nil {
 		log.Printf("handleLinkProvider: link provider: %v", err)
 		http.Error(w, "database error", http.StatusInternalServerError)
+		return
+	}
+
+	// LinkProvider is ON CONFLICT DO NOTHING, so look up who owns the identity
+	// now. Nobody means the user already has another account there. Relinking
+	// an identity the user already owns stores its fresh tokens (reconnect).
+	owner, err := q.FindUserByProvider(ctx, sqlc.FindUserByProviderParams{
+		Provider:   gothUser.Provider,
+		ProviderID: gothUser.UserID,
+	})
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?link_error=already_linked"), http.StatusTemporaryRedirect)
+		return
+	case err != nil:
+		log.Printf("handleLinkProvider: confirm link: %v", err)
+		http.Error(w, "database error", http.StatusInternalServerError)
+		return
+	case owner.ID != userID:
+		http.Redirect(w, r, handlers.LinkRedirectURL(w, r, "/?link_error=provider_taken"), http.StatusTemporaryRedirect)
 		return
 	}
 
@@ -495,13 +492,9 @@ func storeOAuthTokens(ctx context.Context, pool *pgxpool.Pool, discord *handlers
 				log.Printf("failed to store discord tokens for user %s: %v", uid, err)
 			}
 		}
-	case "github":
-		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, "github", gothUser.AccessToken); err != nil {
-			log.Printf("failed to store github tokens for user %s: %v", uid, err)
-		}
-	case "google":
-		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, "google", gothUser.AccessToken); err != nil {
-			log.Printf("failed to store google tokens for user %s: %v", uid, err)
+	case "github", "google":
+		if err := handlers.StoreProviderTokens(ctx, sqlc.New(pool), uid, gothUser.Provider, gothUser.AccessToken, ""); err != nil {
+			log.Printf("failed to store %s tokens for user %s: %v", gothUser.Provider, uid, err)
 		}
 	}
 }
@@ -514,8 +507,8 @@ func beginAuthHandler(w http.ResponseWriter, r *http.Request) {
 	// Clear any cached OAuth session for this provider so gothic always
 	// starts a fresh redirect. Without this, gothic reuses stale OAuth
 	// data after unlink→re-link flows.
-	_ = gothic.Logout(w, withProvider(r, provider))
-	gothic.BeginAuthHandler(&handlers.ConsentRewriter{ResponseWriter: w}, withProvider(r, provider))
+	_ = gothic.Logout(w, auth.WithProvider(r, provider))
+	gothic.BeginAuthHandler(&handlers.ConsentRewriter{ResponseWriter: w}, auth.WithProvider(r, provider))
 }
 
 func meHandler(w http.ResponseWriter, r *http.Request) {
@@ -525,17 +518,7 @@ func meHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(user); err != nil {
-		log.Printf("meHandler: failed to write response: %v", err)
-	}
-}
-
-func registerMockRoutes(mux *http.ServeMux, login http.HandlerFunc) {
-	if mockmode.Enabled() {
-		mux.HandleFunc("POST /api/mock/login", login)
-		log.Println("MOCK MODE: local demo login enabled; external authentication is disabled")
-	}
+	handlers.WriteJSON(w, http.StatusOK, user)
 }
 
 func mockExternalAuthDisabled(next http.Handler) http.Handler {
@@ -548,19 +531,37 @@ func mockExternalAuthDisabled(next http.Handler) http.Handler {
 	})
 }
 
-func configHandler(w http.ResponseWriter, _ *http.Request) {
-	cfg := map[string]string{}
-	if mockmode.Enabled() {
-		cfg["mock_mode"] = "true"
+// configHandler serves public config, including the alert channels that are on.
+func configHandler(d appDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		cfg := map[string]any{"features": notify.ChannelsOn(d.feats)}
+		if d.mock {
+			cfg["mock_mode"] = "true"
+		}
+		if d.discordOAuth.ClientID != "" {
+			cfg["discord_client_id"] = d.discordOAuth.ClientID
+		}
+		if d.slackOAuth.ClientID != "" {
+			cfg["slack_client_id"] = d.slackOAuth.ClientID
+		}
+		handlers.WriteJSON(w, http.StatusOK, cfg)
 	}
-	if id := os.Getenv("DISCORD_CLIENT_ID"); id != "" {
-		cfg["discord_client_id"] = id
+}
+
+// recoveryMinGap parses RECOVERY_MIN_GAP, the shortest DogGO outage that is
+// recorded as a monitoring gap (with an outage notice and gap alerts). Shorter
+// ones, such as a deploy restart of a few seconds, are ignored. Required, as a
+// Go duration (e.g. "60s"); no default.
+func recoveryMinGap(raw string) (time.Duration, error) {
+	if raw == "" {
+		return 0, errors.New("RECOVERY_MIN_GAP is required (a duration such as 60s)")
 	}
-	if id := os.Getenv("SLACK_CLIENT_ID"); id != "" {
-		cfg["slack_client_id"] = id
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("RECOVERY_MIN_GAP: invalid duration %q: %w", raw, err)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(cfg); err != nil {
-		log.Printf("configHandler: failed to write response: %v", err)
+	if d < 0 {
+		return 0, fmt.Errorf("RECOVERY_MIN_GAP must not be negative, got %s", d)
 	}
+	return d, nil
 }

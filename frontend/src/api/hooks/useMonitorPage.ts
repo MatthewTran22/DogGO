@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   getMonitorPage,
+  getMonitorUptime,
   getPublicAccess,
   setPublicAccess,
 } from '../endpoints'
@@ -44,5 +45,24 @@ export function useSetPublicAccess(id: string | undefined) {
       if (!id) return
       queryClient.setQueryData(queryKeys.monitorPage.publicAccess(id), data)
     },
+  })
+}
+
+// The viewer's IANA time zone, so the strip's days start at local midnight.
+export function viewerTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+}
+
+// Uptime moves slowly (a day is one bar), so a minute between refreshes is
+// plenty.
+const UPTIME_POLL_MS = 60_000
+
+export function useMonitorUptime(id: string | undefined) {
+  const timeZone = viewerTimeZone()
+  return useQuery({
+    queryKey: queryKeys.monitorPage.uptime(id ?? '', timeZone),
+    queryFn: () => getMonitorUptime(id as string, timeZone),
+    enabled: Boolean(id),
+    refetchInterval: UPTIME_POLL_MS,
   })
 }

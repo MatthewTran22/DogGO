@@ -33,6 +33,7 @@ type ProviderQuerier interface {
 	GetProvidersByUserID(ctx context.Context, userID uuid.UUID) ([]sqlc.GetProvidersByUserIDRow, error)
 	GetProviderTokens(ctx context.Context, arg sqlc.GetProviderTokensParams) (sqlc.GetProviderTokensRow, error)
 	UnlinkProvider(ctx context.Context, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error)
+	LockUser(ctx context.Context, id uuid.UUID) error
 	GetUserByID(ctx context.Context, id uuid.UUID) (sqlc.User, error)
 	UpdateUserProfile(ctx context.Context, arg sqlc.UpdateUserProfileParams) (sqlc.User, error)
 	DeleteUser(ctx context.Context, id uuid.UUID) error
@@ -41,8 +42,20 @@ type ProviderQuerier interface {
 // ProviderHandler holds dependencies for account provider management endpoints.
 type ProviderHandler struct {
 	Queries ProviderQuerier
-	Discord *DiscordHandler // nil-safe: if nil, no Discord cache to invalidate.
-	BgTasks *sync.WaitGroup // nil-safe: if nil, skip tracking (tests).
+	Tx      TxRunner[ProviderQuerier] // runs Unlink's lock and guarded delete atomically
+	Discord *DiscordHandler           // nil-safe: if nil, no Discord cache to invalidate.
+	BgTasks *sync.WaitGroup           // nil-safe: if nil, skip tracking (tests).
+}
+
+// NewProviderHandler wires a ProviderHandler to db, running Unlink's
+// transaction on it too. discord and bgTasks may be nil (see ProviderHandler).
+func NewProviderHandler(db TxDB, discord *DiscordHandler, bgTasks *sync.WaitGroup) *ProviderHandler {
+	return &ProviderHandler{
+		Queries: sqlc.New(db),
+		Tx:      NewPgTx(db, func(q *sqlc.Queries) ProviderQuerier { return q }),
+		Discord: discord,
+		BgTasks: bgTasks,
+	}
 }
 
 // validProviders is the set of OAuth providers the system supports.
@@ -55,15 +68,8 @@ var validProviders = map[string]bool{
 // List returns the providers linked to the authenticated user.
 // GET /api/user/providers
 func (h *ProviderHandler) List(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := userID(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -74,10 +80,7 @@ func (h *ProviderHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(providers); err != nil {
-		log.Printf("ProviderHandler.List: failed to write response: %v", err)
-	}
+	WriteJSON(w, http.StatusOK, providers)
 }
 
 // Unlink removes a provider from the authenticated user's account.
@@ -85,21 +88,14 @@ func (h *ProviderHandler) List(w http.ResponseWriter, r *http.Request) {
 // last provider (would lock the user out).
 // DELETE /api/user/providers/{provider}
 func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := userID(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
 		return
 	}
 
 	provider := r.PathValue("provider")
 	if !validProviders[provider] {
 		http.Error(w, "invalid provider", http.StatusBadRequest)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -116,7 +112,7 @@ func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 		log.Printf("ProviderHandler.Unlink: fetch tokens: %v", tokErr)
 	}
 
-	result, err := h.Queries.UnlinkProvider(r.Context(), sqlc.UnlinkProviderParams{
+	result, err := h.unlink(r.Context(), sqlc.UnlinkProviderParams{
 		UserID:   userID,
 		Provider: provider,
 	})
@@ -175,11 +171,7 @@ func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 	// Clear the gothic session cookie for this specific provider so the
 	// browser no longer carries stale OAuth state that would let the next
 	// re-link skip the consent screen.
-	r2 := r.Clone(r.Context())
-	q := r2.URL.Query()
-	q.Set("provider", provider)
-	r2.URL.RawQuery = q.Encode()
-	if logoutErr := gothic.Logout(w, r2); logoutErr != nil {
+	if logoutErr := gothic.Logout(w, auth.WithProvider(r, provider)); logoutErr != nil {
 		log.Printf("ProviderHandler.Unlink: gothic logout: %v", logoutErr)
 	}
 
@@ -194,15 +186,8 @@ func (h *ProviderHandler) Unlink(w http.ResponseWriter, r *http.Request) {
 // GetProfile returns the authenticated user's profile (name, email).
 // GET /api/user
 func (h *ProviderHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := userID(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -213,27 +198,17 @@ func (h *ProviderHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{
+	WriteJSON(w, http.StatusOK, map[string]string{
 		"name":  dbUser.Name.String,
 		"email": dbUser.Email,
-	}); err != nil {
-		log.Printf("ProviderHandler.GetProfile: failed to write response: %v", err)
-	}
+	})
 }
 
 // UpdateProfile updates the authenticated user's name and email.
 // PUT /api/user
 func (h *ProviderHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	user, userID, ok := sessionUser(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -295,28 +270,18 @@ func (h *ProviderHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(map[string]string{
+	WriteJSON(w, http.StatusOK, map[string]string{
 		"name":  updated.Name.String,
 		"email": updated.Email,
-	}); err != nil {
-		log.Printf("ProviderHandler.UpdateProfile: failed to write response: %v", err)
-	}
+	})
 }
 
 // DeleteAccount permanently deletes the authenticated user's account.
 // All monitors, providers, and slack installations are cascade-deleted by the DB.
 // DELETE /api/user
 func (h *ProviderHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	userID, ok := userID(w, r)
 	if !ok {
-		http.Error(w, "not authenticated", http.StatusUnauthorized)
-		return
-	}
-
-	userID, err := uuid.Parse(user.UserID)
-	if err != nil {
-		http.Error(w, "invalid user id", http.StatusInternalServerError)
 		return
 	}
 
@@ -326,13 +291,37 @@ func (h *ProviderHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Clear the session cookie.
-	if session, err := gothic.Store.Get(r, "watchemgo_user"); err == nil {
-		session.Options.MaxAge = -1
-		if err := session.Save(r, w); err != nil {
-			log.Printf("ProviderHandler.DeleteAccount: clear session: %v", err)
-		}
+	// Clear the session cookie. The account is already gone, so a failure to
+	// write the cookie is logged rather than failing the request.
+	if err := auth.ClearSession(w, r); err != nil {
+		log.Printf("ProviderHandler.DeleteAccount: clear session: %v", err)
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// unlink removes one provider while holding the user's row lock, in its own
+// transaction, so two concurrent unlinks cannot both pass the last-provider
+// guard and leave the user with no way to sign in.
+func (h *ProviderHandler) unlink(ctx context.Context, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+	var result pgconn.CommandTag
+	err := h.Tx.RunInTx(ctx, func(q ProviderQuerier) error {
+		var err error
+		result, err = lockedUnlink(ctx, q, arg)
+		return err
+	})
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return result, nil
+}
+
+// lockedUnlink locks the user row in one statement, then runs the guarded
+// delete in the next, which therefore sees any concurrent unlink that
+// committed while this one waited for the lock.
+func lockedUnlink(ctx context.Context, q ProviderQuerier, arg sqlc.UnlinkProviderParams) (pgconn.CommandTag, error) {
+	if err := q.LockUser(ctx, arg.UserID); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return q.UnlinkProvider(ctx, arg)
 }

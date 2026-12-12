@@ -1,5 +1,5 @@
 -- name: CreateMonitor :one
-INSERT INTO monitors (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
+INSERT INTO monitors_live (user_id, name, interval_sec, grace_period, notify_email, notify_discord, discord_channel_id, notify_slack, slack_channel_id, slack_workspace_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING *;
 
@@ -8,7 +8,7 @@ SELECT * FROM monitors
 WHERE id = $1;
 
 -- name: GetMonitor :one
-SELECT * FROM monitors
+SELECT * FROM monitors_live
 WHERE id = $1 AND user_id = $2;
 
 -- name: GetMonitorPage :one
@@ -16,58 +16,64 @@ WHERE id = $1 AND user_id = $2;
 -- read their monitor; anonymous and non-owner viewers can read it only when
 -- public access is enabled. The same no-row result is used for private and
 -- nonexistent UUIDs so callers do not leak monitor existence.
-SELECT m.id, m.name, m.status, m.last_ping_at, m.trigger_at,
+-- due_at and deadline_at let the page show the countdown to the next
+-- expected ping; they are schedule, not credentials or notification config.
+SELECT m.id, m.name, m.last_ping_at, m.due_at, m.deadline_at, m.effective_status,
        m.monitoring_gap_started_at, m.monitoring_gap_ended_at,
        outage.started_at AS outage_started_at, outage.ended_at AS outage_ended_at,
        now()::timestamptz AS observed_at,
        (sqlc.narg('viewer_user_id')::uuid IS NOT NULL
         AND m.user_id = sqlc.narg('viewer_user_id')::uuid) AS is_owner
-FROM monitors m
-LEFT JOIN (
-    SELECT started_at, ended_at FROM monitoring_gaps ORDER BY id DESC LIMIT 1
-) outage ON outage.ended_at > now() - interval '24 hours'
+FROM monitors_live m
+-- Joined as a table (not a subquery) so sqlc knows the outage columns can be
+-- NULL: the latest gap, only if it ended within the last 24 hours.
+LEFT JOIN monitoring_gaps outage
+    ON outage.id = (SELECT id FROM monitoring_gaps ORDER BY id DESC LIMIT 1)
+   AND outage.ended_at > now() - interval '24 hours'
 WHERE m.id = @id
   AND (
     m.is_public
     OR m.user_id = sqlc.narg('viewer_user_id')::uuid
   );
 
--- name: ListMonitorsByUserIDByCreated :many
-SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
-FROM monitors m
+-- name: ListMonitorsByUserID :many
+-- One query for every dashboard sort mode. @sort is 'created', 'name' or
+-- 'status' (validated by the handler). Each sort mode gets its own ORDER BY key
+-- because CASE branches must share one type; keys for other modes evaluate to
+-- NULL for every row and so do not affect ordering. created_at DESC is the
+-- final tie-breaker for all modes.
+SELECT sqlc.embed(m), si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
+FROM monitors_live m
 LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
-WHERE m.user_id = $1
+WHERE m.user_id = @user_id
   AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
-ORDER BY m.created_at DESC
-LIMIT $2 OFFSET $3;
-
--- name: ListMonitorsByUserIDByName :many
-SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
-FROM monitors m
-LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
-WHERE m.user_id = $1
-  AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
-ORDER BY m.name ASC, m.created_at DESC
-LIMIT $2 OFFSET $3;
-
--- name: ListMonitorsByUserIDByStatus :many
-SELECT m.*, si.team_name AS slack_workspace_name, count(*) OVER() AS total_count
-FROM monitors m
-LEFT JOIN slack_installations si ON si.user_id = m.user_id AND si.team_id = m.slack_workspace_id
-WHERE m.user_id = $1
-  AND (@search::text = '' OR m.name ILIKE '%' || @search::text || '%')
-ORDER BY CASE m.status WHEN 'down' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, m.created_at DESC
-LIMIT $2 OFFSET $3;
+ORDER BY
+  CASE WHEN @sort::text = 'name' THEN m.name END ASC,
+  CASE WHEN @sort::text = 'status' THEN
+    -- The status users see (effective_status), needing attention first.
+    CASE m.effective_status WHEN 'down' THEN 0 WHEN 'unknown' THEN 1 WHEN 'active' THEN 2 ELSE 3 END
+  END ASC,
+  m.created_at DESC
+LIMIT @page_limit OFFSET @page_offset;
 
 -- name: UpdateMonitor :one
-UPDATE monitors
-SET name = $2, interval_sec = $3, grace_period = $4, notify_email = $5, notify_discord = $6, discord_channel_id = $7, notify_slack = $8, slack_channel_id = $9, slack_workspace_id = $10,
+-- Through monitors_live so RETURNING carries the recomputed liveness values
+-- in the same statement. A channel that is turned off keeps its stored
+-- settings, since the form can't show them.
+UPDATE monitors_live
+SET name = @name, interval_sec = @interval_sec, grace_period = @grace_period,
+    notify_email = CASE WHEN @email_on::bool THEN @notify_email ELSE notify_email END,
+    notify_discord = CASE WHEN @discord_on::bool THEN @notify_discord ELSE notify_discord END,
+    discord_channel_id = CASE WHEN @discord_on::bool THEN @discord_channel_id ELSE discord_channel_id END,
+    notify_slack = CASE WHEN @slack_on::bool THEN @notify_slack ELSE notify_slack END,
+    slack_channel_id = CASE WHEN @slack_on::bool THEN @slack_channel_id ELSE slack_channel_id END,
+    slack_workspace_id = CASE WHEN @slack_on::bool THEN @slack_workspace_id ELSE slack_workspace_id END,
     trigger_at = CASE
         WHEN status = 'active' AND last_ping_at IS NOT NULL
-        THEN last_ping_at + make_interval(secs => $3::int + LEAST($3::int * $4::int, 3600))
+        THEN monitor_grace_end(last_ping_at, @interval_sec::int, @grace_period::int)
         ELSE trigger_at
     END
-WHERE id = $1 AND user_id = $11
+WHERE id = @id AND user_id = @user_id
 RETURNING *;
 
 -- name: DeleteMonitor :execresult
@@ -103,7 +109,10 @@ WITH previous AS (
     SELECT locked.id, locked.status AS previous_status,
            locked.monitoring_gap_ended_at AS previous_gap_end
     FROM monitors AS locked
-    WHERE locked.api_key = @api_key AND monitoring_require_ready()
+    -- No readiness gate: heartbeats touch only their own monitor row. Recovery locks
+    -- every monitor row before reconciling, so a ping either commits before it or
+    -- waits for it on this row lock.
+    WHERE locked.api_key = @api_key
     FOR UPDATE
 ),
 updated AS (
@@ -113,7 +122,7 @@ updated AS (
         monitoring_gap_ended_at = CASE WHEN sqlc.arg(heartbeat_at)::timestamptz >= m.monitoring_gap_ended_at THEN NULL ELSE m.monitoring_gap_ended_at END,
         status = CASE WHEN m.status IN ('pending', 'down') AND (m.last_ping_at IS NULL OR sqlc.arg(heartbeat_at)::timestamptz > m.last_ping_at)
             AND (m.monitoring_gap_ended_at IS NULL OR sqlc.arg(heartbeat_at)::timestamptz >= m.monitoring_gap_ended_at) THEN 'active' ELSE m.status END,
-        trigger_at = GREATEST(m.last_ping_at, sqlc.arg(heartbeat_at)::timestamptz) + make_interval(secs => m.interval_sec + LEAST(m.interval_sec * m.grace_period, 3600))
+        trigger_at = monitor_grace_end(GREATEST(m.last_ping_at, sqlc.arg(heartbeat_at)::timestamptz), m.interval_sec, m.grace_period)
     FROM previous
     WHERE m.id = previous.id
     RETURNING m.id, m.api_key, m.user_id, m.name, m.interval_sec, m.grace_period,
@@ -169,11 +178,12 @@ LEFT JOIN slack_installations si ON si.user_id = u.id AND si.team_id = m.slack_w
 WHERE m.id = $1;
 
 -- name: CheckMonitorLimit :one
+-- Callers must run LockUser first, as a separate statement in the same
+-- transaction, so concurrent creates cannot both see a count under the limit.
 SELECT u.monitor_limit,
        (SELECT count(*) FROM monitors WHERE user_id = u.id)::int AS monitor_count
 FROM users u
-WHERE u.id = $1
-FOR UPDATE OF u;
+WHERE u.id = $1;
 
 -- name: FindMarkStaleAndEnqueueAlerts :many
 WITH marked AS (
@@ -183,18 +193,12 @@ WITH marked AS (
         SELECT id FROM monitors
         WHERE status = 'active'
           AND monitoring_is_ready()
-          -- Unknown starts once both recovery and the original deadline have passed.
-          -- Allow 24 minutes for a fresh ping without changing heartbeat evidence.
-          AND CASE WHEN monitoring_gap_ended_at IS NOT NULL
-              THEN GREATEST(trigger_at, monitoring_gap_ended_at) + interval '24 minutes'
-              ELSE trigger_at END <= now()
+          AND monitor_deadline(trigger_at, monitoring_gap_ended_at) <= now()
         FOR UPDATE SKIP LOCKED
         LIMIT @batch_size
     ) stale
     WHERE m.id = stale.id AND m.status = 'active'
-      AND CASE WHEN m.monitoring_gap_ended_at IS NOT NULL
-          THEN GREATEST(m.trigger_at, m.monitoring_gap_ended_at) + interval '24 minutes'
-          ELSE m.trigger_at END <= now()
+      AND monitor_deadline(m.trigger_at, m.monitoring_gap_ended_at) <= now()
     RETURNING m.id, m.name
 ),
 enqueued AS (

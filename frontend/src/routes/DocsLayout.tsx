@@ -11,6 +11,17 @@ type Topic = {
 
 const TOPICS: Topic[] = [
   {
+    id: 'quickstart',
+    title: 'Quickstart',
+    sections: [
+      { href: '#create-monitor', label: 'Create a monitor' },
+      { href: '#copy-api-key', label: 'Copy the API key' },
+      { href: '#send-first-heartbeat', label: 'Ping from your job' },
+      { href: '#confirm-monitor', label: 'Confirm it’s working' },
+      { href: '#next-steps', label: 'Next steps' },
+    ],
+  },
+  {
     id: 'heartbeat-request',
     title: 'Heartbeat request',
     sections: [

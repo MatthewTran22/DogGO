@@ -58,10 +58,45 @@ func (d *DiscordHTTP) apiBase() string {
 	return discordAPIBase
 }
 
-// setHeaders applies the bot authorization and content-type headers.
-func (d *DiscordHTTP) setHeaders(req *http.Request) {
+// botRequest builds a bot-authenticated request to the Discord API. A non-nil
+// payload is sent as the JSON body.
+func (d *DiscordHTTP) botRequest(ctx context.Context, method, path string, payload any) (*http.Request, error) {
+	var body io.Reader
+	if payload != nil {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, d.apiBase()+path, body)
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Authorization", "Bot "+d.token)
 	req.Header.Set("Content-Type", "application/json")
+	return req, nil
+}
+
+// do sends req and, on 200, decodes up to limit bytes of JSON into out (nil
+// discards the body). Any other status becomes a readError error; the status
+// is also returned so callers can special-case it (ListUserGuilds maps 401).
+func (d *DiscordHTTP) do(req *http.Request, what string, limit int64, out any) (int, error) {
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("discord %s request failed: %w", what, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, d.readError(resp)
+	}
+	if out != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(out); err != nil {
+			return resp.StatusCode, fmt.Errorf("failed to decode discord %s response: %w", what, err)
+		}
+	}
+	return resp.StatusCode, nil
 }
 
 // readError extracts an error message from a non-OK Discord API response.
@@ -75,7 +110,7 @@ func (d *DiscordHTTP) readError(resp *http.Response) error {
 
 // ── DiscordAlerter ──────────────────────────────────────────────────────────
 
-// DiscordAlerter sends alert notifications via the Discord Bot API.
+// DiscordAlerter is the Discord Adapter: it sends alerts via the Discord Bot API.
 // It supports both DMs (via discord user ID) and channel messages.
 type DiscordAlerter struct {
 	*DiscordHTTP
@@ -107,14 +142,14 @@ func allowedMentions(pingChannel bool) map[string]any {
 	return map[string]any{"parse": parse}
 }
 
-// formatMessage builds a Discord alert message with an optional @here prefix
-// (added when sending to a channel rather than a DM).
-func formatMessage(channelID, template, monitorName string) string {
+// outageMessage builds a Discord down/recovery message with an optional @here
+// prefix (added when sending to a channel rather than a DM).
+func outageMessage(template string, ac AlertContext) string {
 	return fmt.Sprintf(template,
-		herePrefix(channelID),
-		monitorName,
-		monitorName,
-		time.Now().UTC().Format("Mon, Jan 2 2006 at 3:04 PM UTC"),
+		herePrefix(ac.DiscordChannelID),
+		ac.MonitorName,
+		ac.MonitorName,
+		formatAlertTime(ac.OccurredAt),
 	)
 }
 
@@ -129,35 +164,54 @@ const (
 		"Recovered at: %s"
 )
 
-// SendDownAlert sends a down alert to the specified Discord target.
-// If channelID is non-empty, it sends to that channel. Otherwise, it DMs the
-// user identified by discordUserID. Returns an error if neither is provided.
-func (d *DiscordAlerter) SendDownAlert(ctx context.Context, monitorName, discordUserID, channelID string) error {
-	return d.send(ctx, discordUserID, channelID, formatMessage(channelID, downTemplate, monitorName), channelID != "")
+// discordMessage is one rendered Discord alert. ping lets the message's own
+// @here notify the channel (see allowedMentions).
+type discordMessage struct {
+	content string
+	ping    bool
 }
 
-// SendRecoveryAlert sends a recovery alert to the specified Discord target.
-func (d *DiscordAlerter) SendRecoveryAlert(ctx context.Context, monitorName, discordUserID, channelID string) error {
-	return d.send(ctx, discordUserID, channelID, formatMessage(channelID, recoveryTemplate, monitorName), channelID != "")
+// discordTemplates renders each alert kind for Discord. Only down and recovery
+// alerts to a channel carry @here and may ping. A custom alert deliberately
+// does not claim the monitor is down — heartbeats are still arriving — and its
+// text is service-reported, so nothing in it may ping; its bold header is
+// Discord-specific, the body underneath is shared via customAlertBody.
+var discordTemplates = byKind[func(ac AlertContext) discordMessage]{
+	func(ac AlertContext) discordMessage { // down
+		return discordMessage{outageMessage(downTemplate, ac), ac.DiscordChannelID != ""}
+	},
+	func(ac AlertContext) discordMessage { // recovery
+		return discordMessage{outageMessage(recoveryTemplate, ac), ac.DiscordChannelID != ""}
+	},
+	func(ac AlertContext) discordMessage { // custom
+		header := fmt.Sprintf("**dogGO Notice: %s reported an issue**\n\n", ac.MonitorName)
+		return discordMessage{header + customAlertBody(ac.MonitorName, ac.ServiceStatus, ac.ServiceMessage, ac.OccurredAt, "\n\n"), false}
+	},
+	func(ac AlertContext) discordMessage { // monitoring gap
+		return discordMessage{gapMessage(ac.MonitorName), false}
+	},
 }
 
-// SendCustomAlert sends a service-reported status/message to the specified
-// Discord target. Either status or message may be empty, but not both.
-// It deliberately does not claim the monitor is down — heartbeats are still
-// arriving; the service is reporting a problem the dead-man's-switch cannot
-// see. No @here: the text is service-reported, so nothing in the message may
-// ping. The header (bold markdown) is Discord-specific; the body underneath is shared with Slack/SMTP via customAlertBody.
-func (d *DiscordAlerter) SendCustomAlert(ctx context.Context, monitorName, discordUserID, channelID, status, message string) error {
-	header := fmt.Sprintf("**dogGO Notice: %s reported an issue**\n\n", monitorName)
-	content := header + customAlertBody(monitorName, status, message, "\n\n")
-	return d.send(ctx, discordUserID, channelID, content, false)
+// Channel returns ChannelDiscord.
+func (d *DiscordAlerter) Channel() string { return ChannelDiscord }
+
+// Deliver sends a kind alert to ac.DiscordChannelID, or, when that is empty,
+// as a DM to ac.DiscordUserID. Errors are classified (see Classify): neither
+// target set is unavailable; Discord's reply status decides the rest.
+func (d *DiscordAlerter) Deliver(ctx context.Context, kind string, ac AlertContext) error {
+	render, err := discordTemplates.get(kind)
+	if err != nil {
+		return err
+	}
+	m := render(ac)
+	return d.send(ctx, ac.DiscordUserID, ac.DiscordChannelID, m.content, m.ping)
 }
 
 // send delivers a message to the given channel or DM. If channelID is empty,
 // it opens a DM channel with discordUserID first.
 func (d *DiscordAlerter) send(ctx context.Context, discordUserID, channelID, content string, pingChannel bool) error {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("context cancelled before sending discord alert: %w", err)
+		return transient(fmt.Errorf("context cancelled before sending discord alert: %w", err))
 	}
 
 	targetChannelID := channelID
@@ -165,7 +219,7 @@ func (d *DiscordAlerter) send(ctx context.Context, discordUserID, channelID, con
 	// If no channel specified, open a DM channel with the user.
 	if targetChannelID == "" {
 		if discordUserID == "" {
-			return fmt.Errorf("discord alert: no channel ID set and user has not linked Discord (sign in with Discord to enable DM alerts)")
+			return unavailable(errors.New("discord alert: no channel ID set and user has not linked Discord (sign in with Discord to enable DM alerts)"))
 		}
 		dmChannelID, err := d.createDMChannel(ctx, discordUserID)
 		if err != nil {
@@ -180,32 +234,15 @@ func (d *DiscordAlerter) send(ctx context.Context, discordUserID, channelID, con
 // createDMChannel opens a DM channel with the given user. The Discord API
 // returns the existing DM channel if one already exists (idempotent).
 func (d *DiscordAlerter) createDMChannel(ctx context.Context, userID string) (string, error) {
-	body, err := json.Marshal(map[string]string{"recipient_id": userID})
+	req, err := d.botRequest(ctx, http.MethodPost, "/users/@me/channels", map[string]string{"recipient_id": userID})
 	if err != nil {
 		return "", err
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.apiBase()+"/users/@me/channels", bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	d.setHeaders(req)
-
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("discord DM create request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", d.readError(resp)
-	}
-
 	var result struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
-		return "", fmt.Errorf("failed to decode DM channel response: %w", err)
+	if status, err := d.do(req, "DM create", 1<<20, &result); err != nil {
+		return "", classifyDiscordStatus(status, err)
 	}
 	return result.ID, nil
 }
@@ -225,7 +262,7 @@ func truncateRunes(s string, maxRunes int) string {
 // sendMessage posts a message to a Discord channel.
 func (d *DiscordAlerter) sendMessage(ctx context.Context, channelID, content string, pingChannel bool) error {
 	if !validSnowflake(channelID) {
-		return fmt.Errorf("discord: invalid channel ID %q", channelID)
+		return permanent(fmt.Errorf("discord: invalid channel ID %q", channelID))
 	}
 
 	// A service-reported message is capped at 2000 bytes on ingest, which the
@@ -233,25 +270,13 @@ func (d *DiscordAlerter) sendMessage(ctx context.Context, channelID, content str
 	// here rather than let Discord reject the whole alert.
 	content = truncateRunes(content, maxDiscordMessageRunes)
 
-	body, err := json.Marshal(map[string]any{"content": content, "allowed_mentions": allowedMentions(pingChannel)})
+	req, err := d.botRequest(ctx, http.MethodPost, "/channels/"+channelID+"/messages",
+		map[string]any{"content": content, "allowed_mentions": allowedMentions(pingChannel)})
 	if err != nil {
 		return err
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.apiBase()+"/channels/"+channelID+"/messages", bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	d.setHeaders(req)
-
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("discord send message failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return d.readError(resp)
+	if status, err := d.do(req, "send message", 0, nil); err != nil {
+		return classifyDiscordStatus(status, err)
 	}
 	return nil
 }
@@ -389,25 +414,13 @@ func (c *DiscordClient) fetchAllGuildChannels(ctx context.Context) ([]GuildChann
 
 // fetchGuilds calls GET /users/@me/guilds.
 func (c *DiscordClient) fetchGuilds(ctx context.Context) ([]Guild, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiBase()+"/users/@me/guilds", nil)
+	req, err := c.botRequest(ctx, http.MethodGet, "/users/@me/guilds", nil)
 	if err != nil {
 		return nil, err
 	}
-	c.setHeaders(req)
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("discord guilds request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, c.readError(resp)
-	}
-
 	var guilds []Guild
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&guilds); err != nil {
-		return nil, fmt.Errorf("failed to decode guilds response: %w", err)
+	if _, err := c.do(req, "guilds", 5<<20, &guilds); err != nil {
+		return nil, err
 	}
 	return guilds, nil
 }
@@ -418,25 +431,13 @@ func (c *DiscordClient) fetchGuildChannels(ctx context.Context, guildID string) 
 		return nil, fmt.Errorf("discord: invalid guild ID %q", guildID)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiBase()+"/guilds/"+guildID+"/channels", nil)
+	req, err := c.botRequest(ctx, http.MethodGet, "/guilds/"+guildID+"/channels", nil)
 	if err != nil {
 		return nil, err
 	}
-	c.setHeaders(req)
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("discord guild channels request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, c.readError(resp)
-	}
-
 	var channels []Channel
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&channels); err != nil {
-		return nil, fmt.Errorf("failed to decode channels response: %w", err)
+	if _, err := c.do(req, "guild channels", 5<<20, &channels); err != nil {
+		return nil, err
 	}
 	return channels, nil
 }
@@ -480,22 +481,13 @@ func (c *DiscordClient) ListUserGuilds(ctx context.Context, accessToken string) 
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("discord user guilds request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode == http.StatusUnauthorized {
+	var guilds []Guild
+	status, err := c.do(req, "user guilds", 5<<20, &guilds)
+	if status == http.StatusUnauthorized {
 		return nil, ErrDiscordUnauthorized
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, c.readError(resp)
-	}
-
-	var guilds []Guild
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 5<<20)).Decode(&guilds); err != nil {
-		return nil, fmt.Errorf("failed to decode user guilds response: %w", err)
+	if err != nil {
+		return nil, err
 	}
 	return guilds, nil
 }
@@ -524,19 +516,9 @@ func (d *DiscordHTTP) RefreshToken(ctx context.Context, refreshToken, clientID, 
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("discord token refresh request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, d.readError(resp)
-	}
-
 	var tokens TokenResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tokens); err != nil {
-		return nil, fmt.Errorf("failed to decode token refresh response: %w", err)
+	if _, err := d.do(req, "token refresh", 1<<20, &tokens); err != nil {
+		return nil, err
 	}
 	return &tokens, nil
 }
