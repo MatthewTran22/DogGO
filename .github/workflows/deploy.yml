@@ -296,7 +296,6 @@ jobs:
     uses: ./.github/workflows/utilities.yml
     with:
       run_health_check: true
-      deploy_monitoring: false
       image_prefix: "staging-"
       deploy_app: ${{ needs.changes.outputs.backend == 'true' }}
       deploy_nginx: ${{ needs.changes.outputs.frontend == 'true' || needs.changes.outputs.nginx == 'true' }}
@@ -326,66 +325,19 @@ jobs:
       SLACK_CLIENT_ID: ${{ secrets.SLACK_CLIENT_ID }}
       SLACK_CLIENT_SECRET: ${{ secrets.SLACK_CLIENT_SECRET }}
       SLACK_CALLBACK_URL: ${{ secrets.SLACK_CALLBACK_URL }}
-      GF_ADMIN_USER: ${{ secrets.GF_ADMIN_USER }}
-      GF_ADMIN_PASSWORD: ${{ secrets.GF_ADMIN_PASSWORD }}
       MONITORING_VM_IP: ${{ secrets.VIET_VM_IP }}
 
-  deploy-canary:
+  deploy-production:
     needs: [changes, build-app-image, build-frontend-image, build-nginx]
     if: >-
       always() && github.ref == 'refs/heads/main' && github.event_name == 'push' &&
-      needs.changes.outputs.backend == 'true' &&
+      (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.nginx == 'true') &&
       needs.build-app-image.result != 'failure' && needs.build-app-image.result != 'cancelled' &&
       needs.build-frontend-image.result != 'failure' && needs.build-frontend-image.result != 'cancelled' &&
       needs.build-nginx.result != 'failure' && needs.build-nginx.result != 'cancelled'
     uses: ./.github/workflows/utilities.yml
     with:
       run_health_check: true
-      deploy_monitoring: true
-      deploy_app: true
-      deploy_nginx: false
-      has_nginx: false
-      environment_name: production
-    secrets:
-      VM_IP: ${{ secrets.MATT_VM_IP }}
-      VM_KEY: ${{ secrets.MATT_VM_KEY }}
-      POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
-      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-      GOOGLE_CALLBACK_URL: ${{ secrets.GOOGLE_CALLBACK_URL }}
-      GH_CLIENT_ID: ${{ secrets.GH_CLIENT_ID }}
-      GH_CLIENT_SECRET: ${{ secrets.GH_CLIENT_SECRET }}
-      GH_CALLBACK_URL: ${{ secrets.GH_CALLBACK_URL }}
-      DISCORD_CLIENT_ID: ${{ secrets.DISCORD_CLIENT_ID }}
-      DISCORD_CLIENT_SECRET: ${{ secrets.DISCORD_CLIENT_SECRET }}
-      DISCORD_CALLBACK_URL: ${{ secrets.DISCORD_CALLBACK_URL }}
-      SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
-      SMTP_HOST: ${{ secrets.SMTP_HOST }}
-      SMTP_PORT: ${{ secrets.SMTP_PORT }}
-      SMTP_USER: ${{ secrets.SMTP_USER }}
-      SMTP_PASS: ${{ secrets.SMTP_PASS }}
-      SMTP_FROM: ${{ secrets.SMTP_FROM }}
-      DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-      SLACK_CLIENT_ID: ${{ secrets.SLACK_CLIENT_ID }}
-      SLACK_CLIENT_SECRET: ${{ secrets.SLACK_CLIENT_SECRET }}
-      SLACK_CALLBACK_URL: ${{ secrets.SLACK_CALLBACK_URL }}
-      GF_ADMIN_USER: ${{ secrets.GF_ADMIN_USER }}
-      GF_ADMIN_PASSWORD: ${{ secrets.GF_ADMIN_PASSWORD }}
-      MONITORING_VM_IP: ${{ secrets.VIET_VM_IP }}
-
-  deploy-remaining:
-    needs: [changes, build-app-image, build-frontend-image, build-nginx, deploy-canary]
-    if: >-
-      always() && github.ref == 'refs/heads/main' && github.event_name == 'push' &&
-      (needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true' || needs.changes.outputs.nginx == 'true') &&
-      needs.build-app-image.result != 'failure' && needs.build-app-image.result != 'cancelled' &&
-      needs.build-frontend-image.result != 'failure' && needs.build-frontend-image.result != 'cancelled' &&
-      needs.build-nginx.result != 'failure' && needs.build-nginx.result != 'cancelled' &&
-      (needs.changes.outputs.backend != 'true' || needs.deploy-canary.result == 'success')
-    uses: ./.github/workflows/utilities.yml
-    with:
-      run_health_check: true
-      deploy_monitoring: true
       deploy_app: ${{ needs.changes.outputs.backend == 'true' }}
       deploy_nginx: ${{ needs.changes.outputs.frontend == 'true' || needs.changes.outputs.nginx == 'true' }}
       has_nginx: true
@@ -413,6 +365,4 @@ jobs:
       SLACK_CLIENT_ID: ${{ secrets.SLACK_CLIENT_ID }}
       SLACK_CLIENT_SECRET: ${{ secrets.SLACK_CLIENT_SECRET }}
       SLACK_CALLBACK_URL: ${{ secrets.SLACK_CALLBACK_URL }}
-      GF_ADMIN_USER: ${{ secrets.GF_ADMIN_USER }}
-      GF_ADMIN_PASSWORD: ${{ secrets.GF_ADMIN_PASSWORD }}
       MONITORING_VM_IP: ${{ secrets.VIET_VM_IP }}
