@@ -7,10 +7,6 @@ on:
         required: false
         type: boolean
         default: false
-      deploy_monitoring:
-        required: false
-        type: boolean
-        default: false
       image_prefix:
         required: false
         type: string
@@ -79,10 +75,6 @@ on:
         required: false
       SLACK_CALLBACK_URL:
         required: false
-      GF_ADMIN_USER:
-        required: true
-      GF_ADMIN_PASSWORD:
-        required: true
       MONITORING_VM_IP:
         required: true
 
@@ -298,63 +290,6 @@ jobs:
 
             echo "Firewall rules applied:"
             sudo iptables -L DOCKER-USER -n -v --line-numbers
-
-      - name: Checkout repository
-        if: ${{ inputs.deploy_monitoring }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
-
-      - name: Copy monitoring config to VM
-        if: ${{ inputs.deploy_monitoring }}
-        uses: appleboy/scp-action@ff85246acaad7bdce478db94a363cd2bf7c90345 # v1.0.0
-        with:
-          host: ${{ secrets.VM_IP }}
-          username: ubuntu
-          key: ${{ secrets.VM_KEY }}
-          source: monitoring/
-          target: /home/ubuntu
-
-      - name: Deploy monitoring stack
-        if: ${{ inputs.deploy_monitoring }}
-        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
-        with:
-          host: ${{ secrets.VM_IP }}
-          username: ubuntu
-          key: ${{ secrets.VM_KEY }}
-          command_timeout: 25m
-          script: |
-            docker volume create grafana-data || true
-
-            # Prometheus config + Grafana provisioning files delivered via SCP — no inline generation needed
-
-            # Stop and remove existing monitoring containers
-            docker stop prometheus grafana || true
-            docker rm prometheus grafana || true
-
-            # Run Prometheus Container
-            docker run -d \
-              --name prometheus \
-              --restart always \
-              --network watchemgo-net \
-              -p 9091:9090 \
-              -v /home/ubuntu/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro \
-              prom/prometheus:latest
-
-            # Run Grafana Container
-            docker run -d \
-              --name grafana \
-              --restart always \
-              --network watchemgo-net \
-              -p 3000:3000 \
-              -e "GF_SECURITY_ADMIN_USER=${{ secrets.GF_ADMIN_USER }}" \
-              -e "GF_SECURITY_ADMIN_PASSWORD=${{ secrets.GF_ADMIN_PASSWORD }}" \
-              -v grafana-data:/var/lib/grafana \
-              -v /home/ubuntu/monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro \
-              -v /home/ubuntu/monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro \
-              -v /home/ubuntu/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro \
-              grafana/grafana:latest
-
-            echo "Monitoring stack deployed"
-            docker ps
 
       - name: Smoke tests
         id: smoke

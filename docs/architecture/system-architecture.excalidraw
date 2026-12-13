@@ -2740,11 +2740,11 @@
       "locked": false,
       "fontSize": 20,
       "fontFamily": 2,
-      "text": "staging → canary → production",
+      "text": "staging → production",
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "staging → canary → production",
+      "originalText": "staging → production",
       "autoResize": false,
       "lineHeight": 1.25
     },
