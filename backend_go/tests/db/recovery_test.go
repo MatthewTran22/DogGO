@@ -288,7 +288,7 @@ func TestRecoveryGateBlocksBeforeAPI(t *testing.T) {
 	require.Empty(t, stale, "workers must wait for API recovery")
 	_, err = q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{MonitorID: m.ID, AlertType: "down"})
 	require.NoError(t, err)
-	alerts, err := q.DequeueAlerts(ctx, 100)
+	alerts, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 100})
 	require.NoError(t, err)
 	require.Empty(t, alerts, "queued notifications must wait too")
 }
@@ -478,7 +478,7 @@ func TestRecoveryBootIdentityAndOwnership(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, pool.QueryRow(ctx, "SELECT monitoring_is_ready()").Scan(&ready))
 	require.False(t, ready)
-	jobs, err := q.DequeueAlerts(ctx, 100)
+	jobs, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 100})
 	require.NoError(t, err)
 	require.Empty(t, jobs)
 	require.NoError(t, m.Checkpoint(ctx))
