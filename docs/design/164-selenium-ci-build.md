@@ -13,16 +13,16 @@ Keep the UI terminology changes in #165 separate.
 
 ## Progress
 
-- [ ] Reproduce the stale sort selector against an isolated mock stack.
-- [ ] Fix the selector and verify all eight browser tests pass in order.
-- [ ] Add the PR-only job using the existing frontend change filter.
-- [ ] Set up Node, pnpm, Chrome and the temporary mock environment.
-- [ ] Build the frontend first, start Compose and wait for readiness.
-- [ ] Run Selenium headlessly and propagate its exit status.
-- [ ] Capture failure logs and clean up on both success and failure.
-- [ ] Validate the workflow syntax and check the trigger matrix below.
-- [ ] Demonstrate a label regression fails, then restore it and verify a pass.
-- [ ] Report local results and identify any checks awaiting a hosted PR run.
+- [x] Reproduce the stale sort selector against an isolated mock stack.
+- [x] Fix the selector and verify all eight browser tests pass in order.
+- [x] Add the PR-only job using the existing frontend change filter.
+- [x] Set up Node, pnpm, Chrome and the temporary mock environment.
+- [x] Build the frontend first, start Compose and wait for readiness.
+- [x] Run Selenium headlessly and propagate its exit status.
+- [x] Capture failure logs and clean up on both success and failure.
+- [x] Validate the workflow syntax and check the trigger matrix below.
+- [x] Demonstrate a label regression fails, then restore it and verify a pass.
+- [x] Report local results and identify any checks awaiting a hosted PR run.
 
 ## 1. Establish a passing baseline
 
@@ -94,3 +94,17 @@ confirm all eight tests pass. Check logs and teardown on both paths.
 Report the files changed, test counts, failure evidence and cleanup results.
 Distinguish local checks from actual GitHub Actions runs. Leave hosted checks
 unverified until PR results are available.
+
+## Local results
+
+- The original headless Chrome run passed 7 of 8 tests. The expired-session
+  test timed out looking for `Sort services`. With `Sort monitors`, all 8 passed.
+- Renaming `Add monitor` in the disposable bundle made the create-monitor test
+  time out and the suite exit 1. After restoring the label and rebuilding, all
+  8 passed. The failure diagnostics captured Compose status and logs. Teardown
+  removed the test containers, networks, and PostgreSQL volume on both paths.
+- Actionlint and all 24 local trigger checks passed. Frontend lint and all 554
+  unit tests passed with the tests run in UTC. The default local timezone
+  produced one timestamp assertion failure. The Go race suite passed with
+  87.3% statement coverage against a separate disposable database.
+- GitHub Actions verification on a hosted pull request is pending.
