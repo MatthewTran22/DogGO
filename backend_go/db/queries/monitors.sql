@@ -192,7 +192,7 @@ WITH marked AS (
     FROM (
         SELECT id FROM monitors
         WHERE status = 'active'
-          AND monitoring_is_ready()
+          AND (SELECT monitoring_is_ready())
           AND monitor_deadline(trigger_at, monitoring_gap_ended_at) <= now()
         FOR UPDATE SKIP LOCKED
         LIMIT @batch_size
