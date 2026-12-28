@@ -6,11 +6,11 @@ Leave Git operations and deployment to the user.
 
 ## Progress
 
-- [ ] Capture baseline headers for a real JS bundle and the poster.
-- [ ] Restore inherited headers on hashed assets in both configs (#156).
-- [ ] Cache root-level public media for seven days in both configs (#155).
-- [ ] Validate both configs and run the Go configuration tests.
-- [ ] Check the response matrix below and report results or blockers.
+- [x] Capture baseline headers for a real JS bundle and the poster.
+- [x] Restore inherited headers on hashed assets in both configs (#156).
+- [x] Cache root-level public media for seven days in both configs (#155).
+- [x] Validate both configs and run the Go configuration tests.
+- [x] Check the response matrix below and report results or blockers.
 
 ## #156 · Restore security headers
 
@@ -86,3 +86,13 @@ both configs with real filenames from the built bundle. Read multiple
 Confirm JS, CSS, media and static 404 responses carry CSP, nosniff,
 X-Frame-Options and Referrer-Policy. Expect HSTS only over production HTTPS.
 Report which environments were exercised and any checks left unverified.
+
+### Results
+
+- The baseline JS bundle had one-year immutable caching and lacked the browser
+  security headers. The baseline poster had no explicit cache policy.
+- `openresty -t` passed for both configs. The response matrix passed 21 cases
+  for local HTTP and 22 for production HTTPS, including the HTTP redirect.
+  Tests used the repository OpenResty image, built frontend files, and temporary
+  TLS certificates. The API cases verified proxy routing against a stub upstream.
+- `go test ./tests/config -count=1` passed.
