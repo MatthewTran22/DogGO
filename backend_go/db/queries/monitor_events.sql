@@ -70,7 +70,7 @@ transitions AS (
     JOIN m ON m.id = e.monitor_id
     WHERE e.event_type IN ('down', 'recovery')
 ),
-down_periods AS (
+down_periods AS MATERIALIZED (
     SELECT occurred_at AS started_at, COALESCE(next_at, now()) AS ended_at
     FROM transitions
     WHERE event_type = 'down'
