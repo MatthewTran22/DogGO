@@ -63,7 +63,7 @@ func processingDownAlert(t *testing.T, q *sqlc.Queries, email, monitorName strin
 	m := createTestMonitor(t, q, user.ID, monitorName)
 	alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{MonitorID: m.ID, AlertType: sqlc.AlertTypeDown})
 	require.NoError(t, err)
-	dequeued, err := q.DequeueAlerts(ctx, 1)
+	dequeued, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 1})
 	require.NoError(t, err)
 	require.Len(t, dequeued, 1)
 	return m, alert
@@ -1048,7 +1048,7 @@ func TestDequeueAlerts(t *testing.T) {
 	}
 
 	t.Run("batch dequeue", func(t *testing.T) {
-		dequeued, err := q.DequeueAlerts(ctx, 2)
+		dequeued, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 2})
 		require.NoError(t, err)
 		assert.Len(t, dequeued, 2)
 		for _, a := range dequeued {
@@ -1056,7 +1056,7 @@ func TestDequeueAlerts(t *testing.T) {
 		}
 
 		// Dequeue remaining.
-		remaining, err := q.DequeueAlerts(ctx, 10)
+		remaining, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 10})
 		require.NoError(t, err)
 		assert.Len(t, remaining, 1)
 	})
@@ -1078,12 +1078,68 @@ func TestDequeueAlerts(t *testing.T) {
 		require.NoError(t, err)
 
 		// Dequeue from a separate connection — the locked alert should be skipped.
-		dequeued, err := q.DequeueAlerts(ctx, 10)
+		dequeued, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 10})
 		require.NoError(t, err)
 		for _, a := range dequeued {
 			assert.NotEqual(t, alert.ID, a.ID, "locked alert should be skipped by SKIP LOCKED")
 		}
 	})
+}
+
+func TestDequeueAlerts_ExcludesRetriesForOneTick(t *testing.T) {
+	q, pool := testSetup(t)
+	ctx := context.Background()
+	m, stuck := processingDownAlert(t, q, "tick-retries@example.com", "tick-retries")
+	enqueue := func() sqlc.AlertQueue {
+		alert, err := q.EnqueueAlert(ctx, sqlc.EnqueueAlertParams{MonitorID: m.ID, AlertType: sqlc.AlertTypeDown})
+		require.NoError(t, err)
+		return alert
+	}
+	old := enqueue()
+	later := enqueue()
+	_, err := pool.Exec(ctx, "UPDATE alert_queue SET processed_at = now() - interval '10 minutes' WHERE id = $1", stuck.ID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, "UPDATE alert_queue SET created_at = now() - interval '1 minute' WHERE id = $1", old.ID)
+	require.NoError(t, err)
+
+	recovered, err := q.ClaimStaleProcessing(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, recovered, 1)
+	require.Equal(t, stuck.ID, recovered[0].ID)
+	retry := func(id uuid.UUID) {
+		rows, err := q.RetryAlert(ctx, sqlc.RetryAlertParams{
+			ID:                id,
+			ChannelsCompleted: "email",
+			ChannelResults:    sqlc.ChannelResults{"email": "sent", "discord": "transient", "slack": "permanent"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), rows)
+	}
+	retry(stuck.ID)
+
+	first, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 1, ExcludedIds: []uuid.UUID{stuck.ID}})
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	require.Equal(t, old.ID, first[0].ID)
+	retry(old.ID)
+
+	excluded := []uuid.UUID{stuck.ID, old.ID}
+	next, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 1, ExcludedIds: excluded})
+	require.NoError(t, err)
+	require.Len(t, next, 1)
+	require.Equal(t, later.ID, next[0].ID)
+	assert.Equal(t, 2, countRows(t, pool, "SELECT count(*) FROM alert_queue WHERE status = 'pending' AND processed_at IS NULL"))
+
+	fresh, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 10, ExcludedIds: []uuid.UUID{}})
+	require.NoError(t, err)
+	require.Len(t, fresh, 2)
+	assert.ElementsMatch(t, excluded, []uuid.UUID{fresh[0].ID, fresh[1].ID})
+	for _, alert := range fresh {
+		assert.Equal(t, "processing", alert.Status)
+		assert.Equal(t, int32(1), alert.RetryCount)
+		assert.Equal(t, "email", alert.ChannelsCompleted)
+		assert.Equal(t, sqlc.ChannelResults{"email": "sent", "discord": "transient", "slack": "permanent"}, alert.ChannelResults)
+	}
 }
 
 func TestCompleteAlert(t *testing.T) {
@@ -1100,7 +1156,7 @@ func TestCompleteAlert(t *testing.T) {
 	require.NoError(t, err)
 
 	// Dequeue to move to processing.
-	dequeued, err := q.DequeueAlerts(ctx, 1)
+	dequeued, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 1})
 	require.NoError(t, err)
 	require.Len(t, dequeued, 1)
 	assert.Equal(t, alert.ID, dequeued[0].ID)
@@ -1207,7 +1263,7 @@ func TestRetryAlert(t *testing.T) {
 	assert.False(t, processedAt.Valid, "processed_at is cleared")
 
 	// The next dequeue returns the stored outcomes.
-	dequeued, err := q.DequeueAlerts(ctx, 1)
+	dequeued, err := q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 1})
 	require.NoError(t, err)
 	require.Len(t, dequeued, 1)
 	assert.Equal(t, sqlc.ChannelResults{"email": "sent", "discord": "transient"}, dequeued[0].ChannelResults)
@@ -1962,7 +2018,7 @@ func TestCompleteAlert_PreservesServiceFields(t *testing.T) {
 		ServiceStatus:  pgtype.Text{String: "error", Valid: true},
 	})
 	require.NoError(t, err)
-	_, err = q.DequeueAlerts(ctx, 1)
+	_, err = q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 1})
 	require.NoError(t, err)
 
 	n, err := q.CompleteAlert(ctx, sqlc.CompleteAlertParams{ID: alert.ID})
@@ -1993,7 +2049,7 @@ func TestFailAlertFinal_PreservesServiceFields(t *testing.T) {
 		ServiceStatus:  pgtype.Text{String: "warning", Valid: true},
 	})
 	require.NoError(t, err)
-	_, err = q.DequeueAlerts(ctx, 1)
+	_, err = q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 1})
 	require.NoError(t, err)
 
 	n, err := q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{

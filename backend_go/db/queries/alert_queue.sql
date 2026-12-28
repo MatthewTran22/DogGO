@@ -13,6 +13,7 @@ SET status = 'processing',
 WHERE id IN (
     SELECT id FROM alert_queue
     WHERE status = 'pending' AND monitoring_is_ready()
+      AND id <> ALL(COALESCE(sqlc.arg(excluded_ids)::uuid[], '{}'::uuid[]))
     ORDER BY created_at ASC
     LIMIT @batch_size
     FOR UPDATE SKIP LOCKED

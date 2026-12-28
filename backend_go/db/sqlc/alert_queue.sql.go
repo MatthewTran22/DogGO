@@ -106,15 +106,21 @@ SET status = 'processing',
 WHERE id IN (
     SELECT id FROM alert_queue
     WHERE status = 'pending' AND monitoring_is_ready()
+      AND id <> ALL(COALESCE($1::uuid[], '{}'::uuid[]))
     ORDER BY created_at ASC
-    LIMIT $1
+    LIMIT $2
     FOR UPDATE SKIP LOCKED
 )
 RETURNING id, monitor_id, alert_type, status, retry_count, max_retries, error_detail, created_at, processed_at, channels_completed, service_message, service_status, channel_results
 `
 
-func (q *Queries) DequeueAlerts(ctx context.Context, batchSize int32) ([]AlertQueue, error) {
-	rows, err := q.db.Query(ctx, dequeueAlerts, batchSize)
+type DequeueAlertsParams struct {
+	ExcludedIds []uuid.UUID `json:"excluded_ids"`
+	BatchSize   int32       `json:"batch_size"`
+}
+
+func (q *Queries) DequeueAlerts(ctx context.Context, arg DequeueAlertsParams) ([]AlertQueue, error) {
+	rows, err := q.db.Query(ctx, dequeueAlerts, arg.ExcludedIds, arg.BatchSize)
 	if err != nil {
 		return nil, err
 	}

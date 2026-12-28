@@ -3,8 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,10 +33,11 @@ type mockAlertQuerier struct {
 	completeAlertFn           func(ctx context.Context, arg sqlc.CompleteAlertParams) (int64, error)
 	retryAlertFn              func(ctx context.Context, arg sqlc.RetryAlertParams) (int64, error)
 	failAlertFinalFn          func(ctx context.Context, arg sqlc.FailAlertFinalParams) (int64, error)
-	dequeueAlertsFn           func(ctx context.Context, batchSize int32) ([]sqlc.AlertQueue, error)
+	dequeueAlertsFn           func(ctx context.Context, arg sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error)
 	claimStaleProcessingFn    func(ctx context.Context, batchSize int32) ([]sqlc.AlertQueue, error)
 
 	// Call tracking
+	mu                  sync.Mutex
 	completeAlertCalls  []sqlc.CompleteAlertParams
 	retryAlertCalls     []sqlc.RetryAlertParams
 	failAlertFinalCalls []sqlc.FailAlertFinalParams
@@ -49,7 +55,7 @@ func newMockAlertQuerier() *mockAlertQuerier {
 		completeAlertFn:        func(context.Context, sqlc.CompleteAlertParams) (int64, error) { return 1, nil },
 		retryAlertFn:           func(context.Context, sqlc.RetryAlertParams) (int64, error) { return 1, nil },
 		failAlertFinalFn:       func(context.Context, sqlc.FailAlertFinalParams) (int64, error) { return 1, nil },
-		dequeueAlertsFn:        func(context.Context, int32) ([]sqlc.AlertQueue, error) { return nil, nil },
+		dequeueAlertsFn:        func(context.Context, sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error) { return nil, nil },
 		claimStaleProcessingFn: func(context.Context, int32) ([]sqlc.AlertQueue, error) { return nil, nil },
 	}
 }
@@ -59,22 +65,28 @@ func (m *mockAlertQuerier) GetUserNotificationInfo(ctx context.Context, id uuid.
 }
 
 func (m *mockAlertQuerier) CompleteAlert(ctx context.Context, arg sqlc.CompleteAlertParams) (int64, error) {
+	m.mu.Lock()
 	m.completeAlertCalls = append(m.completeAlertCalls, arg)
+	m.mu.Unlock()
 	return m.completeAlertFn(ctx, arg)
 }
 
 func (m *mockAlertQuerier) RetryAlert(ctx context.Context, arg sqlc.RetryAlertParams) (int64, error) {
+	m.mu.Lock()
 	m.retryAlertCalls = append(m.retryAlertCalls, arg)
+	m.mu.Unlock()
 	return m.retryAlertFn(ctx, arg)
 }
 
 func (m *mockAlertQuerier) FailAlertFinal(ctx context.Context, arg sqlc.FailAlertFinalParams) (int64, error) {
+	m.mu.Lock()
 	m.failAlertFinalCalls = append(m.failAlertFinalCalls, arg)
+	m.mu.Unlock()
 	return m.failAlertFinalFn(ctx, arg)
 }
 
-func (m *mockAlertQuerier) DequeueAlerts(ctx context.Context, batchSize int32) ([]sqlc.AlertQueue, error) {
-	return m.dequeueAlertsFn(ctx, batchSize)
+func (m *mockAlertQuerier) DequeueAlerts(ctx context.Context, arg sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error) {
+	return m.dequeueAlertsFn(ctx, arg)
 }
 
 func (m *mockAlertQuerier) ClaimStaleProcessing(ctx context.Context, batchSize int32) ([]sqlc.AlertQueue, error) {
@@ -95,6 +107,7 @@ type sendFunc func(ctx context.Context, ac notify.AlertContext, skip map[string]
 // mockNotifier records each dispatch by alert type. sendFn overrides the
 // result for a type; unset types report "email" as sent.
 type mockNotifier struct {
+	mu     sync.Mutex
 	sendFn map[string]sendFunc
 	calls  map[string]int
 
@@ -109,9 +122,11 @@ func newMockNotifier() *mockNotifier {
 }
 
 func (m *mockNotifier) Send(ctx context.Context, kind string, ac notify.AlertContext, skip map[string]bool) (map[string]notify.Result, error) {
+	m.mu.Lock()
 	m.calls[kind]++
 	m.lastContext = ac
 	m.lastSkip = skip
+	m.mu.Unlock()
 	if fn := m.sendFn[kind]; fn != nil {
 		return fn(ctx, ac, skip)
 	}
@@ -461,9 +476,380 @@ func TestRetriesLeft(t *testing.T) {
 // Tests: processAlerts
 // ---------------------------------------------------------------------------
 
+// backlog holds independent alerts and records the size of each claim.
+type backlog struct {
+	mu      sync.Mutex
+	pending []sqlc.AlertQueue
+	batches []int
+}
+
+func newBacklog(count int) *backlog {
+	q := &backlog{}
+	for range count {
+		q.pending = append(q.pending, makeAlert(sqlc.AlertTypeDown, 0, 3))
+	}
+	return q
+}
+
+func (q *backlog) dequeue(_ context.Context, arg sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var batch, remaining []sqlc.AlertQueue
+	for _, alert := range q.pending {
+		if len(batch) < int(arg.BatchSize) && !slices.Contains(arg.ExcludedIds, alert.ID) {
+			batch = append(batch, alert)
+		} else {
+			remaining = append(remaining, alert)
+		}
+	}
+	q.pending = remaining
+	q.batches = append(q.batches, len(batch))
+	return batch, nil
+}
+
+func TestProcessAlerts_DrainsBacklog(t *testing.T) {
+	for _, tc := range []struct {
+		count   int
+		batches []int
+	}{
+		{0, []int{0}},
+		{3, []int{3}},
+		{10, []int{10, 0}},
+		{25, []int{10, 10, 5}},
+	} {
+		t.Run(fmt.Sprint(tc.count), func(t *testing.T) {
+			queue := newBacklog(tc.count)
+			wantAttempts := make(map[uuid.UUID]int)
+			for _, alert := range queue.pending {
+				wantAttempts[alert.ID] = 1
+			}
+			q := newMockAlertQuerier()
+			q.dequeueAlertsFn = queue.dequeue
+			staleClaims := 0
+			q.claimStaleProcessingFn = func(context.Context, int32) ([]sqlc.AlertQueue, error) {
+				staleClaims++
+				return nil, nil
+			}
+
+			processAlerts(context.Background(), q, newMockNotifier(), 10)
+
+			attempts := make(map[uuid.UUID]int)
+			for _, call := range q.completeAlertCalls {
+				attempts[call.ID]++
+			}
+			assert.Empty(t, queue.pending, "%d alerts still pending", len(queue.pending))
+			assert.Equal(t, tc.batches, queue.batches)
+			assert.Equal(t, wantAttempts, attempts)
+			assert.Equal(t, 1, staleClaims)
+		})
+	}
+}
+
+func TestProcessAlerts_RetriesOnFreshTick(t *testing.T) {
+	queue := newBacklog(11)
+	old := queue.pending[0]
+	stuck := makeAlert(sqlc.AlertTypeRecovery, 0, 3)
+	q := newMockAlertQuerier()
+	q.dequeueAlertsFn = queue.dequeue
+	q.claimStaleProcessingFn = func(context.Context, int32) ([]sqlc.AlertQueue, error) {
+		claimed := []sqlc.AlertQueue{stuck}
+		q.claimStaleProcessingFn = func(context.Context, int32) ([]sqlc.AlertQueue, error) { return nil, nil }
+		return claimed, nil
+	}
+	q.retryAlertFn = func(_ context.Context, arg sqlc.RetryAlertParams) (int64, error) {
+		alert := old
+		if arg.ID == stuck.ID {
+			alert = stuck
+		}
+		alert.RetryCount++
+		alert.ChannelResults = arg.ChannelResults
+		queue.mu.Lock()
+		queue.pending = append([]sqlc.AlertQueue{alert}, queue.pending...)
+		queue.mu.Unlock()
+		return 1, nil
+	}
+	q.getUserNotificationInfoFn = func(_ context.Context, id uuid.UUID) (sqlc.GetUserNotificationInfoRow, error) {
+		return sqlc.GetUserNotificationInfoRow{MonitorName: id.String()}, nil
+	}
+	n := newMockNotifier()
+	var oldAttempts atomic.Int32
+	n.sendFn[sqlc.AlertTypeDown] = func(_ context.Context, ac notify.AlertContext, _ map[string]bool) (map[string]notify.Result, error) {
+		if ac.MonitorName == old.MonitorID.String() && oldAttempts.Add(1) == 1 {
+			return map[string]notify.Result{"email": fail(transient, "try again")}, nil
+		}
+		return map[string]notify.Result{"email": ok()}, nil
+	}
+
+	processAlerts(context.Background(), q, n, 10)
+
+	assert.Equal(t, []int{10, 1}, queue.batches)
+	require.Len(t, q.retryAlertCalls, 2)
+	assert.Equal(t, stuck.ID, q.retryAlertCalls[0].ID)
+	assert.Equal(t, old.ID, q.retryAlertCalls[1].ID)
+	assert.Equal(t, int32(1), oldAttempts.Load())
+	assert.Zero(t, n.calls[sqlc.AlertTypeRecovery])
+	assert.Len(t, q.completeAlertCalls, 10)
+	require.Len(t, queue.pending, 2)
+
+	processAlerts(context.Background(), q, n, 10)
+
+	assert.Equal(t, []int{10, 1, 2}, queue.batches)
+	assert.Equal(t, int32(2), oldAttempts.Load())
+	assert.Equal(t, 1, n.calls[sqlc.AlertTypeRecovery])
+	assert.Len(t, q.completeAlertCalls, 12)
+	assert.Empty(t, queue.pending)
+}
+
+// BenchmarkAlertBacklog measures processing time for 25 independent alerts.
+// Ticks are invoked back-to-back, so ns/op excludes simulated polling waits.
+func BenchmarkAlertBacklog(b *testing.B) {
+	const alertCount = 25
+	var totalBatches, totalCompleted, totalTicks int
+	var peak atomic.Int32
+	for range b.N {
+		q := newMockAlertQuerier()
+		queue := newBacklog(alertCount)
+		q.dequeueAlertsFn = queue.dequeue
+		n := newMockNotifier()
+		var active atomic.Int32
+		n.sendFn[sqlc.AlertTypeDown] = func(context.Context, notify.AlertContext, map[string]bool) (map[string]notify.Result, error) {
+			now := active.Add(1)
+			for previous := peak.Load(); now > previous && !peak.CompareAndSwap(previous, now); previous = peak.Load() {
+			}
+			time.Sleep(5 * time.Millisecond)
+			active.Add(-1)
+			return map[string]notify.Result{"email": ok()}, nil
+		}
+		for len(queue.pending) != 0 {
+			processAlerts(context.Background(), q, n, 10)
+			totalTicks++
+		}
+		if len(q.completeAlertCalls) != alertCount {
+			b.Fatalf("completed %d alerts, want %d", len(q.completeAlertCalls), alertCount)
+		}
+		totalCompleted += len(q.completeAlertCalls)
+		totalBatches += len(queue.batches)
+	}
+	b.ReportMetric(float64(totalBatches)/float64(b.N), "batches/op")
+	b.ReportMetric(float64(totalCompleted)/float64(b.N), "completed/op")
+	b.ReportMetric(float64(peak.Load()), "peak-sends")
+	b.ReportMetric(float64(totalTicks)/float64(b.N), "ticks/op")
+}
+
+func TestProcessAlerts_LimitsConcurrentSends(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := newBacklog(6)
+		q := newMockAlertQuerier()
+		q.dequeueAlertsFn = queue.dequeue
+		n := newMockNotifier()
+		started := make(chan struct{}, 6)
+		release := make(chan struct{}, 6)
+		defer close(release)
+		n.sendFn[sqlc.AlertTypeDown] = func(ctx context.Context, _ notify.AlertContext, _ map[string]bool) (map[string]notify.Result, error) {
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				t.Error("fake send timed out waiting for release")
+			}
+			return map[string]notify.Result{"email": ok()}, nil
+		}
+		done := make(chan struct{})
+		go func() {
+			processAlerts(context.Background(), q, n, 10)
+			close(done)
+		}()
+
+		synctest.Wait()
+		require.Len(t, started, 5, "five independent sends start while all slots are held")
+		release <- struct{}{}
+		synctest.Wait()
+		require.Len(t, started, 6, "the sixth send starts when a slot opens")
+		for range 5 {
+			release <- struct{}{}
+		}
+		synctest.Wait()
+		require.Len(t, q.completeAlertCalls, 6)
+		select {
+		case <-done:
+		default:
+			t.Fatal("worker did not finish after all sends were released")
+		}
+	})
+}
+
+func TestProcessAlerts_OrdersAlertsWithinMonitor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		down := makeAlert(sqlc.AlertTypeDown, 0, 3)
+		down.CreatedAt = time.Now()
+		recovery := makeAlert(sqlc.AlertTypeRecovery, 0, 3)
+		recovery.MonitorID = down.MonitorID
+		recovery.CreatedAt = down.CreatedAt.Add(time.Second)
+		recovery.ID = uuid.UUID{1}
+		custom := makeAlert(sqlc.AlertTypeCustom, 0, 3)
+		custom.MonitorID = down.MonitorID
+		custom.CreatedAt = recovery.CreatedAt
+		custom.ID = uuid.UUID{2}
+		other := makeAlert(sqlc.AlertTypeMonitoringGap, 0, 3)
+		queue := &backlog{pending: []sqlc.AlertQueue{custom, other, recovery, down}}
+		q := newMockAlertQuerier()
+		q.dequeueAlertsFn = queue.dequeue
+		n := newMockNotifier()
+		started := make(chan string, 4)
+		releaseDown := make(chan struct{}, 1)
+		releaseOther := make(chan struct{}, 1)
+		defer close(releaseDown)
+		defer close(releaseOther)
+		for _, alert := range []sqlc.AlertQueue{down, recovery, custom, other} {
+			n.sendFn[alert.AlertType] = func(ctx context.Context, _ notify.AlertContext, _ map[string]bool) (map[string]notify.Result, error) {
+				started <- alert.AlertType
+				switch alert.ID {
+				case down.ID:
+					select {
+					case <-releaseDown:
+					case <-ctx.Done():
+						t.Error("down send timed out waiting for release")
+					}
+					return map[string]notify.Result{"email": fail(transient, "try again")}, nil
+				case other.ID:
+					select {
+					case <-releaseOther:
+					case <-ctx.Done():
+						t.Error("independent send timed out waiting for release")
+					}
+					assert.NoError(t, ctx.Err(), "failure in another monitor did not cancel this send")
+				}
+				return map[string]notify.Result{"email": ok()}, nil
+			}
+		}
+		done := make(chan struct{})
+		go func() {
+			processAlerts(context.Background(), q, n, 10)
+			close(done)
+		}()
+
+		synctest.Wait()
+		require.Len(t, started, 2)
+		assert.ElementsMatch(t, []string{down.AlertType, other.AlertType}, []string{<-started, <-started})
+		releaseDown <- struct{}{}
+		synctest.Wait()
+		require.Len(t, started, 2)
+		assert.Equal(t, recovery.AlertType, <-started)
+		assert.Equal(t, custom.AlertType, <-started)
+		releaseOther <- struct{}{}
+		synctest.Wait()
+		require.Len(t, q.retryAlertCalls, 1)
+		assert.Equal(t, down.ID, q.retryAlertCalls[0].ID)
+		require.Len(t, q.completeAlertCalls, 3)
+		assert.Equal(t, other.ID, q.completeAlertCalls[2].ID)
+		select {
+		case <-done:
+		default:
+			t.Fatal("worker did not finish after both monitor groups were released")
+		}
+	})
+}
+
+func TestProcessAlerts_StopsAfterSecondDequeueError(t *testing.T) {
+	queue := newBacklog(25)
+	q := newMockAlertQuerier()
+	claims := 0
+	q.dequeueAlertsFn = func(ctx context.Context, arg sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error) {
+		claims++
+		if claims > 1 {
+			return nil, errors.New("dequeue failed")
+		}
+		return queue.dequeue(ctx, arg)
+	}
+
+	processAlerts(context.Background(), q, newMockNotifier(), 10)
+
+	assert.Equal(t, 2, claims)
+	assert.Len(t, q.completeAlertCalls, 10)
+	assert.Len(t, queue.pending, 15)
+}
+
+func TestProcessAlerts_CancellationStopsNewClaims(t *testing.T) {
+	queue := newBacklog(25)
+	q := newMockAlertQuerier()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q.dequeueAlertsFn = func(ctx context.Context, arg sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error) {
+		batch, err := queue.dequeue(ctx, arg)
+		cancel()
+		return batch, err
+	}
+
+	processAlerts(ctx, q, newMockNotifier(), 10)
+
+	assert.Equal(t, []int{10}, queue.batches)
+	assert.Len(t, q.completeAlertCalls, 10, "the already claimed batch is processed")
+	assert.Len(t, queue.pending, 15)
+}
+
+func TestProcessAlerts_AdmissionBudgetDoesNotCancelDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := newBacklog(25)
+		q := newMockAlertQuerier()
+		q.dequeueAlertsFn = queue.dequeue
+		n := newMockNotifier()
+		started := make(chan struct{}, 10)
+		release := make(chan struct{})
+		n.sendFn[sqlc.AlertTypeDown] = func(ctx context.Context, _ notify.AlertContext, _ map[string]bool) (map[string]notify.Result, error) {
+			started <- struct{}{}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			assert.NoError(t, ctx.Err(), "the admission deadline does not cancel delivery")
+			return map[string]notify.Result{"email": ok()}, nil
+		}
+		done := make(chan struct{})
+		go func() {
+			processAlerts(context.Background(), q, n, 10)
+			close(done)
+		}()
+
+		synctest.Wait()
+		assert.NotEmpty(t, started, "delivery is in flight")
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, []int{10}, queue.batches)
+		assert.Empty(t, q.completeAlertCalls, "the claimed batch is still in flight")
+		close(release)
+		synctest.Wait()
+		assert.Equal(t, []int{10}, queue.batches)
+		assert.Len(t, q.completeAlertCalls, 10)
+		select {
+		case <-done:
+		default:
+			t.Fatal("worker did not finish after the batch was released")
+		}
+	})
+}
+
+func TestProcessAlerts_AdmissionBudgetStopsFullQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := newMockAlertQuerier()
+		claims := 0
+		q.dequeueAlertsFn = func(ctx context.Context, arg sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error) {
+			claims++
+			assert.Len(t, arg.ExcludedIds, (claims-1)*10)
+			time.Sleep(2 * time.Second)
+			assert.NoError(t, ctx.Err(), "a claim may finish after the admission deadline")
+			return newBacklog(10).pending, nil
+		}
+
+		processAlerts(context.Background(), q, newMockNotifier(), 10)
+
+		assert.Equal(t, 3, claims, "new claims may start at 0s, 2s and 4s")
+		assert.Len(t, q.completeAlertCalls, 30)
+	})
+}
+
 func TestProcessAlerts_DequeueError(t *testing.T) {
 	q := newMockAlertQuerier()
-	q.dequeueAlertsFn = func(context.Context, int32) ([]sqlc.AlertQueue, error) {
+	q.dequeueAlertsFn = func(context.Context, sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error) {
 		return nil, errors.New("connection refused")
 	}
 	n := newMockNotifier()
@@ -507,7 +893,7 @@ func TestProcessAlerts_StaleClaimError_ContinuesProcessing(t *testing.T) {
 	q.claimStaleProcessingFn = func(context.Context, int32) ([]sqlc.AlertQueue, error) {
 		return nil, errors.New("claim error")
 	}
-	q.dequeueAlertsFn = func(context.Context, int32) ([]sqlc.AlertQueue, error) {
+	q.dequeueAlertsFn = func(context.Context, sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error) {
 		return []sqlc.AlertQueue{makeAlert(sqlc.AlertTypeDown, 0, 3)}, nil
 	}
 	n := newMockNotifier()
@@ -519,7 +905,7 @@ func TestProcessAlerts_StaleClaimError_ContinuesProcessing(t *testing.T) {
 
 func TestProcessAlerts_DispatchesMultipleAlerts(t *testing.T) {
 	q := newMockAlertQuerier()
-	q.dequeueAlertsFn = func(context.Context, int32) ([]sqlc.AlertQueue, error) {
+	q.dequeueAlertsFn = func(context.Context, sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error) {
 		return []sqlc.AlertQueue{makeAlert(sqlc.AlertTypeDown, 0, 3), makeAlert(sqlc.AlertTypeRecovery, 0, 3)}, nil
 	}
 	n := newMockNotifier()

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log"
 	"os"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,7 +30,7 @@ type AlertQuerier interface {
 	CompleteAlert(ctx context.Context, arg sqlc.CompleteAlertParams) (int64, error)
 	RetryAlert(ctx context.Context, arg sqlc.RetryAlertParams) (int64, error)
 	FailAlertFinal(ctx context.Context, arg sqlc.FailAlertFinalParams) (int64, error)
-	DequeueAlerts(ctx context.Context, batchSize int32) ([]sqlc.AlertQueue, error)
+	DequeueAlerts(ctx context.Context, arg sqlc.DequeueAlertsParams) ([]sqlc.AlertQueue, error)
 	ClaimStaleProcessing(ctx context.Context, batchSize int32) ([]sqlc.AlertQueue, error)
 }
 
@@ -108,6 +111,11 @@ func buildNotifier(on map[string]bool) *notify.NotificationService {
 }
 
 func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier, batchSize int32) {
+	// The budget governs admission only. A claim and its delivery use the
+	// parent context, even if the batch runs past the admission deadline.
+	deadline := time.Now().Add(5 * time.Second)
+	var excludedIDs []uuid.UUID
+
 	// Alerts stuck in processing (their worker died mid-attempt) count as a
 	// transient attempt: retried while retries remain, archived otherwise.
 	// The claim uses SKIP LOCKED and is a no-op when nothing is stuck.
@@ -116,6 +124,7 @@ func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier,
 		log.Printf("alertworker: failed to claim stale processing alerts: %v", err)
 	}
 	for _, alert := range stuck {
+		excludedIDs = append(excludedIDs, alert.ID)
 		log.Printf("alertworker: alert %s was stuck in processing", alert.ID)
 		apply(ctx, queries, alert, decide(attempt{
 			prior:       priorOutcomes(alert),
@@ -124,15 +133,59 @@ func processAlerts(ctx context.Context, queries AlertQuerier, notifier Notifier,
 		}))
 	}
 
-	alerts, err := queries.DequeueAlerts(ctx, batchSize)
-	if err != nil {
-		log.Printf("alertworker: failed to dequeue alerts: %v", err)
-		return
+	for ctx.Err() == nil && time.Now().Before(deadline) {
+		alerts, err := queries.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{
+			BatchSize:   batchSize,
+			ExcludedIds: excludedIDs,
+		})
+		if err != nil {
+			log.Printf("alertworker: failed to dequeue alerts: %v", err)
+			return
+		}
+
+		for _, alert := range alerts {
+			excludedIDs = append(excludedIDs, alert.ID)
+		}
+		dispatchBatch(ctx, queries, notifier, alerts)
+		if len(alerts) < int(batchSize) {
+			return
+		}
+	}
+}
+
+// dispatchBatch waits for all monitor groups before another batch can be
+// claimed. Each worker delivers one group's alerts in order.
+func dispatchBatch(ctx context.Context, queries AlertQuerier, notifier Notifier, alerts []sqlc.AlertQueue) {
+	const maxConcurrent = 5
+	groups := make(map[uuid.UUID][]sqlc.AlertQueue)
+	for _, alert := range alerts {
+		groups[alert.MonitorID] = append(groups[alert.MonitorID], alert)
 	}
 
-	for _, alert := range alerts {
-		dispatchAlert(ctx, queries, notifier, alert)
+	work := make(chan []sqlc.AlertQueue, len(groups))
+	for _, group := range groups {
+		work <- group
 	}
+	close(work)
+
+	var workers sync.WaitGroup
+	for range min(maxConcurrent, len(groups)) {
+		workers.Go(func() {
+			for group := range work {
+				// UPDATE RETURNING does not guarantee the claim's selection order.
+				slices.SortFunc(group, func(a, b sqlc.AlertQueue) int {
+					if order := a.CreatedAt.Compare(b.CreatedAt); order != 0 {
+						return order
+					}
+					return bytes.Compare(a.ID[:], b.ID[:])
+				})
+				for _, alert := range group {
+					dispatchAlert(ctx, queries, notifier, alert)
+				}
+			}
+		})
+	}
+	workers.Wait()
 }
 
 // alertContext builds the channel-agnostic alert input. NULL text columns map

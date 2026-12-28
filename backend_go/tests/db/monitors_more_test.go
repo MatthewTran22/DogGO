@@ -237,7 +237,7 @@ func TestQueriesPropagateConnectionErrors(t *testing.T) {
 	id := uuid.New()
 
 	checks := map[string]error{}
-	_, checks["DequeueAlerts"] = q.DequeueAlerts(ctx, 1)
+	_, checks["DequeueAlerts"] = q.DequeueAlerts(ctx, sqlc.DequeueAlertsParams{BatchSize: 1})
 	_, checks["CompleteAlert"] = q.CompleteAlert(ctx, sqlc.CompleteAlertParams{ID: id})
 	_, checks["FailAlertFinal"] = q.FailAlertFinal(ctx, sqlc.FailAlertFinalParams{ID: id})
 	_, checks["RetryAlert"] = q.RetryAlert(ctx, sqlc.RetryAlertParams{ID: id})
