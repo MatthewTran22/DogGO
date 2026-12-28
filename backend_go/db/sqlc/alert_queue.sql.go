@@ -17,7 +17,7 @@ UPDATE alert_queue
 SET processed_at = now()
 WHERE id IN (
     SELECT id FROM alert_queue
-    WHERE status = 'processing' AND monitoring_is_ready()
+    WHERE status = 'processing' AND (SELECT monitoring_is_ready())
       AND processed_at < now() - interval '5 minutes'
     ORDER BY created_at ASC
     LIMIT $1
@@ -105,7 +105,7 @@ SET status = 'processing',
     processed_at = now()
 WHERE id IN (
     SELECT id FROM alert_queue
-    WHERE status = 'pending' AND monitoring_is_ready()
+    WHERE status = 'pending' AND (SELECT monitoring_is_ready())
     ORDER BY created_at ASC
     LIMIT $1
     FOR UPDATE SKIP LOCKED
