@@ -156,7 +156,7 @@ describe('DogGO in the browser', () => {
     await openDashboard()
     await driver.manage().deleteAllCookies()
     // Any API call now gets a 401; changing the sort triggers one.
-    const sort = await find(driver, labelled('Sort services'))
+    const sort = await find(driver, labelled('Sort monitors'))
     await sort.findElement(By.css('option[value="name"]')).click()
     await find(driver, buttonNamed('Open local demo'))
     expect(new URL(await driver.getCurrentUrl()).pathname).not.toBe('/dashboard')

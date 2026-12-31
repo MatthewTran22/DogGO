@@ -161,6 +161,73 @@ jobs:
       - name: Test
         run: pnpm test
 
+  e2e:
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Enable pnpm via corepack
+        run: corepack enable && corepack prepare pnpm@10.33.0 --activate
+
+      - name: Verify Chrome is available
+        run: google-chrome --version
+
+      - name: Create mock environment
+        id: mock-env
+        run: |
+          sed -e 's/^# MOCK_MODE=false$/MOCK_MODE=true/' \
+              -e 's/^POSTGRES_PASSWORD=$/POSTGRES_PASSWORD=doggo-e2e-postgres/' \
+              -e 's/^SESSION_SECRET=$/SESSION_SECRET=doggo-e2e-disposable-session-secret/' \
+              .env.example > .env
+
+      - name: Build and start the mock stack
+        run: |
+          docker compose build frontend
+          docker compose up --build -d
+
+      # Install after building so local node_modules stays out of the frontend image.
+      - name: Install dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Wait for readiness through nginx
+        run: |
+          if ! timeout 120s bash -c '
+            until [ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 3 http://localhost/health/ready)" = 200 ]; do
+              sleep 2
+            done
+          '; then
+            echo "::error::Mock stack did not return HTTP 200 from /health/ready within 120 seconds"
+            exit 1
+          fi
+
+      - name: Run headless Selenium
+        working-directory: frontend
+        env:
+          E2E_BASE_URL: http://localhost
+        run: pnpm test:e2e
+
+      - name: Print Compose diagnostics
+        if: failure() && steps.mock-env.outcome == 'success'
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail=100
+
+      - name: Tear down the mock stack
+        if: always() && steps.mock-env.outcome == 'success'
+        run: docker compose down --volumes --remove-orphans
+
   build-app-image:
     needs: [changes, build]
     if: >-
