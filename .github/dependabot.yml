@@ -37,7 +37,6 @@ updates:
     labels:
       - "dependencies"
     assignees:
-      - "vietnguyen2358"
       - "MatthewTran22"
     ignore:
       - dependency-name: "golang"
@@ -60,7 +59,6 @@ updates:
     labels:
       - "dependencies"
     assignees:
-      - "vietnguyen2358"
       - "MatthewTran22"
     groups:
       minor-and-patch:
@@ -80,7 +78,6 @@ updates:
     labels:
       - "dependencies"
     assignees:
-      - "vietnguyen2358"
       - "MatthewTran22"
     groups:
       minor-and-patch:
